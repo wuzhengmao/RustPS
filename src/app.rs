@@ -3,19 +3,23 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use gpui::prelude::*;
 use gpui::{
-    Context, FocusHandle, IntoElement, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
-    MouseUpEvent, PathPromptOptions, Render, RenderImage, ScrollDelta, ScrollEvent, Window, actions,
-    div, px,
+    Context, FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent,
+    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Point, Pixels, Render, RenderImage,
+    ScrollDelta, ScrollEvent, Subscription, Window, actions, div, px,
 };
 
 use crate::engine::ImageDocument;
 use crate::mcp::server::{RustPsServer, SharedImage};
-use crate::ui::{chat, preview, status_bar, theme};
+use crate::settings::{self, Settings, ThemeMode};
+use crate::ui::settings as settings_ui;
+use crate::ui::theme::{self, Theme};
+use crate::ui::{chat, preview, status_bar, title_bar};
 
 actions!(rustps, [OpenImage]);
 
 const APP_NAME: &str = "RustPS";
-const MENU_BAR_HEIGHT: f32 = 32.0;
+#[cfg(target_os = "linux")]
+const TITLEBAR_DRAG_THRESHOLD: f32 = 4.0;
 
 /// Who authored a chat message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,13 +63,17 @@ pub struct App {
     focus_handle: FocusHandle,
     preview: preview::PreviewState,
     preview_texture: Option<PreviewTexture>,
-    file_menu_open: bool,
     status_message: Option<String>,
     window_title: String,
+    settings: Settings,
+    system_dark: bool,
+    settings_open: bool,
+    titlebar_drag_origin: Option<Point<Pixels>>,
+    _appearance_subscription: Option<Subscription>,
 }
 
 impl App {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(cx: &mut Context<Self>, system_dark: bool) -> Self {
         let image: SharedImage = Arc::new(Mutex::new(None));
         Self {
             mcp: RustPsServer::new(Arc::clone(&image)),
@@ -74,14 +82,55 @@ impl App {
             focus_handle: cx.focus_handle(),
             preview: preview::PreviewState::new(),
             preview_texture: None,
-            file_menu_open: false,
             status_message: None,
             window_title: APP_NAME.to_string(),
+            settings: settings::load(),
+            system_dark,
+            settings_open: false,
+            titlebar_drag_origin: None,
+            _appearance_subscription: None,
         }
     }
 
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus_handle
+    }
+
+    /// Subscribe to system appearance changes so the "follow system" theme updates live.
+    pub fn watch_window_appearance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let subscription = cx.observe_window_appearance(window, |this, window, cx| {
+            let system_dark = theme::is_dark_appearance(window.appearance());
+            if this.system_dark == system_dark {
+                return;
+            }
+            this.system_dark = system_dark;
+            if this.settings.theme == ThemeMode::System {
+                cx.notify();
+            }
+        });
+        self._appearance_subscription = Some(subscription);
+    }
+
+    fn effective_theme(&self) -> &'static Theme {
+        theme::resolve(self.settings.theme, self.system_dark)
+    }
+
+    pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = true;
+        cx.notify();
+    }
+
+    pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
+        self.settings_open = false;
+        cx.notify();
+    }
+
+    pub(crate) fn set_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
+        self.settings.theme = mode;
+        if let Err(error) = settings::save(&self.settings) {
+            self.status_message = Some(format!("保存设置失败：{error}"));
+        }
+        cx.notify();
     }
 
     fn image_size(&self) -> Option<(u32, u32)> {
@@ -93,12 +142,11 @@ impl App {
     }
 
     fn open_image(&mut self, _: &OpenImage, window: &mut Window, cx: &mut Context<Self>) {
-        self.file_menu_open = false;
         self.open_file_dialog(window, cx);
         cx.notify();
     }
 
-    fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_file_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let prompt = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -214,101 +262,69 @@ impl App {
         self.preview.end_drag();
     }
 
-    fn on_root_mouse_down(
+    #[cfg(not(target_os = "windows"))]
+    pub(crate) fn on_titlebar_mouse_down(
         &mut self,
-        _event: &MouseDownEvent,
-        _window: &mut Window,
+        event: &MouseDownEvent,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.file_menu_open {
-            self.file_menu_open = false;
-            cx.notify();
+        cx.stop_propagation();
+        if event.click_count >= 2 {
+            self.titlebar_drag_origin = None;
+            window.zoom_window();
+        } else {
+            self.titlebar_drag_origin = Some(event.position);
         }
     }
 
-    fn render_menu_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .flex_row()
-            .items_center()
-            .w_full()
-            .h(px(MENU_BAR_HEIGHT))
-            .px_2()
-            .bg(theme::DARK.panel)
-            .border_b_1()
-            .border_color(theme::DARK.border)
-            .child(
-                div()
-                    .id("file-menu-button")
-                    .flex()
-                    .items_center()
-                    .h(px(24.0))
-                    .px_2()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_sm()
-                    .text_color(theme::DARK.text)
-                    .when(self.file_menu_open, |button| button.bg(theme::DARK.surface))
-                    .hover(|style| style.bg(theme::DARK.surface))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _event, _window, cx| {
-                            this.file_menu_open = !this.file_menu_open;
-                            cx.stop_propagation();
-                            cx.notify();
-                        }),
-                    )
-                    .child("文件"),
-            )
+    pub(crate) fn on_titlebar_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.titlebar_drag_origin = None;
     }
 
-    fn render_file_dropdown(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .id("file-menu")
-            .occlude()
-            .absolute()
-            .top(px(MENU_BAR_HEIGHT))
-            .left(px(4.0))
-            .min_w(px(190.0))
-            .py_1()
-            .rounded_md()
-            .bg(theme::DARK.surface)
-            .border_1()
-            .border_color(theme::DARK.border)
-            .shadow_lg()
-            .child(
-                div()
-                    .id("file-menu-open")
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_between()
-                    .gap_6()
-                    .mx_1()
-                    .px_3()
-                    .py_1p5()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .text_sm()
-                    .text_color(theme::DARK.text)
-                    .hover(|style| style.bg(theme::DARK.border))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _event, window, cx| {
-                            this.file_menu_open = false;
-                            cx.stop_propagation();
-                            this.open_file_dialog(window, cx);
-                            cx.notify();
-                        }),
-                    )
-                    .child("打开…")
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::DARK.text_muted)
-                            .child("Ctrl+O"),
-                    ),
-            )
+    fn on_root_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        #[cfg_attr(not(target_os = "linux"), allow(unused_variables))] window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        #[cfg(target_os = "linux")]
+        {
+            let Some(origin) = self.titlebar_drag_origin else {
+                return;
+            };
+            if event.pressed_button != Some(MouseButton::Left) {
+                self.titlebar_drag_origin = None;
+                return;
+            }
+            let dx = f32::from(event.position.x - origin.x);
+            let dy = f32::from(event.position.y - origin.y);
+            if dx * dx + dy * dy < TITLEBAR_DRAG_THRESHOLD * TITLEBAR_DRAG_THRESHOLD {
+                return;
+            }
+            self.titlebar_drag_origin = None;
+            if !window.is_maximized() {
+                window.start_window_move();
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = event;
+            self.titlebar_drag_origin.take();
+        }
+    }
+
+    fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open && event.keystroke.key == "escape" {
+            self.settings_open = false;
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
 }
 
@@ -326,7 +342,7 @@ impl Render for App {
         };
         if self.window_title != title {
             window.set_window_title(&title);
-            self.window_title = title;
+            self.window_title = title.clone();
         }
 
         let fingerprint = document.map(|document| {
@@ -361,6 +377,9 @@ impl Render for App {
             .map(|document| self.preview.effective_zoom(document.dimensions()))
             .unwrap_or(1.0);
 
+        let palette = self.effective_theme();
+        let is_maximized = window.is_maximized();
+
         let mut canvas = div()
             .id("preview-canvas")
             .relative()
@@ -370,7 +389,7 @@ impl Render for App {
             .items_center()
             .justify_center()
             .overflow_hidden()
-            .bg(theme::DARK.background)
+            .bg(palette.background)
             .on_scroll(cx.listener(Self::on_canvas_scroll))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_canvas_mouse_down))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_canvas_mouse_up))
@@ -390,16 +409,17 @@ impl Render for App {
                 canvas = canvas.child(
                     div()
                         .text_sm()
-                        .text_color(theme::DARK.text_muted)
-                        .child("No image loaded. Press Ctrl+O or choose 文件 → 打开 to open a photo."),
+                        .text_color(palette.text_muted)
+                        .child("未加载图片。按 Ctrl+O 或点击标题栏的「打开」按钮选择图片。"),
                 );
             }
             (Some(_), None) => {}
         }
 
-        let status = status_bar::render(document, zoom, self.status_message.as_deref());
+        let chat_panel = chat::render(&self.chat, palette);
+        let status = status_bar::render(document, zoom, self.status_message.as_deref(), palette);
 
-        div()
+        let root = div()
             .id("rustps-root")
             .key_context("RustPS")
             .track_focus(&self.focus_handle)
@@ -407,11 +427,13 @@ impl Render for App {
             .flex()
             .flex_col()
             .size_full()
-            .bg(theme::DARK.background)
-            .text_color(theme::DARK.text)
+            .bg(palette.background)
+            .text_color(palette.text)
             .on_action(cx.listener(Self::open_image))
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_root_mouse_down))
-            .child(self.render_menu_bar(cx))
+            .on_key_down(cx.listener(Self::on_key_down))
+            .on_mouse_move(cx.listener(Self::on_root_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_titlebar_mouse_up))
+            .child(title_bar::render(&title, palette, is_maximized, cx))
             .child(
                 div()
                     .flex()
@@ -421,11 +443,14 @@ impl Render for App {
                     .w_full()
                     .overflow_hidden()
                     .child(canvas)
-                    .child(chat::render(&self.chat)),
+                    .child(chat_panel),
             )
-            .child(status)
-            .when(self.file_menu_open, |root| {
-                root.child(self.render_file_dropdown(cx))
-            })
+            .child(status);
+
+        if self.settings_open {
+            root.child(settings_ui::render(self.settings.theme, palette, cx))
+        } else {
+            root
+        }
     }
 }

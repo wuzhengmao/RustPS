@@ -1,13 +1,18 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use anyhow::Result;
 use gpui::{AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use gpui_platform::application;
 
 use rustps::app::{App, OpenImage};
 use rustps::mcp::RustPsServer;
+use rustps::ui::theme;
 
 const WINDOW_TITLE: &str = "RustPS";
 const WINDOW_WIDTH: f32 = 1400.0;
 const WINDOW_HEIGHT: f32 = 900.0;
+const WINDOW_MIN_WIDTH: f32 = 1024.0;
+const WINDOW_MIN_HEIGHT: f32 = 768.0;
 
 fn main() -> Result<()> {
     if std::env::args().any(|arg| arg == "--mcp") {
@@ -32,21 +37,31 @@ fn run_gui() {
         .detach();
 
         let bounds = Bounds::centered(None, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)), cx);
+        #[cfg(target_os = "linux")]
+        let window_decorations = Some(gpui::WindowDecorations::Client);
+        #[cfg(not(target_os = "linux"))]
+        let window_decorations = None;
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_min_size: Some(size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT))),
+                window_decorations,
+                app_id: Some("rustps".to_string()),
                 titlebar: Some(TitlebarOptions {
                     title: Some(WINDOW_TITLE.into()),
+                    appears_transparent: true,
                     ..Default::default()
                 }),
                 ..Default::default()
             },
             |window, cx| {
-                cx.new(|cx| {
-                    let app = App::new(cx);
+                let system_dark = theme::is_dark_appearance(window.appearance());
+                let app = cx.new(|cx| App::new(cx, system_dark));
+                let _ = app.update(cx, |app, cx| {
+                    app.watch_window_appearance(window, cx);
                     app.focus_handle().focus(window, cx);
-                    app
-                })
+                });
+                app
             },
         )
         .detach();

@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.0.1 | 最后更新：2026-12-30
+> 版本：v0.0.2 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -89,9 +89,12 @@ GPUI 响应式更新 ──→ 预览窗口刷新
 ```
 main.rs
   └── app.rs
+        ├── ui/title_bar.rs  (一体化标题栏与快捷按钮)
+        ├── ui/settings.rs   (设置弹窗)
         ├── ui/preview.rs    (预览画布)
         ├── ui/chat.rs       (对话面板)
         ├── ui/theme.rs      (主题/样式)
+        ├── settings.rs      (主题模式与配置持久化)
         ├── engine/          (修图引擎)
         │     ├── image.rs
         │     ├── exposure.rs
@@ -157,7 +160,7 @@ struct WhiteBalanceParams {
 
 ```
 ┌─────────────────────────────────────────────────────────┐
-│  菜单栏：文件 | 编辑 | 视图 | 帮助                          │
+│ [图标] 打开 保存 | 设置          [—] [□] [×]            │  ← 标题栏 40px
 ├─────────────────────────────┬───────────────────────────┤
 │                             │                           │
 │                             │  ┌─────────────────────┐  │
@@ -174,10 +177,29 @@ struct WhiteBalanceParams {
 └─────────────────────────────────────────────────────────┘
 ```
 
+- **标题栏**：一体化自绘标题栏（高 40px），左侧为应用图标、标题与快捷操作按钮（打开、保存、设置），右侧为窗口控制按钮（最小化、最大化、关闭；macOS 使用系统红绿灯）；标题栏空白区域可拖拽移动窗口、双击最大化。参考 ViewRS 的界面风格（仅参考设计，不复制其代码）
+- **设置页面**：应用内居中弹窗，左侧分类导航（当前仅「外观」），右侧对应设置项
 - **预览画布**：占据左侧约 70% 空间，图片居中显示
 - **对话面板**：右侧约 30% 空间，聊天式布局
-- **菜单栏**：极简菜单，仅保留必要项
 - **状态栏**：底部一行，显示图片路径、尺寸、当前操作状态
+
+### 4.1 主题系统
+
+```rust
+/// 用户可选的三种主题模式
+enum ThemeMode {
+    Light,   // 浅色
+    Dark,    // 深色
+    System,  // 跟随系统
+}
+
+/// 实际渲染用的调色板
+struct Theme { background, panel, surface, border, text, text_muted, accent, danger }
+```
+
+- `ThemeMode` 三态，默认值为「跟随系统」
+- 选择「跟随系统」时读取 `window.appearance()`，并通过 `window.observe_window_appearance` 订阅系统外观变化实时切换
+- 主题选择持久化到用户配置目录的 `settings.json`（Windows：`%APPDATA%\RustPS\settings.json`；Linux：`$XDG_CONFIG_HOME/rustps/settings.json`，无则 `~/.config/rustps/settings.json`）
 
 ---
 
@@ -191,6 +213,7 @@ struct WhiteBalanceParams {
 | 异步运行时 | tokio | MCP Server 需要异步处理，GPUI 自身在独立线程 |
 | 错误处理 | anyhow + thiserror | 引擎层用 thiserror 定义错误类型，应用层用 anyhow |
 | 版本策略 | 锁定 GPUI git revision | GPUI 预 1.0，API 不稳定，锁定已知可用版本避免上游 break |
+| Windows 无控制台 | release 构建使用 `windows_subsystem = "windows"` | 双击 exe 不弹出控制台黑窗；`--mcp` 模式仍然可用 |
 
 ---
 
