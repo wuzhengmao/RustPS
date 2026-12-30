@@ -20,13 +20,16 @@ fn document_reports_dimensions() {
 }
 
 #[test]
-fn engine_operations_are_noop_skeletons() {
+fn engine_operations_transform_dimensions() {
     let mut document = sample_document();
     Exposure::new(0.5).apply(&mut document).unwrap();
-    Crop::new(0, 0, 2, 2).apply(&mut document).unwrap();
-    Rotation::new(90.0).apply(&mut document).unwrap();
-    WhiteBalance::new(5000.0, 0.1).apply(&mut document).unwrap();
     assert_eq!(document.dimensions(), (4, 3));
+    Crop::new(0, 0, 2, 2).apply(&mut document).unwrap();
+    assert_eq!(document.dimensions(), (2, 2));
+    Rotation::new(90.0).apply(&mut document).unwrap();
+    assert_eq!(document.dimensions(), (2, 2));
+    WhiteBalance::new(5000.0, 0.1).apply(&mut document).unwrap();
+    assert_eq!(document.dimensions(), (2, 2));
 }
 
 #[test]

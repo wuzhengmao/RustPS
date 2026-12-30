@@ -52,6 +52,16 @@ impl PreviewState {
         self.viewport.get()
     }
 
+    /// Current pan offset applied to the centred image, in screen pixels.
+    pub fn pan(&self) -> Point<Pixels> {
+        self.pan
+    }
+
+    /// Whether the view is currently fitted to the canvas.
+    pub fn fit_to_window(&self) -> bool {
+        self.fit_to_window
+    }
+
     /// Zoom currently applied to the image, in screen pixels per image pixel.
     pub fn effective_zoom(&self, image_size: (u32, u32)) -> f32 {
         if self.fit_to_window {

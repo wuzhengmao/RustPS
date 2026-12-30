@@ -10,12 +10,13 @@ use gpui::{
     RenderImage, ScrollDelta, ScrollEvent, Subscription, Window, actions, div, px,
 };
 
-use crate::engine::{EditParams, EditSession, ImageDocument};
+use crate::engine::{Crop, EditParams, EditSession, ImageDocument};
 use crate::mcp::server::{RustPsServer, SharedImage};
 use crate::settings::{self, Settings, ThemeMode};
+use crate::ui::crop_tool::{self, CropRatio};
 use crate::ui::settings as settings_ui;
 use crate::ui::theme::{self, Theme};
-use crate::ui::{adjust_bar, chat, preview, status_bar, title_bar};
+use crate::ui::{adjust_bar, chat, preview, status_bar, title_bar, toolbar};
 
 actions!(rustps, [OpenImage]);
 
@@ -70,6 +71,13 @@ pub struct App {
     session: Option<EditSession>,
     exposure_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     exposure_dragging: bool,
+    angle_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    angle_dragging: bool,
+    crop_mode: bool,
+    crop_selection: Option<Crop>,
+    crop_anchor: Option<(f32, f32)>,
+    crop_dragging: bool,
+    crop_ratio: CropRatio,
     document_revision: u64,
     status_message: Option<String>,
     window_title: String,
@@ -93,6 +101,13 @@ impl App {
             session: None,
             exposure_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             exposure_dragging: false,
+            angle_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            angle_dragging: false,
+            crop_mode: false,
+            crop_selection: None,
+            crop_anchor: None,
+            crop_dragging: false,
+            crop_ratio: CropRatio::Free,
             document_revision: 0,
             status_message: None,
             window_title: APP_NAME.to_string(),
@@ -203,6 +218,12 @@ impl App {
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.session = Some(session);
                 self.exposure_dragging = false;
+                self.angle_dragging = false;
+                self.crop_mode = false;
+                self.crop_selection = None;
+                self.crop_anchor = None;
+                self.crop_dragging = false;
+                self.crop_ratio = CropRatio::Free;
                 self.document_revision = self.document_revision.wrapping_add(1);
                 self.preview.reset_view();
                 if let Some(old) = self.preview_texture.take() {
@@ -239,6 +260,184 @@ impl App {
     pub(crate) fn reset_exposure(&mut self, cx: &mut Context<Self>) {
         self.exposure_dragging = false;
         self.set_exposure(0.0, cx);
+    }
+
+    fn current_image_rect(&self, image_size: (u32, u32)) -> (f32, f32, f32, f32) {
+        let viewport = self.preview.viewport();
+        let zoom = self.preview.effective_zoom(image_size);
+        let pan = self.preview.pan();
+        crop_tool::image_rect(
+            (
+                viewport.origin.x.as_f32(),
+                viewport.origin.y.as_f32(),
+                viewport.size.width.as_f32(),
+                viewport.size.height.as_f32(),
+            ),
+            (pan.x.as_f32(), pan.y.as_f32()),
+            zoom,
+            image_size,
+        )
+    }
+
+    /// 设置旋转角度并重渲染：替换共享文档、递增修订号并重置视图。
+    pub(crate) fn set_rotation_degrees(&mut self, degrees: f32, cx: &mut Context<Self>) {
+        let rendered = {
+            let Some(session) = self.session.as_mut() else {
+                return;
+            };
+            let before = session.params();
+            if session.set_rotation(degrees).is_err() || session.params() == before {
+                return;
+            }
+            session.render()
+        };
+        *self
+            .image
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+        self.document_revision = self.document_revision.wrapping_add(1);
+        self.preview.reset_view();
+        cx.notify();
+    }
+
+    pub(crate) fn rotate_by(&mut self, delta: f32, cx: &mut Context<Self>) {
+        let Some(current) = self
+            .session
+            .as_ref()
+            .map(|session| session.params().rotation_degrees)
+        else {
+            return;
+        };
+        self.set_rotation_degrees(current + delta, cx);
+    }
+
+    pub(crate) fn on_angle_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.is_none() {
+            return;
+        }
+        self.angle_dragging = true;
+        let angle = toolbar::angle_at_position(self.angle_slider_bounds.get(), event.position.x);
+        self.set_rotation_degrees(angle, cx);
+    }
+
+    pub(crate) fn on_angle_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.angle_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.angle_dragging = false;
+            return;
+        }
+        let angle = toolbar::angle_at_position(self.angle_slider_bounds.get(), event.position.x);
+        self.set_rotation_degrees(angle, cx);
+    }
+
+    pub(crate) fn on_angle_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.angle_dragging = false;
+    }
+
+    pub(crate) fn enter_crop_mode(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_none() {
+            return;
+        }
+        self.crop_mode = true;
+        self.crop_selection = None;
+        self.crop_anchor = None;
+        self.crop_dragging = false;
+        self.crop_ratio = CropRatio::Free;
+        self.angle_dragging = false;
+        self.preview.end_drag();
+        cx.notify();
+    }
+
+    pub(crate) fn set_crop_ratio(&mut self, ratio: CropRatio, cx: &mut Context<Self>) {
+        self.crop_ratio = ratio;
+        self.crop_selection = None;
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_crop(&mut self, cx: &mut Context<Self>) {
+        if !self.crop_mode {
+            return;
+        }
+        self.crop_mode = false;
+        self.crop_selection = None;
+        self.crop_anchor = None;
+        self.crop_dragging = false;
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_crop(&mut self, cx: &mut Context<Self>) {
+        if self.session.is_none() {
+            return;
+        }
+        let Some(selection) = self.crop_selection else {
+            self.status_message = Some("请先在画布上拖拽选择裁剪区域".to_string());
+            cx.notify();
+            return;
+        };
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let Some(session) = self.session.as_mut() else {
+                return;
+            };
+            let params = session.params();
+            let (original_width, original_height) = session.original().dimensions();
+            let (rotated_width, rotated_height) = crate::engine::crop::rotated_dimensions(
+                original_width,
+                original_height,
+                params.rotation_degrees,
+            );
+            let base = params
+                .crop
+                .unwrap_or_else(|| Crop::new(0, 0, rotated_width, rotated_height));
+            match (
+                base.x.checked_add(selection.x),
+                base.y.checked_add(selection.y),
+            ) {
+                (Some(x), Some(y)) => {
+                    let new_crop = Crop::new(x, y, selection.width, selection.height);
+                    match session.set_crop(Some(new_crop)) {
+                        Ok(()) => Ok(session.render()),
+                        Err(error) => Err(format!("裁剪失败：{error}")),
+                    }
+                }
+                _ => Err("裁剪失败：裁剪区域超出图像范围".to_string()),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.crop_mode = false;
+                self.crop_selection = None;
+                self.crop_dragging = false;
+                self.crop_anchor = None;
+                self.preview.reset_view();
+                self.status_message = Some("裁剪已应用".to_string());
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
     }
 
     pub(crate) fn on_exposure_slider_mouse_down(
@@ -304,9 +503,22 @@ impl App {
         &mut self,
         event: &MouseDownEvent,
         _window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        if self.image_size().is_none() {
+        let Some(image_size) = self.image_size() else {
+            return;
+        };
+        if self.crop_mode {
+            self.preview.end_drag();
+            self.crop_dragging = true;
+            self.crop_selection = None;
+            let rect = self.current_image_rect(image_size);
+            self.crop_anchor = Some(crop_tool::screen_to_image(
+                (event.position.x.as_f32(), event.position.y.as_f32()),
+                rect,
+                image_size,
+            ));
+            cx.notify();
             return;
         }
         self.preview.start_drag(event.position);
@@ -321,6 +533,32 @@ impl App {
         let Some(image_size) = self.image_size() else {
             return;
         };
+        if self.crop_mode {
+            if !self.crop_dragging {
+                return;
+            }
+            if !event.dragging() {
+                self.crop_dragging = false;
+                return;
+            }
+            let Some(anchor) = self.crop_anchor else {
+                return;
+            };
+            let rect = self.current_image_rect(image_size);
+            let cursor = crop_tool::screen_to_image(
+                (event.position.x.as_f32(), event.position.y.as_f32()),
+                rect,
+                image_size,
+            );
+            self.crop_selection = crop_tool::selection_from_drag(
+                anchor,
+                cursor,
+                image_size,
+                self.crop_ratio.aspect(),
+            );
+            cx.notify();
+            return;
+        }
         if self
             .preview
             .drag_to(event.position, event.dragging(), image_size)
@@ -335,6 +573,10 @@ impl App {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
+        if self.crop_mode {
+            self.crop_dragging = false;
+            return;
+        }
         self.preview.end_drag();
     }
 
@@ -344,6 +586,10 @@ impl App {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
+        if self.crop_mode {
+            self.crop_dragging = false;
+            return;
+        }
         self.preview.end_drag();
     }
 
@@ -405,10 +651,16 @@ impl App {
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_open && event.keystroke.key == "escape" {
+        if event.keystroke.key != "escape" {
+            return;
+        }
+        if self.settings_open {
             self.settings_open = false;
             cx.stop_propagation();
             cx.notify();
+        } else if self.crop_mode {
+            cx.stop_propagation();
+            self.cancel_crop(cx);
         }
     }
 }
@@ -503,6 +755,21 @@ impl Render for App {
                     cached.image.clone(),
                     document.dimensions(),
                 ));
+                if self.crop_mode {
+                    if let Some(selection) = self.crop_selection {
+                        let viewport = self.preview.viewport().size;
+                        let zoom = self.preview.effective_zoom(document.dimensions());
+                        let pan = self.preview.pan();
+                        canvas = canvas.child(crop_tool::selection_overlay(
+                            selection,
+                            (viewport.width.as_f32(), viewport.height.as_f32()),
+                            (pan.x.as_f32(), pan.y.as_f32()),
+                            zoom,
+                            document.dimensions(),
+                            palette,
+                        ));
+                    }
+                }
             }
             (None, _) => {
                 canvas = canvas.child(
@@ -535,7 +802,7 @@ impl Render for App {
             ));
         }
 
-        let root = div()
+        let mut root = div()
             .id("rustps-root")
             .key_context("RustPS")
             .track_focus(&self.focus_handle)
@@ -549,9 +816,29 @@ impl Render for App {
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
             .on_mouse_move(cx.listener(Self::on_exposure_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_angle_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_titlebar_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_exposure_mouse_up))
-            .child(title_bar::render(&title, palette, is_maximized, cx))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_angle_mouse_up))
+            .child(title_bar::render(&title, palette, is_maximized, cx));
+        if document.is_some() {
+            let toolbar_mode = if self.crop_mode {
+                toolbar::ToolbarMode::Crop {
+                    ratio: self.crop_ratio,
+                }
+            } else {
+                toolbar::ToolbarMode::Normal {
+                    rotation_degrees: params.rotation_degrees,
+                }
+            };
+            root = root.child(toolbar::render(
+                toolbar_mode,
+                palette,
+                self.angle_slider_bounds.clone(),
+                cx,
+            ));
+        }
+        let root = root
             .child(
                 div()
                     .flex()
