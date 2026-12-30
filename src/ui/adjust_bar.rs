@@ -1,4 +1,4 @@
-//! 预览区底部调整栏：曝光滑块、数值显示与重置按钮。
+//! 预览区底部调整栏：页签切换与曝光/白平衡控件。
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -12,6 +12,7 @@ use gpui::{
 
 use crate::app::App;
 use crate::ui::theme::Theme;
+use crate::ui::white_balance_bar;
 
 pub const EXPOSURE_MIN_EV: f32 = -5.0;
 pub const EXPOSURE_MAX_EV: f32 = 5.0;
@@ -26,6 +27,13 @@ const TRACK_WIDTH: f32 = 220.0;
 const TRACK_HEIGHT: f32 = 4.0;
 const HANDLE_SIZE: f32 = 12.0;
 const HANDLE_HOVER_SIZE: f32 = 14.0;
+
+/// 调整栏页签。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdjustTab {
+    Exposure,
+    WhiteBalance,
+}
 
 /// 把 EV 映射到滑块位置比例（0.0..=1.0）。
 pub fn fraction_from_ev(ev: f32) -> f32 {
@@ -67,8 +75,47 @@ fn bounds_probe(slot: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
     .size_full()
 }
 
-/// 渲染调整栏：左「曝光」标签、滑块、数值文本与「重置」按钮。
-pub fn render(
+fn tab_button(
+    id: &'static str,
+    label: &'static str,
+    selected: bool,
+    palette: &'static Theme,
+    cx: &mut Context<App>,
+    on_click: fn(&mut App, AdjustTab, &mut Context<App>),
+    tab: AdjustTab,
+) -> impl IntoElement + use<> {
+    let mut button = div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .h(px(28.0))
+        .px_2()
+        .rounded_md()
+        .border_1()
+        .text_sm()
+        .cursor_pointer();
+    if selected {
+        button = button
+            .bg(palette.accent)
+            .border_color(palette.accent)
+            .text_color(palette.background);
+    } else {
+        button = button
+            .bg(palette.surface)
+            .border_color(palette.border)
+            .text_color(palette.text)
+            .hover(move |style| style.border_color(palette.accent).bg(palette.panel));
+    }
+    button
+        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            on_click(this, tab, cx);
+        }))
+        .child(label)
+}
+
+fn exposure_content(
     ev: f32,
     palette: &'static Theme,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -178,6 +225,55 @@ pub fn render(
         .child("重置");
 
     div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_4()
+        .child(label)
+        .child(slider)
+        .child(value)
+        .child(reset)
+}
+
+/// 渲染调整栏：左侧页签（曝光/白平衡）与当前页签内容。
+pub fn render(
+    ev: f32,
+    tab: AdjustTab,
+    temperature_k: f32,
+    tint: f32,
+    palette: &'static Theme,
+    slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    temperature_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    tint_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    cx: &mut Context<App>,
+) -> impl IntoElement {
+    let tabs = div()
+        .flex()
+        .flex_row()
+        .flex_shrink_0()
+        .items_center()
+        .gap_1()
+        .child(tab_button(
+            "adjust-tab-exposure",
+            "曝光",
+            tab == AdjustTab::Exposure,
+            palette,
+            cx,
+            App::set_adjust_tab,
+            AdjustTab::Exposure,
+        ))
+        .child(tab_button(
+            "adjust-tab-white-balance",
+            "白平衡",
+            tab == AdjustTab::WhiteBalance,
+            palette,
+            cx,
+            App::set_adjust_tab,
+            AdjustTab::WhiteBalance,
+        ));
+
+    let bar = div()
         .id("adjust-bar")
         .flex()
         .flex_row()
@@ -186,12 +282,20 @@ pub fn render(
         .w_full()
         .h(px(ADJUST_BAR_HEIGHT))
         .px_4()
-        .gap_4()
+        .gap_3()
         .bg(palette.panel)
         .border_t_1()
         .border_color(palette.border)
-        .child(label)
-        .child(slider)
-        .child(value)
-        .child(reset)
+        .child(tabs);
+    match tab {
+        AdjustTab::Exposure => bar.child(exposure_content(ev, palette, slider_bounds, cx)),
+        AdjustTab::WhiteBalance => bar.child(white_balance_bar::render(
+            temperature_k,
+            tint,
+            palette,
+            temperature_slider_bounds,
+            tint_slider_bounds,
+            cx,
+        )),
+    }
 }

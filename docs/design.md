@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.0.4 | 最后更新：2026-12-31
+> 版本：v0.0.5 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -94,7 +94,8 @@ main.rs
         ├── ui/preview.rs    (预览画布)
         ├── ui/toolbar.rs    (工具条：裁剪/旋转控件，v0.0.4)
         ├── ui/crop_tool.rs  (裁剪选区数学与遮罩渲染，v0.0.4)
-        ├── ui/adjust_bar.rs (调整栏：曝光滑块等手动调整)
+        ├── ui/adjust_bar.rs (调整栏：页签与曝光滑块等手动调整)
+        ├── ui/white_balance_bar.rs (调整栏白平衡控件与映射纯函数，v0.0.5)
         ├── ui/chat.rs       (对话面板)
         ├── ui/theme.rs      (主题/样式)
         ├── settings.rs      (主题模式与配置持久化)
@@ -127,6 +128,8 @@ struct EditParams {
     exposure_ev: f32,             // 范围 -5.0..=+5.0，默认 0.0
     rotation_degrees: f32,        // 顺时针角度，规范化到 [0, 360)，默认 0.0
     crop: Option<Crop>,           // 旋转后图像坐标系中的裁剪矩形，默认 None
+    temperature_k: f32,           // 范围 2000.0..=50000.0，默认 6500.0（中性）
+    tint: f32,                    // 范围 -1.0..=1.0，默认 0.0（中性）
 }
 
 impl EditSession {
@@ -136,7 +139,9 @@ impl EditSession {
     fn set_exposure(&mut self, ev: f32) -> Result<()>;   // 校验有限且在 [-5,5]，越界返回 Err 且不改 params
     fn set_rotation(&mut self, degrees: f32) -> Result<()>; // 非有限 → Err；规范化到 [0,360)；角度变化时清空 crop
     fn set_crop(&mut self, crop: Option<Crop>) -> Result<()>; // 非 None 时按旋转后尺寸校验，不合法 → Err 且不改 params
-    fn render(&self) -> ImageDocument;                    // original → 旋转 → 裁剪 → 曝光
+    fn set_white_balance(&mut self, temperature_k: f32, tint: f32) -> Result<()>; // 任一非法（非有限或越界）→ Err 且不改 params
+    fn auto_white_balance(&mut self) -> Result<()>;      // 由 original 估算并写入白平衡参数；失败 → Err 且不改 params
+    fn render(&self) -> ImageDocument;                    // original → 旋转 → 裁剪 → 曝光 → 白平衡
 }
 
 /// 曝光调整参数（MCP 工具层）
@@ -168,6 +173,13 @@ struct CropParams {
 - `pub fn image_rect(viewport: (f32, f32, f32, f32), pan: (f32, f32), zoom: f32, image_size: (u32, u32)) -> (f32, f32, f32, f32)`：由视口矩形 `(x, y, w, h)`、平移与缩放算出图像显示矩形 `(left, top, w*zoom, h*zoom)`，与 `preview::image_view` 的定位一致（窗口坐标）。
 - `pub fn screen_to_image(screen: (f32, f32), image_rect: (f32, f32, f32, f32), image_size: (u32, u32)) -> (f32, f32)`：把窗口坐标映射到图像像素坐标，结果钳制到 `[0, w] × [0, h]`。
 - `pub fn selection_from_drag(anchor: (f32, f32), cursor: (f32, f32), image_size: (u32, u32), aspect: Option<f32>) -> Option<Crop>`：两端点都是图像像素坐标（先各自钳制到图像范围）。自由比例时取两点的外接矩形并四舍五入到整数像素；有比例 `r`（宽/高）时以锚点为固定角、朝光标方向取矩形，先令 `宽 = max(|dx|, |dy|·r)`、`高 = 宽 / r`，再按图像边界等比缩小，最后四舍五入取整并保证在界内。取整后宽或高为 0（拖拽小于 1 像素）返回 `None`。
+
+**白平衡算法（v0.0.5）**：`WhiteBalance::new(temperature_k, tint)` 两个参数都必须是有限数且满足 `2000.0 <= temperature_k <= 50000.0`、`-1.0 <= tint <= 1.0`，否则 `apply` 与 `set_white_balance` 返回 `Err` 且不改动文档/`params`。通道增益按 `gains(temperature_k, tint) -> [f32; 3]`（`g = [g_r, g_g, g_b]`，归一化使 `g_g == 1.0`）计算：
+- 色温部分：用色温到 RGB 的近似（参考 Tanner Helland 黑体近似：`t = T/100`，R: `t<=66 ? 255 : 329.698727446*(t-60)^-0.1332047592`，G: `t<=66 ? 99.4708025861*ln(t)-161.1195681661 : 288.1221695283*(t-60)^-0.0755148492`，B: `t>=66 ? 255 : (t<=19 ? 0 : 138.5177312231*ln(t-10)-305.0447927307)`，各通道钳制到 [0,255]）。令 `ref = kelvin_rgb(6500.0)`、`src = kelvin_rgb(T)`，色温增益 `base_c = ref_c / src_c`；再除以 `base_g` 使绿色增益为 1。方向：`T > 6500` 画面变暖（`g_r > g_b` 递增），`T < 6500` 变冷，`T == 6500` 时 `base = [1,1,1]`。
+- 色调部分：`f_r = f_b = 1.0 + 0.25 * tint`、`f_g = 1.0 - 0.25 * tint`；最终 `g_c = base_c * f_c / (base_g * f_g)`（即仍以绿色为 1）。因增益始终以绿色归一化为 1，绿色通道数值在色调调整时保持不变；`tint > 0` 时红蓝相对增强（画面偏洋红），`tint < 0` 时红蓝相对减弱（画面偏绿）；`tint == 0` 不变。
+- 应用：RGBA8 像素保持 sRGB 8 位不动，直接对 RGB 三通道乘以增益（`clamp(round(c * g_c), 0, 255)`），alpha 不变；`temperature_k == 6500.0 && tint == 0.0` 时增益必须精确为 `[1,1,1]`，像素逐字节不变（该路径直接返回，不做乘法/舍入）。
+
+**自动白平衡算法（v0.0.5）**：`auto_white_balance` 对 `original` 的像素求 RGB 均值 `mr, mg, mb`（0..255 浮点，全部像素计入；任一均值为 0 → 返回 `Err` 且不改 `params`，界面提示「无法自动校正白平衡：图像过暗」）。目标增益（以 G 为基准）`tr = mg / mr`、`tb = mg / mb`。在 `T ∈ [2000, 50000]` 内二分求 `T` 使 `g_r(T, 0)/g_b(T, 0) ≈ tr/tb`（目标比率超出可达范围时取端点 2000 或 50000），再由所需 `g_r/g_g` 比例反解 `tint`（`m = (1+0.25t)/(1-0.25t)`，`t = (m-1)/(0.25(m+1))`，钳制到 [-1, 1]；取 R 与 B 两侧目标解的平均或任一侧均可，只要满足验收断言），最后经 `set_white_balance` 写入。验收性质：偏黄纯色图（如 `(200,180,120)`）自动校正后渲染结果的通道均值最大值/最小值之比严格小于校正前；中性灰图（如 `(128,128,128)`）自动后 `|temperature_k - 6500| <= 100` 且 `|tint| <= 0.05`。
 
 > 说明：旧版此处写的 `EditOperation`/`DynamicImage` 为草案，以本节最新内容为准。
 
@@ -209,7 +221,7 @@ struct CropParams {
 
 - **工具条**（v0.0.4）：位于标题栏下方、主区域上方，高 40px、全宽、背景 `panel`、下边框 `border`，仅当已打开图片时显示；普通模式为裁剪/旋转控件，裁剪模式切换为比例与确认/取消控件，详见 §4.3
 
-- **调整栏**（v0.0.3）：仅横跨预览画布下方（状态栏上方），高 48px，仅当已打开图片时显示；含 `曝光` 标签、滑块（步进 0.05，范围 -5.0..=+5.0）、等宽数值文本与 `重置` 按钮
+- **调整栏**（v0.0.3，v0.0.5 扩展为页签）：仅横跨预览画布下方（状态栏上方），高 48px，仅当已打开图片时显示；左侧两个页签 `曝光`、`白平衡`（id `adjust-tab-exposure`、`adjust-tab-white-balance`，选中项高亮），右侧显示当前页签的控件。`曝光` 页签：`曝光` 标签、滑块（步进 0.05，范围 -5.0..=+5.0）、等宽数值文本与 `重置` 按钮；`白平衡` 页签：色温/色调滑块与数值、`自动`、`重置`，详见 §4.4
 - **标题栏**：一体化自绘标题栏（高 40px），左侧为应用图标、标题与快捷操作按钮（打开、设置），右侧为窗口控制按钮（最小化、最大化、关闭；macOS 使用系统红绿灯）；标题栏空白区域可拖拽移动窗口、双击最大化。参考 ViewRS 的界面风格（仅参考设计，不复制其代码）
 - **设置页面**：应用内居中弹窗，左侧分类导航（当前仅「外观」），右侧对应设置项
 - **预览画布**：占据左侧约 70% 空间，图片居中显示
@@ -263,6 +275,25 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **事件隔离**：裁剪模式下画布的 `on_mouse_down`/`on_mouse_move`/`on_mouse_up`/`on_mouse_exit` 走选区逻辑，不调用 `PreviewState::start_drag/drag_to`；普通模式保持既有平移行为
 - **数据流**：所有旋转/裁剪修改都经 `EditSession` 参数重渲染，共享文档替换后预览纹理重建（指纹已包含 `EditParams` 与修订号）
 
+### 4.4 白平衡交互（v0.0.5）
+
+- **调整栏页签**：调整栏（id `adjust-bar`，高 48px、背景 `panel`、上边框 `border`）左侧为两个页签按钮 `曝光`（id `adjust-tab-exposure`）与 `白平衡`（id `adjust-tab-white-balance`），按钮样式同工具条按钮（高 28px、圆角、`surface` 背景、`border` 边框），选中项用 `accent` 背景（文字反色）高亮。App 状态 `adjust_tab: AdjustTab`（`Exposure` / `WhiteBalance`，默认 `Exposure`）；点击页签切换并 `cx.notify()`；打开新图片时回到 `Exposure` 页签。`曝光` 页签内容与 §4.2 完全一致（曝光滑块/数值/重置的 id 不变）
+- **白平衡页签控件**（从左到右，紧凑几何以保证最小窗口 1024px 下不溢出）：`色温` 标签（text_sm, text_muted）+ 滑块（id/group `wb-temperature-slider`，轨道宽 100px，样式同曝光滑块）+ 数值（固定 56px 宽、tabular、`format_temperature`）+ `色调` 标签 + 滑块（id/group `wb-tint-slider`，轨道宽 72px）+ 数值（固定 48px 宽、tabular、`format_tint`）+ `自动` 按钮（id `wb-auto`）+ `重置` 按钮（id `wb-reset`）。页签按钮、白平衡的「自动」「重置」按钮水平内边距用 8px（`px_2`），白平衡页签内容间距 4px（`gap_1`），页签组间距 4px，页签与内容间距 12px（`gap_3`）
+- **宽度预算**：最小窗口宽 1024px = 对话面板 380px + 预览列 644px；调整栏左右内边距各 16px → 可用 612px。白平衡页签估算：页签组 `曝光`≈46 + `白平衡`≈60 + 间距 4 = 110；内容 `色温`≈28 + 滑块 100 + 数值 56 + `色调`≈28 + 滑块 72 + 数值 48 + `自动`≈46 + `重置`≈46 + 间距 7×4 = 452；合计 110 + 12 + 452 = 574px ≤ 612px（留有余量）。曝光页签合计 ≈ 32 + 110 + 12 + 442 = 596px ≤ 644px。控件均 `flex_shrink_0`，不允许溢出到对话面板
+- **映射纯函数**（`src/ui/white_balance_bar.rs`，测试可见）：
+  - 常量：`pub const TEMPERATURE_MIN_K: f32 = 2000.0; pub const TEMPERATURE_MAX_K: f32 = 50000.0; pub const TEMPERATURE_NEUTRAL_K: f32 = 6500.0; pub const TEMPERATURE_STEP_K: f32 = 50.0; pub const TINT_MIN: f32 = -1.0; pub const TINT_MAX: f32 = 1.0; pub const TINT_STEP: f32 = 0.01;`
+  - `pub fn fraction_from_temperature(kelvin: f32) -> f32`：输入钳制到 `[2000, 50000]`；分段线性以 6500 为正中：`k <= 6500` 时 `0.5 * (k - 2000) / (6500 - 2000)`，否则 `0.5 + 0.5 * (k - 6500) / (50000 - 6500)`。结果 2000→0.0、4250→0.25、6500→0.5、28250→0.75、50000→1.0
+  - `pub fn temperature_from_fraction(fraction: f32) -> f32`：`fraction` 钳制 `0.0..=1.0`；`f <= 0.5` 时 `2000 + (f / 0.5) * 4500`，否则 `6500 + ((f - 0.5) / 0.5) * 43500`；量化到 50 的倍数 `((t / 50.0).round() * 50.0)` 并钳制到 `[2000, 50000]`
+  - `pub fn format_temperature(kelvin: f32) -> String`：`format!("{} K", kelvin.round() as i64)`（如 `6500 K`）
+  - `pub fn fraction_from_tint(tint: f32) -> f32`：`((tint - TINT_MIN) / (TINT_MAX - TINT_MIN)).clamp(0.0, 1.0)`（-1→0.0、0→0.5、1→1.0）
+  - `pub fn tint_from_fraction(fraction: f32) -> f32`：`fraction` 钳制，`t = -1.0 + f * 2.0`，量化到 0.01 步进 `((t / 0.01).round() * 0.01).clamp(-1.0, 1.0)`
+  - `pub fn format_tint(tint: f32) -> String`：`|tint| < 0.005` → `"0.00"`，否则 `format!("{:+.2}", tint)`（如 `+0.25`、`-0.30`）
+- **滑块交互**：在轨道上按下鼠标跳到对应值（`temperature_from_fraction` / `tint_from_fraction`），按住拖动实时更新预览与数值，松开结束；双击色温滑块恢复 6500K、双击色调滑块恢复 0.00（非拖动时）
+- **数据流**：色温/色调变化 → `session.set_white_balance(新温度, 新色调)` → `render()` → 替换共享文档 → `document_revision += 1` → `cx.notify()`（白平衡不改变尺寸，不重置视图；`set_*` 失败时状态栏显示错误且不改文档）
+- **自动按钮**：`session.auto_white_balance()` → 成功：`render()` → 替换共享文档 → `document_revision += 1` → 状态栏提示「已自动校正白平衡」→ `cx.notify()`；失败：状态栏提示「无法自动校正白平衡：图像过暗」且不改参数/文档
+- **重置按钮**：`set_white_balance(6500.0, 0.0)`（若当前已是 6500/0 则无需重渲染）→ 刷新数值与画布
+- **页签状态与参数**：切换页签不修改任何参数；打开新图片时 `EditSession` 重建（白平衡恢复 6500/0）、`adjust_tab = Exposure`
+
 ---
 
 ## 五、技术决策记录
@@ -283,6 +314,11 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 任意角度旋转 | 画布扩展为外接矩形、透明背景、双线性插值；90° 整数倍走精确无损路径 | 兼顾质量与确定性，避免额外依赖 |
 | 裁剪坐标系 | 裁剪矩形存于「旋转后图像」坐标；旋转角度变化时清空裁剪 | 避免旋转后裁剪越界的歧义，规则简单可预期 |
 | 裁剪与旋转界面 | 新增高 40px 全宽工具条，裁剪模式切换控件 | 避免调整栏在最小窗口宽度下溢出，交互分区清晰 |
+| 白平衡参数方向 | 色温 6500K 中性、越大越暖越小越冷；色调 0 中性、正洋红负绿 | 与 MCP 工具描述「higher is warmer, lower is cooler」一致，符合用户直觉 |
+| 白平衡增益 | 色温近似色→RGB 增益并归一化到绿色增益 1；色调按 R/B 增、G 减的因子；中性参数直通不运算 | 色温/色调互不干扰、中性参数逐字节不变、调整不改变整体亮度 |
+| 白平衡范围校验 | 引擎/会话拒绝 NaN、无穷与越界值（色温 2000–50000K、色调 -1–1）并返回错误 | 与曝光、裁剪的参数校验风格一致，防止界面与 MCP 传入非法值 |
+| 自动白平衡 | 灰色世界假设，基于原图求均值，二分求解最接近的色温与色调参数 | 复用同一参数模型，结果可继续用滑块微调，非黑盒像素处理 |
+| 调整栏控件分组 | 调整栏改为一排页签（曝光 / 白平衡），高 48px 不变 | 最小窗口宽度（预览列约 640px）下不溢出，曝光控件保持原样 |
 
 ---
 

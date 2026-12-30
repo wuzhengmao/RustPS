@@ -16,7 +16,7 @@ use crate::settings::{self, Settings, ThemeMode};
 use crate::ui::crop_tool::{self, CropRatio};
 use crate::ui::settings as settings_ui;
 use crate::ui::theme::{self, Theme};
-use crate::ui::{adjust_bar, chat, preview, status_bar, title_bar, toolbar};
+use crate::ui::{adjust_bar, chat, preview, status_bar, title_bar, toolbar, white_balance_bar};
 
 actions!(rustps, [OpenImage]);
 
@@ -73,6 +73,11 @@ pub struct App {
     exposure_dragging: bool,
     angle_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     angle_dragging: bool,
+    adjust_tab: adjust_bar::AdjustTab,
+    wb_temperature_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    wb_temperature_dragging: bool,
+    wb_tint_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    wb_tint_dragging: bool,
     crop_mode: bool,
     crop_selection: Option<Crop>,
     crop_anchor: Option<(f32, f32)>,
@@ -103,6 +108,11 @@ impl App {
             exposure_dragging: false,
             angle_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             angle_dragging: false,
+            adjust_tab: adjust_bar::AdjustTab::Exposure,
+            wb_temperature_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            wb_temperature_dragging: false,
+            wb_tint_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            wb_tint_dragging: false,
             crop_mode: false,
             crop_selection: None,
             crop_anchor: None,
@@ -219,6 +229,9 @@ impl App {
                 self.session = Some(session);
                 self.exposure_dragging = false;
                 self.angle_dragging = false;
+                self.adjust_tab = adjust_bar::AdjustTab::Exposure;
+                self.wb_temperature_dragging = false;
+                self.wb_tint_dragging = false;
                 self.crop_mode = false;
                 self.crop_selection = None;
                 self.crop_anchor = None;
@@ -481,6 +494,191 @@ impl App {
         _cx: &mut Context<Self>,
     ) {
         self.exposure_dragging = false;
+    }
+
+    /// 切换调整栏页签（不修改任何编辑参数）。
+    pub(crate) fn set_adjust_tab(&mut self, tab: adjust_bar::AdjustTab, cx: &mut Context<Self>) {
+        if self.adjust_tab == tab {
+            return;
+        }
+        self.adjust_tab = tab;
+        cx.notify();
+    }
+
+    /// 把白平衡参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
+    pub(crate) fn set_white_balance(
+        &mut self,
+        temperature_k: f32,
+        tint: f32,
+        cx: &mut Context<Self>,
+    ) {
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let Some(session) = self.session.as_mut() else {
+                return;
+            };
+            let current = session.params();
+            if current.temperature_k == temperature_k && current.tint == tint {
+                return;
+            }
+            match session.set_white_balance(temperature_k, tint) {
+                Ok(()) => Ok(session.render()),
+                Err(error) => Err(format!("白平衡设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn reset_white_balance(&mut self, cx: &mut Context<Self>) {
+        self.wb_temperature_dragging = false;
+        self.wb_tint_dragging = false;
+        self.set_white_balance(6500.0, 0.0, cx);
+    }
+
+    /// 基于原图自动估算白平衡并应用；失败时在状态栏提示且不改参数。
+    pub(crate) fn auto_white_balance(&mut self, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<ImageDocument, ()> = {
+            let Some(session) = self.session.as_mut() else {
+                return;
+            };
+            match session.auto_white_balance() {
+                Ok(()) => Ok(session.render()),
+                Err(_) => Err(()),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.status_message = Some("已自动校正白平衡".to_string());
+                cx.notify();
+            }
+            Err(()) => {
+                self.status_message = Some("无法自动校正白平衡：图像过暗".to_string());
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn on_temperature_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session.as_ref().map(|session| session.params()) else {
+            return;
+        };
+        if event.click_count >= 2 {
+            self.wb_temperature_dragging = false;
+            self.set_white_balance(6500.0, current.tint, cx);
+            return;
+        }
+        self.wb_temperature_dragging = true;
+        let temperature = white_balance_bar::temperature_at_position(
+            self.wb_temperature_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_white_balance(temperature, current.tint, cx);
+    }
+
+    pub(crate) fn on_wb_temperature_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.wb_temperature_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.wb_temperature_dragging = false;
+            return;
+        }
+        let Some(current) = self.session.as_ref().map(|session| session.params()) else {
+            return;
+        };
+        let temperature = white_balance_bar::temperature_at_position(
+            self.wb_temperature_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_white_balance(temperature, current.tint, cx);
+    }
+
+    pub(crate) fn on_wb_temperature_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.wb_temperature_dragging = false;
+    }
+
+    pub(crate) fn on_tint_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session.as_ref().map(|session| session.params()) else {
+            return;
+        };
+        if event.click_count >= 2 {
+            self.wb_tint_dragging = false;
+            self.set_white_balance(current.temperature_k, 0.0, cx);
+            return;
+        }
+        self.wb_tint_dragging = true;
+        let tint = white_balance_bar::tint_at_position(
+            self.wb_tint_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_white_balance(current.temperature_k, tint, cx);
+    }
+
+    pub(crate) fn on_wb_tint_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.wb_tint_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.wb_tint_dragging = false;
+            return;
+        }
+        let Some(current) = self.session.as_ref().map(|session| session.params()) else {
+            return;
+        };
+        let tint = white_balance_bar::tint_at_position(
+            self.wb_tint_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_white_balance(current.temperature_k, tint, cx);
+    }
+
+    pub(crate) fn on_wb_tint_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.wb_tint_dragging = false;
     }
 
     fn on_canvas_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -796,8 +994,13 @@ impl Render for App {
         if document.is_some() {
             preview_column = preview_column.child(adjust_bar::render(
                 params.exposure_ev,
+                self.adjust_tab,
+                params.temperature_k,
+                params.tint,
                 palette,
                 self.exposure_slider_bounds.clone(),
+                self.wb_temperature_slider_bounds.clone(),
+                self.wb_tint_slider_bounds.clone(),
                 cx,
             ));
         }
@@ -817,9 +1020,13 @@ impl Render for App {
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
             .on_mouse_move(cx.listener(Self::on_exposure_mouse_move))
             .on_mouse_move(cx.listener(Self::on_angle_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_wb_temperature_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_wb_tint_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_titlebar_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_exposure_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_angle_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_wb_temperature_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_wb_tint_mouse_up))
             .child(title_bar::render(&title, palette, is_maximized, cx));
         if document.is_some() {
             let toolbar_mode = if self.crop_mode {
