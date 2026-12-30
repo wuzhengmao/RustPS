@@ -1,0 +1,22 @@
+//! Image editing engine: pure operations on an [`ImageDocument`].
+
+pub mod crop;
+pub mod exposure;
+pub mod image;
+pub mod white_balance;
+
+pub use crop::{Crop, Rotation};
+pub use exposure::Exposure;
+pub use image::ImageDocument;
+pub use white_balance::WhiteBalance;
+
+use anyhow::Result;
+
+/// A single edit operation that can be applied to an image document.
+pub trait ImageOperation {
+    /// Stable operation name.
+    fn name(&self) -> &'static str;
+
+    /// Apply the operation to `image` in place.
+    fn apply(&self, image: &mut ImageDocument) -> Result<()>;
+}

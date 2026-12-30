@@ -1,0 +1,48 @@
+[package]
+name = "rustps"
+version = "0.0.1"
+edition = "2024"
+description = "AI natural-language photo editor: chat with an AI that drives the editing engine over MCP, with a live GPUI preview."
+license = "Apache-2.0"
+
+[lib]
+name = "rustps"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rustps"
+path = "src/main.rs"
+
+[dependencies]
+# GPUI — crates.io 发布版（独立仓库，gpui 0.3 = zed 拆分后稳定线）
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["font-kit", "wayland", "x11"] }
+
+# GPU 渲染：GPUI 通过 gpui_renderer_wgpu 内部依赖 wgpu，无需显式声明。
+# 修图引擎后续需要 wgpu compute shader 时再显式添加。
+
+# MCP — latest stable rmcp (3.17.1); transport-io enables the stdio server transport.
+rmcp = { version = "3.17.1", features = ["transport-io"] }
+schemars = { version = "1", features = ["derive"] }
+
+# Image I/O. Same shape as zed's workspace declaration: image's default
+# features minus "avif", which only pulls in the rav1e encoder.
+image = { version = "0.25", default-features = false, features = [
+    "bmp",
+    "gif",
+    "hdr",
+    "ico",
+    "jpeg",
+    "png",
+    "pnm",
+    "qoi",
+    "rayon",
+    "tiff",
+    "webp",
+] }
+
+# Async runtime, serialization, errors
+anyhow = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "io-std", "io-util", "net", "sync", "time"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
