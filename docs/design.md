@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.0.2 | 最后更新：2026-12-31
+> 版本：v0.0.3 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -92,11 +92,13 @@ main.rs
         ├── ui/title_bar.rs  (一体化标题栏与快捷按钮)
         ├── ui/settings.rs   (设置弹窗)
         ├── ui/preview.rs    (预览画布)
+        ├── ui/adjust_bar.rs (调整栏：曝光滑块等手动调整)
         ├── ui/chat.rs       (对话面板)
         ├── ui/theme.rs      (主题/样式)
         ├── settings.rs      (主题模式与配置持久化)
         ├── engine/          (修图引擎)
         │     ├── image.rs
+        │     ├── session.rs (非破坏性编辑会话)
         │     ├── exposure.rs
         │     ├── crop.rs
         │     └── white_balance.rs
@@ -108,15 +110,32 @@ main.rs
 ### 3.2 引擎模块接口设计
 
 ```rust
-/// 修图引擎的核心 trait：所有修图操作实现此 trait
-trait EditOperation {
-    /// 对图片应用操作，返回处理后的新图片
-    fn apply(&self, img: &DynamicImage) -> Result<DynamicImage>;
+/// 单个修图操作（实际签名见 src/engine/mod.rs）
+trait ImageOperation {
+    fn name(&self) -> &'static str;
+    fn apply(&self, image: &mut ImageDocument) -> Result<()>;
 }
 
-/// 曝光调整参数
+/// 非破坏性编辑会话（src/engine/session.rs，v0.0.3 起）
+struct EditSession {
+    original: ImageDocument, // 打开时的原始像素，永不修改
+    params: EditParams,      // 当前生效的编辑参数
+}
+struct EditParams {
+    exposure_ev: f32,        // 范围 -5.0..=+5.0，默认 0.0
+}
+
+impl EditSession {
+    fn new(original: ImageDocument) -> Self;
+    fn original(&self) -> &ImageDocument;
+    fn params(&self) -> EditParams;
+    fn set_exposure(&mut self, ev: f32) -> Result<()>; // 校验有限且在 [-5,5]，越界返回 Err 且不改 params
+    fn render(&self) -> ImageDocument;                 // original + params → 新的显示用文档
+}
+
+/// 曝光调整参数（MCP 工具层）
 struct ExposureParams {
-    /// 曝光值，范围 -5.0 到 +5.0 EV
+    /// 曝光值，范围 -5.0 到 +5.0 EV（绝对参数）
     value: f64,
 }
 
@@ -127,21 +146,12 @@ struct CropParams {
     width: u32,
     height: u32,
 }
-
-/// 旋转参数
-struct RotateParams {
-    /// 旋转角度（度），逆时针
-    degrees: f64,
-}
-
-/// 白平衡参数
-struct WhiteBalanceParams {
-    /// 色温，单位开尔文，范围约 2000-50000
-    temperature: f64,
-    /// 色调偏移，范围 -150 到 +150
-    tint: f64,
-}
 ```
+
+**曝光算法（v0.0.3）**：RGBA8 像素按 sRGB 解码为线性光，RGB 三通道乘以 `2^ev` 后钳制到 `[0,1]`，再编码回 sRGB 8 位；alpha 通道保持不变。`ev = 0.0` 时像素必须逐字节不变。建议用 256 项查找表避免逐像素 `powf`。
+
+> 说明：旧版此处写的 `EditOperation`/`DynamicImage` 为草案，以本节最新内容为准。
+
 
 ### 3.3 MCP Tool 定义
 
@@ -169,15 +179,15 @@ struct WhiteBalanceParams {
 │      (图片居中显示)          │  │ 对话历史             │  │
 │                             │  │                     │  │
 │                             │  └─────────────────────┘  │
-│                             │  ┌─────────────────────┐  │
-│                             │  │ [用户输入框]  [发送]  │  │
-│                             │  └─────────────────────┘  │
+├─────────────────────────────┤  ┌─────────────────────┐  │
+│ 调整栏：曝光 ──●── +0.50 EV [重置] │ [用户输入框]  [发送]  │  │
 ├─────────────────────────────┴───────────────────────────┤
 │  状态栏：图片信息 | 操作历史 | 缩放比例                     │
 └─────────────────────────────────────────────────────────┘
 ```
 
-- **标题栏**：一体化自绘标题栏（高 40px），左侧为应用图标、标题与快捷操作按钮（打开、保存、设置），右侧为窗口控制按钮（最小化、最大化、关闭；macOS 使用系统红绿灯）；标题栏空白区域可拖拽移动窗口、双击最大化。参考 ViewRS 的界面风格（仅参考设计，不复制其代码）
+- **调整栏**（v0.0.3）：仅横跨预览画布下方（状态栏上方），高 48px，仅当已打开图片时显示；含 `曝光` 标签、滑块（步进 0.05，范围 -5.0..=+5.0）、等宽数值文本与 `重置` 按钮
+- **标题栏**：一体化自绘标题栏（高 40px），左侧为应用图标、标题与快捷操作按钮（打开、设置），右侧为窗口控制按钮（最小化、最大化、关闭；macOS 使用系统红绿灯）；标题栏空白区域可拖拽移动窗口、双击最大化。参考 ViewRS 的界面风格（仅参考设计，不复制其代码）
 - **设置页面**：应用内居中弹窗，左侧分类导航（当前仅「外观」），右侧对应设置项
 - **预览画布**：占据左侧约 70% 空间，图片居中显示
 - **对话面板**：右侧约 30% 空间，聊天式布局
@@ -201,6 +211,16 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - 选择「跟随系统」时读取 `window.appearance()`，并通过 `window.observe_window_appearance` 订阅系统外观变化实时切换
 - 主题选择持久化到用户配置目录的 `settings.json`（Windows：`%APPDATA%\RustPS\settings.json`；Linux：`$XDG_CONFIG_HOME/rustps/settings.json`，无则 `~/.config/rustps/settings.json`）
 
+### 4.2 曝光调整交互（v0.0.3）
+
+- **调整栏**几何：位于预览列底部（预览画布下方、状态栏上方），高 48px，背景 `panel`，上边框 `border`；无图片时不显示
+- **滑块**：轨道宽约 220px、高 4px、圆角，已选部分用 `accent` 填充，圆形手柄约 12px，hover 时手柄放大/变亮；按下轨道任意位置直接跳到对应值，按住拖动实时更新；`Esc` 不适用。滑块映射：`fraction = (ev - MIN) / (MAX - MIN)`，拖动位置换算回 EV 后量化到 0.05 步进并钳制到 [-5.0, +5.0]。双击滑块把曝光重置为 0
+- **数值文本**：固定宽度（约 72px，等宽字体或 tabular），格式 `0.00 EV` / `+0.50 EV` / `-0.25 EV`
+- **重置按钮**：文字「重置」，点击后曝光归零并刷新预览
+- **数据流**：滑块事件 → `EditSession::set_exposure(ev)` → `EditSession::render()` → 替换共享 `ImageDocument` 的像素 → 预览纹理重建（纹理缓存必须能感知像素变化，不能只按 name/width/height） → `cx.notify()`
+- 打开新图片：`EditSession` 重建（曝光归 0），并重置缩放/平移视图
+- 曝光变化后台渲染可以异步化，但最终只允许最新参数对应的画面生效（丢弃过期结果）；12MP 图片目标 <100ms（NF-PERF-01）
+
 ---
 
 ## 五、技术决策记录
@@ -214,6 +234,9 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 错误处理 | anyhow + thiserror | 引擎层用 thiserror 定义错误类型，应用层用 anyhow |
 | 版本策略 | 锁定 GPUI git revision | GPUI 预 1.0，API 不稳定，锁定已知可用版本避免上游 break |
 | Windows 无控制台 | release 构建使用 `windows_subsystem = "windows"` | 双击 exe 不弹出控制台黑窗；`--mcp` 模式仍然可用 |
+| 曝光算法 | sRGB ↔ 线性光，RGB × 2^ev，256 项 LUT | 符合摄影学语义，性能满足实时预览 |
+| 曝光参数语义 | 绝对参数（配合 `EditSession` 从原图重渲染） | 多次设置不累加，调回 0 即原图，符合非破坏性编辑原则 |
+| 曝光参数范围校验 | 引擎/会话拒绝 NaN、无穷与超出 [-5,5] 的值并返回错误 | 与需求 F-EXP-01 和 MCP 工具描述一致 |
 
 ---
 

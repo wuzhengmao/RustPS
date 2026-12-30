@@ -1,5 +1,6 @@
 //! GPUI views and styling for the RustPS window.
 
+pub mod adjust_bar;
 pub mod chat;
 pub mod preview;
 pub mod settings;

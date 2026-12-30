@@ -1,19 +1,21 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use gpui::prelude::*;
 use gpui::{
-    Context, FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent,
-    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Point, Pixels, Render, RenderImage,
-    ScrollDelta, ScrollEvent, Subscription, Window, actions, div, px,
+    Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Point, Pixels, Render,
+    RenderImage, ScrollDelta, ScrollEvent, Subscription, Window, actions, div, px,
 };
 
-use crate::engine::ImageDocument;
+use crate::engine::{EditParams, EditSession, ImageDocument};
 use crate::mcp::server::{RustPsServer, SharedImage};
 use crate::settings::{self, Settings, ThemeMode};
 use crate::ui::settings as settings_ui;
 use crate::ui::theme::{self, Theme};
-use crate::ui::{chat, preview, status_bar, title_bar};
+use crate::ui::{adjust_bar, chat, preview, status_bar, title_bar};
 
 actions!(rustps, [OpenImage]);
 
@@ -48,6 +50,8 @@ struct PreviewTexture {
     name: String,
     width: u32,
     height: u32,
+    params: EditParams,
+    revision: u64,
     image: Arc<RenderImage>,
 }
 
@@ -63,6 +67,10 @@ pub struct App {
     focus_handle: FocusHandle,
     preview: preview::PreviewState,
     preview_texture: Option<PreviewTexture>,
+    session: Option<EditSession>,
+    exposure_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    exposure_dragging: bool,
+    document_revision: u64,
     status_message: Option<String>,
     window_title: String,
     settings: Settings,
@@ -82,6 +90,10 @@ impl App {
             focus_handle: cx.focus_handle(),
             preview: preview::PreviewState::new(),
             preview_texture: None,
+            session: None,
+            exposure_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            exposure_dragging: false,
+            document_revision: 0,
             status_message: None,
             window_title: APP_NAME.to_string(),
             settings: settings::load(),
@@ -183,10 +195,15 @@ impl App {
         match result {
             Ok(document) => {
                 self.status_message = None;
+                let session = EditSession::new(document);
+                let rendered = session.render();
                 *self
                     .image
                     .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(document);
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.session = Some(session);
+                self.exposure_dragging = false;
+                self.document_revision = self.document_revision.wrapping_add(1);
                 self.preview.reset_view();
                 if let Some(old) = self.preview_texture.take() {
                     cx.drop_image(old.image, Some(window));
@@ -197,6 +214,74 @@ impl App {
             }
         }
         cx.notify();
+    }
+
+    /// 把新的曝光值写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
+    pub(crate) fn set_exposure(&mut self, ev: f32, cx: &mut Context<Self>) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        if session.params().exposure_ev == ev {
+            return;
+        }
+        if session.set_exposure(ev).is_err() {
+            return;
+        }
+        let rendered = session.render();
+        *self
+            .image
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+        self.document_revision = self.document_revision.wrapping_add(1);
+        cx.notify();
+    }
+
+    pub(crate) fn reset_exposure(&mut self, cx: &mut Context<Self>) {
+        self.exposure_dragging = false;
+        self.set_exposure(0.0, cx);
+    }
+
+    pub(crate) fn on_exposure_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.is_none() {
+            return;
+        }
+        if event.click_count >= 2 {
+            self.reset_exposure(cx);
+            return;
+        }
+        self.exposure_dragging = true;
+        let ev = adjust_bar::ev_at_position(self.exposure_slider_bounds.get(), event.position.x);
+        self.set_exposure(ev, cx);
+    }
+
+    pub(crate) fn on_exposure_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.exposure_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.exposure_dragging = false;
+            return;
+        }
+        let ev = adjust_bar::ev_at_position(self.exposure_slider_bounds.get(), event.position.x);
+        self.set_exposure(ev, cx);
+    }
+
+    pub(crate) fn on_exposure_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.exposure_dragging = false;
     }
 
     fn on_canvas_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -345,16 +430,28 @@ impl Render for App {
             self.window_title = title.clone();
         }
 
+        let params = self
+            .session
+            .as_ref()
+            .map(EditSession::params)
+            .unwrap_or_default();
+        let revision = self.document_revision;
         let fingerprint = document.map(|document| {
             (
                 document.name.clone(),
                 document.width(),
                 document.height(),
+                params,
+                revision,
             )
         });
         let needs_texture = match (&fingerprint, &self.preview_texture) {
-            (Some((name, width, height)), Some(cached)) => {
-                cached.name != *name || cached.width != *width || cached.height != *height
+            (Some((name, width, height, params, revision)), Some(cached)) => {
+                cached.name != *name
+                    || cached.width != *width
+                    || cached.height != *height
+                    || cached.params != *params
+                    || cached.revision != *revision
             }
             (Some(_), None) => true,
             (None, Some(_)) => true,
@@ -365,6 +462,8 @@ impl Render for App {
                 name: document.name.clone(),
                 width: document.width(),
                 height: document.height(),
+                params,
+                revision,
                 image: preview::build_texture(document),
             });
             let old = std::mem::replace(&mut self.preview_texture, new_texture);
@@ -385,7 +484,7 @@ impl Render for App {
             .relative()
             .flex()
             .flex_1()
-            .h_full()
+            .min_h(px(0.0))
             .items_center()
             .justify_center()
             .overflow_hidden()
@@ -419,6 +518,23 @@ impl Render for App {
         let chat_panel = chat::render(&self.chat, palette);
         let status = status_bar::render(document, zoom, self.status_message.as_deref(), palette);
 
+        let mut preview_column = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w(px(0.0))
+            .h_full()
+            .overflow_hidden()
+            .child(canvas);
+        if document.is_some() {
+            preview_column = preview_column.child(adjust_bar::render(
+                params.exposure_ev,
+                palette,
+                self.exposure_slider_bounds.clone(),
+                cx,
+            ));
+        }
+
         let root = div()
             .id("rustps-root")
             .key_context("RustPS")
@@ -432,7 +548,9 @@ impl Render for App {
             .on_action(cx.listener(Self::open_image))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_exposure_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_titlebar_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_exposure_mouse_up))
             .child(title_bar::render(&title, palette, is_maximized, cx))
             .child(
                 div()
@@ -442,7 +560,7 @@ impl Render for App {
                     .min_h(px(0.0))
                     .w_full()
                     .overflow_hidden()
-                    .child(canvas)
+                    .child(preview_column)
                     .child(chat_panel),
             )
             .child(status);
