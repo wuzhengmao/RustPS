@@ -12,12 +12,15 @@ use gpui::{
 
 use crate::app::App;
 use crate::engine::levels::Levels;
-use crate::engine::{Curve, Cutout, Detail, FilterPreset, ToneMapping};
+use crate::engine::{
+    Curve, Cutout, Detail, FilterPreset, MAX_REGION_LAYERS, RegionLayer, ToneMapping,
+};
 use crate::ui::curve_bar;
 use crate::ui::cutout_bar;
 use crate::ui::detail_bar;
 use crate::ui::filter_bar;
 use crate::ui::levels_bar;
+use crate::ui::region_bar;
 use crate::ui::theme::Theme;
 use crate::ui::tone_bar;
 use crate::ui::white_balance_bar;
@@ -36,6 +39,8 @@ pub const CURVE_BAR_HEIGHT: f32 = 84.0;
 pub const CUTOUT_BAR_HEIGHT: f32 = 84.0;
 /// 影调页签两行布局时的调整栏高度（px）。
 pub const TONE_BAR_HEIGHT: f32 = 84.0;
+/// 区域页签三行布局时的调整栏高度（px）。
+pub const REGION_BAR_HEIGHT: f32 = 112.0;
 
 const SLIDER_WIDTH: f32 = 240.0;
 const SLIDER_HEIGHT: f32 = 24.0;
@@ -55,6 +60,7 @@ pub enum AdjustTab {
     Detail,
     Cutout,
     Tone,
+    Region,
 }
 
 /// 把 EV 映射到滑块位置比例（0.0..=1.0）。
@@ -113,7 +119,7 @@ fn tab_button(
         .items_center()
         .justify_center()
         .h(px(28.0))
-        .px_2()
+        .px_1()
         .rounded_md()
         .border_1()
         .text_sm()
@@ -270,6 +276,8 @@ pub fn render(
     detail: Detail,
     cutout: Cutout,
     tone: ToneMapping,
+    regions: [RegionLayer; MAX_REGION_LAYERS],
+    region_index: usize,
     palette: &'static Theme,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     temperature_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -286,6 +294,8 @@ pub fn render(
     cutout_feather_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     tone_shadows_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     tone_highlights_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    region_exposure_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    region_feather_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     cx: &mut Context<App>,
 ) -> impl IntoElement {
     let tabs = div()
@@ -365,10 +375,20 @@ pub fn render(
             cx,
             App::set_adjust_tab,
             AdjustTab::Tone,
+        ))
+        .child(tab_button(
+            "adjust-tab-region",
+            "区域",
+            tab == AdjustTab::Region,
+            palette,
+            cx,
+            App::set_adjust_tab,
+            AdjustTab::Region,
         ));
 
     let bar_height = match tab {
         AdjustTab::Levels | AdjustTab::Curve | AdjustTab::Cutout | AdjustTab::Tone => 84.0,
+        AdjustTab::Region => REGION_BAR_HEIGHT,
         _ => ADJUST_BAR_HEIGHT,
     };
 
@@ -434,5 +454,16 @@ pub fn render(
             tone_highlights_slider_bounds,
             cx,
         )),
+        AdjustTab::Region => {
+            let safe_index = region_index.min(MAX_REGION_LAYERS - 1);
+            bar.child(region_bar::render(
+                regions[safe_index],
+                safe_index,
+                palette,
+                region_exposure_slider_bounds,
+                region_feather_slider_bounds,
+                cx,
+            ))
+        }
     }
 }

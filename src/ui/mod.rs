@@ -12,6 +12,7 @@ pub mod filter_bar;
 pub mod history_panel;
 pub mod levels_bar;
 pub mod preview;
+pub mod region_bar;
 pub mod settings;
 pub mod status_bar;
 pub mod text_input;

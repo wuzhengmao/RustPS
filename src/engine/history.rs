@@ -1,6 +1,7 @@
 //! 编辑参数历史栈：纯逻辑实现，不依赖 GPUI。
 
 use super::EditParams;
+use super::region::{MAX_REGION_LAYERS, RegionLayer};
 
 /// 默认最多保留的历史记录条数。
 pub const DEFAULT_HISTORY_LIMIT: usize = 50;
@@ -42,6 +43,13 @@ pub fn describe_change(before: &EditParams, after: &EditParams) -> String {
     }
     if before.filter != after.filter {
         parts.push(format!("滤镜 {}", after.filter.display_name()));
+    }
+    if before.regions != after.regions {
+        if after.regions == [RegionLayer::default(); MAX_REGION_LAYERS] {
+            parts.push("清除区域".to_string());
+        } else {
+            parts.push("区域调整".to_string());
+        }
     }
     if before.levels != after.levels {
         parts.push("色阶".to_string());

@@ -47,7 +47,7 @@ fn empty_session() -> SharedSession {
 
 #[test]
 fn mcp_tools_include_get_image_preview() {
-    assert_eq!(TOOL_NAMES.len(), 15);
+    assert_eq!(TOOL_NAMES.len(), 16);
     assert!(TOOL_NAMES.contains(&"get_image_preview"));
     assert!(TOOL_NAMES.contains(&"open_image"));
     assert!(TOOL_NAMES.contains(&"adjust_curve"));
@@ -55,7 +55,7 @@ fn mcp_tools_include_get_image_preview() {
     assert!(TOOL_NAMES.contains(&"erase_region"));
 
     let llm = llm_tools();
-    assert_eq!(llm.len(), 15);
+    assert_eq!(llm.len(), 16);
     let llm_names: Vec<&str> = llm
         .iter()
         .map(|tool| tool["function"]["name"].as_str().expect("function name"))

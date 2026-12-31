@@ -12,6 +12,9 @@ use super::filter::{FilterPreset, apply_filter};
 use super::history::{EditHistory, HistoryEntry};
 use super::image::ImageDocument;
 use super::levels::{Levels, apply_levels, validate_levels};
+use super::region::{
+    MAX_REGION_LAYERS, RegionLayer, apply_region_layers, validate_region_layer,
+};
 use super::tone::{ToneMapping, apply_tone_mapping, validate_tone};
 use super::white_balance::{WhiteBalance, validate_white_balance};
 use super::ImageOperation;
@@ -43,6 +46,8 @@ pub struct EditParams {
     pub erase: Option<EraseRegion>,
     /// 影调映射参数（阴影/高光），默认两者 0.0。
     pub tone: ToneMapping,
+    /// 区域蒙版图层（最多 4 层），默认全为默认层。
+    pub regions: [RegionLayer; MAX_REGION_LAYERS],
 }
 
 impl Default for EditParams {
@@ -60,6 +65,7 @@ impl Default for EditParams {
             cutout: Cutout::default(),
             erase: None,
             tone: ToneMapping::default(),
+            regions: [RegionLayer::default(); MAX_REGION_LAYERS],
         }
     }
 }
@@ -198,6 +204,7 @@ impl EditSession {
         self.params.rotation_degrees = normalized;
         self.params.crop = None;
         self.params.erase = None;
+        self.params.regions = [RegionLayer::default(); MAX_REGION_LAYERS];
         self.record_change(before);
         Ok(())
     }
@@ -210,6 +217,7 @@ impl EditSession {
                     let before = self.params;
                     self.params.crop = None;
                     self.params.erase = None;
+                    self.params.regions = [RegionLayer::default(); MAX_REGION_LAYERS];
                     self.record_change(before);
                 }
                 Ok(())
@@ -223,6 +231,7 @@ impl EditSession {
                     let before = self.params;
                     self.params.crop = Some(crop);
                     self.params.erase = None;
+                    self.params.regions = [RegionLayer::default(); MAX_REGION_LAYERS];
                     self.record_change(before);
                 }
                 Ok(())
@@ -355,6 +364,45 @@ impl EditSession {
         Ok(())
     }
 
+    /// 设置区域图层：索引越界或参数非法时返回错误且不改状态；同值不记历史。
+    pub fn set_region_layer(
+        &mut self,
+        index: usize,
+        layer: RegionLayer,
+    ) -> std::result::Result<(), String> {
+        if index >= MAX_REGION_LAYERS {
+            return Err("区域层索引超出范围".to_string());
+        }
+        let (original_width, original_height) = self.original.dimensions();
+        let (rotated_width, rotated_height) = rotated_dimensions(
+            original_width,
+            original_height,
+            self.params.rotation_degrees,
+        );
+        let (width, height) = match self.params.crop {
+            Some(crop) => (crop.width, crop.height),
+            None => (rotated_width, rotated_height),
+        };
+        validate_region_layer(layer, width, height)?;
+        if self.params.regions[index] == layer {
+            return Ok(());
+        }
+        let before = self.params;
+        self.params.regions[index] = layer;
+        self.record_change(before);
+        Ok(())
+    }
+
+    /// 清空全部区域图层；全默认时不记历史。
+    pub fn clear_regions(&mut self) {
+        if self.params.regions == [RegionLayer::default(); MAX_REGION_LAYERS] {
+            return;
+        }
+        let before = self.params;
+        self.params.regions = [RegionLayer::default(); MAX_REGION_LAYERS];
+        self.record_change(before);
+    }
+
     /// 由原图自动计算黑场与白场并写入；失败时返回错误且不改动参数。
     pub fn auto_levels(&mut self) -> std::result::Result<(), String> {
         let levels = Levels::auto_from(&self.original)?;
@@ -384,6 +432,9 @@ impl EditSession {
         }
         if self.params.filter != FilterPreset::None {
             rendered.pixels = apply_filter(&rendered.pixels, self.params.filter);
+        }
+        if self.params.regions.iter().any(|layer| !layer.is_identity()) {
+            rendered.pixels = apply_region_layers(&rendered.pixels, &self.params.regions);
         }
         if !self.params.detail.is_identity() {
             rendered.pixels = apply_detail(&rendered.pixels, &self.params.detail);

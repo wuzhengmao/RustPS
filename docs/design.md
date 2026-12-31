@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.0 | 最后更新：2026-12-31
+> 版本：v0.2.1 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -837,6 +837,33 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **`src/main.rs`**：`WindowOptions.icon: Some(app_icon::window_icon())`。
 - **`build.rs`**：若 `CARGO_CFG_TARGET_OS == "windows"`：按 `WINDRES` 环境变量 → `x86_64-w64-mingw32-windres` → `windres` 查找工具，以 `windres --include-dir assets -i assets/app.rc -o $OUT_DIR/app_icon.o --target=pe-x86-64` 编译（失败仅 `cargo:warning` 跳过），成功则 `println!("cargo:rustc-link-arg-bins={}", obj_path)`；`rerun-if-changed=assets/icon.ico` 与 `assets/app.rc`。
 
+### 3.25 区域蒙版与分层（v0.2.1）
+
+- **引擎模块**（`src/engine/region.rs`，纯函数、无 GPUI 依赖）：
+  - 常量：`pub const MAX_REGION_LAYERS: usize = 4`、`pub const MAX_REGION_FEATHER: f32 = 50.0`、`pub const REGION_EXPOSURE_MIN: f32 = -5.0`、`pub const REGION_EXPOSURE_MAX: f32 = 5.0`、`pub const REGION_TEMPERATURE_MIN_K: f32 = 2000.0`、`pub const REGION_TEMPERATURE_MAX_K: f32 = 50000.0`、`pub const REGION_TEMPERATURE_NEUTRAL_K: f32 = 6500.0`、`pub const REGION_TINT_MIN: f32 = -1.0`、`pub const REGION_TINT_MAX: f32 = 1.0`
+  - `pub enum RegionShape { Rect, Ellipse }`（derive `Debug, Clone, Copy, PartialEq, Eq, Default`，Default 为 `Rect`）；`pub const ALL: [RegionShape; 2]`；`pub fn id(self) -> &'static str`（`rect`/`ellipse`）；`pub fn display_name(self) -> &'static str`（「矩形」/「椭圆」）；`pub fn from_id(id: &str) -> Option<Self>`
+  - `pub struct RegionLayer { pub enabled: bool, pub shape: RegionShape, pub x: u32, pub y: u32, pub width: u32, pub height: u32, pub feather: f32, pub exposure_ev: f32, pub temperature_k: f32, pub tint: f32, pub invert: bool }`（derive `Debug, Clone, Copy, PartialEq`，手写 `Default`：`enabled=false, Rect, 0,0,0,0, 0.0, 0.0, 6500.0, 0.0, false`）；`RegionLayer::is_identity(&self) -> bool`（`!enabled || (exposure_ev == 0.0 && temperature_k == 6500.0 && tint == 0.0)`）
+  - `pub fn validate_region_layer(layer: RegionLayer, width: u32, height: u32) -> Result<(), String>`：按 §2.27 规则校验；`enabled = false` 时只校验数值有限性与取值范围，不校验几何；`enabled = true` 时再校验宽高与越界
+  - `pub fn region_alpha(layer: &RegionLayer, width: u32, height: u32) -> Vec<f32>`：按 §2.27 蒙版算法返回长度 `width * height` 的 alpha（0.0..=1.0），索引 `y * width + x`
+  - `pub fn apply_region_layers(image: &RgbaImage, layers: &[RegionLayer; MAX_REGION_LAYERS]) -> RgbaImage`：防御跳过后按层 0→3 叠加；每层对当前像素副本复用 `Exposure::new(exposure_ev).apply`（`exposure_ev != 0` 时）与 `WhiteBalance::new(temperature_k, tint).apply`（非中性时）整体调整副本，再按 alpha 混合；返回尺寸不变的新图像
+- **参数与会话**：`EditParams.regions: [RegionLayer; MAX_REGION_LAYERS]`（保持 `EditParams: Copy`）；`EditSession::set_region_layer(&mut self, index: usize, layer: RegionLayer) -> Result<(), String>`（索引检查「区域层索引超出范围」→ 校验 → 同值不记历史 → `record_change` 写入）；`EditSession::clear_regions(&mut self)`（全默认不记历史，否则记一条并清零）；`set_rotation` 角度变化与 `set_crop` 变化时同时清空 `regions`；`render()` 在 `apply_filter` 之后、`apply_detail` 之前调用 `apply_region_layers`（所有层 `is_identity` 时跳过）；`history::describe_change` 在滤镜标签之后：`before.regions != after.regions` 时全部为默认 → 「清除区域」否则 → 「区域调整」。
+- **MCP 工具**：`tools.rs` 增加 `TOOL_ADJUST_REGION = "adjust_region"` 与 `AdjustRegionParams { index: u32（#[serde(default)]）, enabled: bool（#[serde(default = "default_region_enabled")] 默认 true）, shape: Option<String>, x: u32, y: u32, width: u32, height: u32, feather: f32（#[serde(default)]）, exposure_ev: f32（#[serde(default)]）, temperature_k: f32（#[serde(default = "default_region_temperature")] 默认 6500.0）, tint: f32（#[serde(default)]）, invert: bool（#[serde(default)]） }`（derive `Debug, Clone, Deserialize, JsonSchema`），`TOOL_NAMES` 扩为 16 个（追加在末尾，即 `adjust_tone_mapping` 之后）；`execute_tool` 分发 `execute_adjust_region`：先 `parse_params::<AdjustRegionParams>`，再查会话（未打开沿用 `NO_IMAGE_ERROR`），`shape` 按 `RegionShape::from_id` 解析（未知 → `{"ok": false, "error": "区域调整失败：未知区域形状 {值}"}`，默认 `rect`），调用 `set_region_layer(index as usize, layer)`，失败 `{"ok": false, "error": "区域调整失败：{error}"}`，成功 `before_after(before, params_json(after))`；`params_json` 增加 `"regions": [{"enabled":…, "shape": "rect"|"ellipse", "x":…, "y":…, "width":…, "height":…, "feather":…, "exposure_ev":…, "temperature_k":…, "tint":…, "invert":…}, …]`（4 个元素）；`SYSTEM_PROMPT` 增加 `adjust_region` 一行说明；`tool_definitions` 增加含必填字段说明的描述（中文）。
+- **界面**：
+  - `src/ui/adjust_bar.rs`：`AdjustTab` 增 `Region`；`tab_button` 内边距由 `px_2()` 改为 `px_1()`；新增 `pub const REGION_BAR_HEIGHT: f32 = 112.0`，`bar_height` 的 84/112 选择包含 `Region`；`render` 参数增加 `regions: [RegionLayer; MAX_REGION_LAYERS]`、`region_index: usize`、`region_exposure_slider_bounds`、`region_feather_slider_bounds`（以及既有参数顺序保持，新增参数放在 `tone` 之后、`cx` 之前或末尾均可，但调用点同步）；页签顺序「曝光 / 白平衡 / 滤镜 / 色阶 / 曲线 / 细节 / 抠图 / 影调 / 区域」。
+  - 新增 `src/ui/region_bar.rs`：常量 `REGION_TRACK_WIDTH: f32 = 30.0`、`REGION_VALUE_WIDTH: f32 = 36.0`；纯函数 `fraction_from_region_exposure(f32) -> f32`、`region_exposure_from_fraction(f32) -> f32`（量化 0.05、钳制 [-5,5]）、`format_region_exposure(f32) -> String`（`0.00`/`+0.50`/`-0.25`，|v|<0.005 视为 0）、`fraction_from_region_feather(f32) -> f32`、`region_feather_from_fraction(f32) -> f32`（取整、钳制 [0,50]）、`format_region_feather(f32) -> String`（`{:.0}`）、`region_exposure_at_position(bounds, mouse_x) -> f32`、`region_feather_at_position(bounds, mouse_x) -> f32`；`render(layer: RegionLayer, index: usize, palette, exposure_bounds, feather_bounds, cx)` 三行布局（见 §4.19），按钮 id 与文案见 §2.27。
+  - `src/ui/toolbar.rs`：`ToolbarMode` 增 `Region`；Normal 模式在「修复」之后增加「区域」按钮（id `toolbar-region` → `enter_region_mode`）；`Region` 模式渲染确认按钮（`toolbar-region-confirm`「确认区域」→ `confirm_region`）、取消按钮（`toolbar-region-cancel`「取消」→ `cancel_region`）与提示「在画布上拖拽选择区域」。
+  - `src/app.rs`：新增字段 `region_mode: bool`、`region_selection: Option<Crop>`、`region_anchor: Option<(f32, f32)>`、`region_dragging: bool`、`region_index: usize`、`region_exposure_slider_bounds: Rc<Cell<Bounds<Pixels>>>`、`region_feather_slider_bounds: Rc<Cell<Bounds<Pixels>>>`、`region_exposure_dragging: bool`、`region_feather_dragging: bool`；方法 `enter_region_mode`、`cancel_region`、`confirm_region`、`exit_region_mode`（清模式标志与选区/拖动，保留当前图层索引）、`set_region_index`（仅改界面状态，不改参数）、`set_region_layer(layer, cx)`（锁会话读取当前索引 → 取 params → 调 `set_region_layer` → 渲染写回共享图像 → `document_revision++` → notify；错误状态「区域设置失败：{error}」）、`toggle_region_enabled`、`toggle_region_invert`、`clear_regions`、`set_region_shape`、`on_region_exposure_slider_mouse_down/mouse_move/mouse_up`、`on_region_feather_slider_mouse_down/mouse_move/mouse_up`（滑块拖动 `begin_session_interaction`/`end_session_interaction` 合并历史，模式同影调滑块）；画布事件在擦除分支之后增加区域分支（down 记录 anchor 并清选区、move 用 `crop_tool::selection_from_drag(anchor, cursor, image_size, None)`、up/exit 清 dragging）；画布渲染在区域模式下叠加 `crop_tool::selection_overlay`；`finish_open` 复位区域状态（`region_index = 0`、退出区域模式）；Esc 顺序按 §2.27；`exit_crop_mode` 同处调用时保持既有行为（裁剪/擦除/区域互斥进入：进入任一模式先退出其它模式）。
+- **测试更新（由 lead 完成）**：`tests/mcp_tools_test.rs` 的 `EXPECTED_TOOLS` 加入 `adjust_region`（16 个）；`tests/mcp_preview_test.rs` 两处 `15` 改为 `16`；`tests/mcp_erase_test.rs:85` 与 `tests/mcp_tone_test.rs:89` 的 `TOOL_NAMES.len(), 15` 改为 `16`；CC 不得修改既有测试文件。
+
+### 4.19 区域页签与选区模式交互（v0.2.1）
+
+- **页签**：「区域」位于第 9 位（id `adjust-tab-region`），三行布局、高 112px；页签按钮内边距收紧到 `px_1()`。
+- **第 1 行**：图层按钮「1」「2」「3」「4」（`region-layer-0`..`region-layer-3`），当前编辑层强调色高亮；形状按钮「矩」（`region-shape-rect`）与「椭」（`region-shape-ellipse`），当前形状高亮。宽度：6 × 32 + 5 × 4 = 212px。
+- **第 2 行**：启停按钮（`region-toggle`，按当前层 enabled 显示「启用」/「停用」）、反选（`region-invert`，按当前层 invert 高亮）、清除（`region-clear`）；宽度 ≤ 212px。
+- **第 3 行**：曝光滑块组（标签「曝光」+ 轨道 30px + 数值 36px）与羽化滑块组（标签「羽化」+ 轨道 30px + 数值 36px），两组间距 8px，总宽 212px。最小窗口宽度预算：`32 + 388 + 12 + 212 = 644 ≤ 644`。
+- **拖动**：曝光滑块拖动实时预览并 `begin_session_interaction`/`end_session_interaction` 合并历史；羽化同理；按钮点击各自记录一条历史；图层切换仅界面状态。
+- **选区模式**：工具条「区域」进入；画布拖拽显示半透明选区（复用 `crop_tool::selection_from_drag`/`selection_overlay`）；确认把选区写入当前层并启用（`shape` 保留当前层、其它调整值保留），失败显示「区域设置失败：{error}」，成功「区域已应用」；取消或 Esc 退出模式并清选区；打开新图片、旋转、裁剪后清空区域层并重置选区。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -943,6 +970,11 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 影调映射公式 | 亮度加权：阴影用 (1−Y)² 权重、高光用 Y² 权重，各乘 0.5 系数；再按比例缩放 RGB 保持色相（Y=0 时三通道取 Y2） | 简单确定、单调、离线可测；避免直接改通道造成偏色 |
 | 影调在渲染流水线中的位置 | 白平衡之后、色阶之前 | 影调是全局亮度映射，先于色阶/曲线等人工色调调整 |
 | 影调页签布局 | 两行 84px：阴影、高光各一行，第二行带「重置」；轨道 48px、数值 36px | 8 个页签下总宽 614px ≤ 644px 的最小窗口预算；滑块宽度统一便于对齐 |
+| 区域蒙版算法 | 每层一个 `RegionLayer`，矩形/椭圆用像素中心有符号距离生成 alpha（`clamp(d/feather+0.5)` 线性羽化），反选取 `1-alpha` | 纯 Rust 无模型依赖、离线可测、结果确定；可平滑过渡且易于扩展 |
+| 局部调整实现方式 | 每层对整图副本复用既有曝光/白平衡公式，再按 alpha 混合（`round(src + (adj - src) * alpha)`），alpha 通道不变 | 复用已验证的曝光与白平衡实现，局部效果与全局一致；`alpha==0/1` 精确保持/替换 |
+| 区域层存储与固定数量 | `EditParams.regions: [RegionLayer; 4]`（Copy），渲染顺序在滤镜之后、细节之前 | `EditParams` 保持 `Copy` 不破坏既有测试；先色彩后细节与局部修饰顺序自然 |
+| 区域与几何变更 | 旋转角度变化或裁剪变化时清空全部区域层（与擦除一致） | 区域坐标相对旋转裁剪后的图像空间，几何变化后旧区域语义不再成立 |
+| 区域页签布局 | 三行 112px；页签按钮内边距收紧 `px_1()`；9 个页签 388px + 内容 212px + 边距 44px = 644px | 9 个页签下仍满足最小窗口 644px 宽度预算 |
 | 输入框剪贴板实现 | 在 `TextInput` 自行处理 Ctrl/Cmd+A/C/X/V，使用 GPUI 内置剪贴板 API（`read_from_clipboard`/`write_to_clipboard`），不引入 arboard | GPUI 不自动提供剪贴板能力；复用 GPUI 无需新增依赖；设置页与对话输入框共用同一组件，一处修复全局生效 |
 | 文本选区模型 | `TextInputState` 增加 `anchor`，选区为 `anchor` 与 `cursor` 之间的升序区间；无选区 `anchor == cursor` | 与常见编辑器一致；无选区时既有测试行为完全不变 |
 | 粘贴清洗 | 单行输入：`\r\n`/`\r`/`\n` 替换为空格、移除其它控制字符 | 避免多行或控制字符破坏单行布局，贴近浏览器单行输入行为 |

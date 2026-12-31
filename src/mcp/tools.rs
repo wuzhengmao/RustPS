@@ -39,9 +39,11 @@ pub const TOOL_GET_IMAGE_PREVIEW: &str = "get_image_preview";
 pub const TOOL_ERASE_REGION: &str = "erase_region";
 /// 工具 `adjust_tone_mapping` 的名称。
 pub const TOOL_ADJUST_TONE_MAPPING: &str = "adjust_tone_mapping";
+/// 工具 `adjust_region` 的名称。
+pub const TOOL_ADJUST_REGION: &str = "adjust_region";
 
-/// 固定的 15 个工具名称（顺序与需求文档工具表一致）。
-pub const TOOL_NAMES: [&str; 15] = [
+/// 固定的 16 个工具名称（顺序与需求文档工具表一致）。
+pub const TOOL_NAMES: [&str; 16] = [
     TOOL_OPEN_IMAGE,
     TOOL_SAVE_IMAGE,
     TOOL_GET_IMAGE_STATE,
@@ -57,6 +59,7 @@ pub const TOOL_NAMES: [&str; 15] = [
     TOOL_GET_IMAGE_PREVIEW,
     TOOL_ERASE_REGION,
     TOOL_ADJUST_TONE_MAPPING,
+    TOOL_ADJUST_REGION,
 ];
 
 /// Parameters for the `adjust_exposure` tool.
@@ -191,6 +194,51 @@ pub struct AdjustToneMappingParams {
     pub highlights: f32,
 }
 
+fn default_region_enabled() -> bool {
+    true
+}
+
+fn default_region_temperature() -> f32 {
+    6500.0
+}
+
+/// Parameters for the `adjust_region` tool.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AdjustRegionParams {
+    /// 区域图层索引，0 到 3，默认 0。
+    #[serde(default)]
+    pub index: u32,
+    /// 是否启用该区域层，默认 true。
+    #[serde(default = "default_region_enabled")]
+    pub enabled: bool,
+    /// 蒙版形状 id：rect（矩形，默认）或 ellipse（椭圆）。
+    #[serde(default)]
+    pub shape: Option<String>,
+    /// 区域左上角 x 坐标（像素）。
+    pub x: u32,
+    /// 区域左上角 y 坐标（像素）。
+    pub y: u32,
+    /// 区域宽度（像素）。
+    pub width: u32,
+    /// 区域高度（像素）。
+    pub height: u32,
+    /// 羽化半径，范围 0 到 50，默认 0。
+    #[serde(default)]
+    pub feather: f32,
+    /// 局部曝光补偿（EV），范围 -5 到 5，默认 0。
+    #[serde(default)]
+    pub exposure_ev: f32,
+    /// 局部色温（K），范围 2000 到 50000，6500 为中性，默认 6500。
+    #[serde(default = "default_region_temperature")]
+    pub temperature_k: f32,
+    /// 局部色调，范围 -1 到 1，0 为中性，默认 0。
+    #[serde(default)]
+    pub tint: f32,
+    /// 是否反选蒙版，默认 false。
+    #[serde(default)]
+    pub invert: bool,
+}
+
 /// Parameters for the `open_image` tool.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct OpenImageParams {
@@ -231,7 +279,7 @@ fn empty_object_schema() -> Value {
     })
 }
 
-/// 工具注册表：15 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
+/// 工具注册表：16 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
 pub fn tool_definitions() -> &'static [ToolDefinition] {
     static DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
     DEFINITIONS.get_or_init(|| {
@@ -310,6 +358,11 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
                 name: TOOL_ADJUST_TONE_MAPPING,
                 description: "同时设置影调映射的阴影与高光（范围 -1–1，0 为不变），两个参数均为必填的绝对参数；阴影正值提亮暗部、高光负值压暗亮部。",
                 parameters: schema_for::<AdjustToneMappingParams>(),
+            },
+            ToolDefinition {
+                name: TOOL_ADJUST_REGION,
+                description: "设置区域图层（index 0–3）的蒙版与局部调整：x、y、width、height 为必填的像素区域，shape 可选 rect（默认）或 ellipse，支持羽化 0–50（feather）、局部曝光 -5–5（exposure_ev）、色温 2000–50000（temperature_k，6500 中性）、色调 -1–1（tint）与反选（invert）。",
+                parameters: schema_for::<AdjustRegionParams>(),
             },
         ]
     })

@@ -2,7 +2,7 @@
 
 AI 自然语言修图软件 —— 用户在对话框里描述修图需求，AI 通过 MCP 协议操控修图引擎，用户在预览窗口里所见即所得。
 
-当前版本 `0.2.0`：手动调整（曝光 / 白平衡 / 滤镜 / 色阶 / 曲线 / 细节 / 影调 / 智能抠图）、裁剪旋转、擦除修复、撤销重做与历史面板、AI 对话（流式输出、模型档案、按图片单会话、视觉缩略图、摘要式上下文压缩、技能与记忆）、MCP 工具（15 个）、输入框剪贴板与应用图标均已实现。
+当前版本 `0.2.1`：手动调整（曝光 / 白平衡 / 滤镜 / 色阶 / 曲线 / 细节 / 影调 / 抠图 / 区域蒙版图层）、裁剪旋转、擦除修复、撤销重做与历史面板、AI 对话（流式输出、模型档案、按图片单会话、视觉缩略图、摘要式上下文压缩、技能与记忆）、MCP 工具（16 个）、输入框剪贴板与应用图标均已实现。
 
 ## 功能概览
 
@@ -16,8 +16,10 @@ AI 自然语言修图软件 —— 用户在对话框里描述修图需求，AI 
   - 细节（降噪 0–1、锐化 0–3）
   - 影调（阴影 / 高光 -1..1，亮度加权映射）
   - 抠图（边框参考色连通背景移除、容差 0–100、羽化 0–10）
+  - 区域（最多 4 个蒙版图层：矩形/椭圆、羽化 0–50、反选、启停，局部曝光 -5..5、色温 2000–50000K、色调 -1..1）
 - **裁剪与旋转**（预览区上方工具条）：90° 旋转按钮、角度滑块（任意角度）、裁剪模式选区拖拽、比例锁定、确认/取消。
 - **擦除修复**：工具条「修复」按钮进入擦除模式，画布拖选矩形区域后按周围像素分层扩散填充。
+- **区域选区**：工具条「区域」按钮进入选区模式，画布拖选矩形区域后写入「区域」页签当前选中的图层（形状、羽化、启停与反选在页签中调整）。
 - **撤销/重做**：Ctrl+Z / Ctrl+Shift+Z（或 Ctrl+Y）、工具栏按钮；滑块的连续拖动合并为一条历史。
 - **操作历史面板**：工具栏「历史」按钮打开历史条目列表（每个状态带可读标签，当前高亮），点击任意条目跳转到该状态。
 - **AI 对话**（右侧「AI 助手」面板）：支持中文输入法与剪贴板（全选 / 复制 / 剪切 / 粘贴、Shift 扩展选区、鼠标拖拽选区，自建 GPUI `TextInput`）、SSE 流式回复、「停止」按钮、每轮工具执行步骤列表（工具名、参数摘要、成功/失败、点击可打开图片预览）。
@@ -27,7 +29,7 @@ AI 自然语言修图软件 —— 用户在对话框里描述修图需求，AI 
 - **上下文管理**：历史超出预算时用模型摘要替换较早轮次（保留最近轮次与工具调用对），失败时回退到裁剪；工具结果超长时截断为头尾摘要。
 - **技能与记忆**：`<配置目录>/skills/<id>/SKILL.md` 技能目录，按需通过 `use_skill` 工具加载正文；长期记忆（每行一条）注入系统提示。详见 [docs/skills.md](docs/skills.md)。
 - **应用图标**：`assets/icon.svg` / `icon.png` / `icon.ico`（由 `tools/gen_icon.py` 仅用标准库生成），标题栏显示 18px 图标，主窗口与 Windows 可执行文件均嵌入图标。
-- **MCP 工具**（15 个，`rustps --mcp` stdio 模式）：`open_image`、`save_image`、`get_image_state`、`adjust_exposure`、`rotate`、`crop`、`adjust_white_balance`、`apply_filter`、`adjust_levels`、`adjust_detail`、`adjust_curve`、`adjust_cutout`、`erase_region`、`get_image_preview`、`adjust_tone_mapping`。也可注册到 DeepSeek Harness：见 [docs/dsh-mcp.md](docs/dsh-mcp.md) 与 [docs/dsh/rustps-mcp.patch.yml](docs/dsh/rustps-mcp.patch.yml)。
+- **MCP 工具**（16 个，`rustps --mcp` stdio 模式）：`open_image`、`save_image`、`get_image_state`、`adjust_exposure`、`rotate`、`crop`、`adjust_white_balance`、`apply_filter`、`adjust_levels`、`adjust_detail`、`adjust_curve`、`adjust_cutout`、`erase_region`、`get_image_preview`、`adjust_tone_mapping`、`adjust_region`。也可注册到 DeepSeek Harness：见 [docs/dsh-mcp.md](docs/dsh-mcp.md) 与 [docs/dsh/rustps-mcp.patch.yml](docs/dsh/rustps-mcp.patch.yml)。
 
 ## 技术栈
 
@@ -60,6 +62,7 @@ src/
 │   ├── detail.rs      # 降噪与锐化
 │   ├── cutout.rs      # 智能抠图（背景移除）
 │   ├── erase.rs       # 矩形区域擦除修复（分层扩散）
+│   ├── region.rs      # 区域蒙版图层（矩形/椭圆、羽化、反选、局部调整）
 │   ├── tone.rs        # 影调映射（阴影 / 高光）
 │   └── history.rs     # 撤销/重做历史与条目标签
 ├── llm/               # LLM 客户端、对话控制器与上下文/技能/记忆
@@ -70,7 +73,7 @@ src/
 │   ├── skills.rs      # 技能目录与 use_skill 工具
 │   └── memory.rs      # 长期记忆
 ├── mcp/
-│   ├── server.rs      # rmcp Server：注册 15 个工具
+│   ├── server.rs      # rmcp Server：注册 16 个工具
 │   ├── executor.rs    # 工具执行（共享/独立编辑会话）
 │   └── tools.rs       # 工具参数、schema 与 LLM tools 定义（唯一来源）
 └── ui/                # GPUI 界面组件
@@ -95,14 +98,14 @@ docs/
 ├── assets/            # 应用图标（icon.svg / icon.png / icon.ico / app.rc）
 ├── build.rs           # Windows 图标资源嵌入（windres）
 ├── tools/gen_icon.py  # 图标生成脚本（仅标准库）
-└── tests/             # 427 个离线测试（unit 风格集成测试，不访问外网）
+└── tests/             # 450 个离线测试（unit 风格集成测试，不访问外网）
 ```
 
 ## 构建与运行
 
 ```sh
 cargo check                # 编译检查
-cargo test                 # 运行 427 个离线测试（Linux 用 LIBRARY_PATH 指向 xkbcommon-x11 shim 见下）
+cargo test                 # 运行 450 个离线测试（Linux 用 LIBRARY_PATH 指向 xkbcommon-x11 shim 见下）
 cargo run                  # 启动 GUI
 cargo run -- --mcp         # 以 stdio MCP server 模式运行（供 AI 客户端连接）
 RUSTPS_DSH_E2E=1 cargo test --test dsh_mcp_e2e   # 需要本机有 dsh 的 DSH 注册端到端测试
@@ -161,7 +164,7 @@ GPUI 的 D3D11 渲染器在 Windows release 构建时需要用微软的着色器
 
 ## 测试
 
-- `cargo test`：427 个离线测试（覆盖引擎算法、会话与撤销、MCP 工具与 stdio 往返、LLM 客户端/控制器/流式、对话状态、模型档案、会话存储、上下文预算、技能与记忆、各调整栏与界面状态逻辑）。
+- `cargo test`：450 个离线测试（覆盖引擎算法、会话与撤销、MCP 工具与 stdio 往返、LLM 客户端/控制器/流式、对话状态、模型档案、会话存储、上下文预算、技能与记忆、各调整栏与界面状态逻辑）。
 - `RUSTPS_DSH_E2E=1 cargo test --test dsh_mcp_e2e`：真实启动 `dsh --profile headless` 并通过 `--patch` 注册 `rustps --mcp`，由离线假 OpenAI 兼容 SSE 服务驱动完成 打开 → 曝光 → 保存 的端到端流程（默认不设置该环境变量时跳过）。
 - 全部测试不访问外网、不调用真实 LLM；HTTP 相关测试使用 `127.0.0.1` 上的假服务。
 
@@ -195,3 +198,5 @@ GPUI 的 D3D11 渲染器在 Windows release 构建时需要用微软的着色器
 | v0.1.4 | 智能抠图（背景移除、`adjust_cutout` 工具） | 已完成 |
 | v0.1.5 | AI 擦除/修复（`erase_region` 工具） | 已完成 |
 | v0.2.0 | 色调映射、输入框剪贴板与选区、应用图标 | 已完成 |
+| v0.2.1 | 区域蒙版与分层基础（4 个区域图层、局部曝光/白平衡、工具条选区模式、adjust_region 工具） | 已完成 |
+| v0.2.2 | 人脸定位与美颜基础设施（本机 ONNX 推理、人脸检测/关键点、人像蒙版） | |

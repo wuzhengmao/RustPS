@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.0 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.2.1 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -619,6 +619,34 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - **加载与显示**：新增 `src/ui/app_icon.rs` 内嵌 PNG（`include_bytes!("../../assets/icon.png")`），提供 `app_icon_rgba()`、`window_icon()` 与标题栏渲染；标题栏在标题文字左侧显示 18×18 图标（不拦截点击、不改变既有按钮 id 与顺序）；主窗口 `WindowOptions.icon` 设为解码后的 RGBA 图像。
 - **Windows 资源**：新增 `build.rs`，仅当目标为 Windows 且能找到 windres（优先 `WINDRES` 环境变量，其次 `x86_64-w64-mingw32-windres`，再次 `windres`）时，把 `assets/app.rc`（引用 `icon.ico`）编译为目标文件并以 `cargo:rustc-link-arg-bins` 链接；找不到工具链时输出 `cargo:warning` 跳过、不阻断构建；非 Windows 目标不做任何事。
 
+### 2.27 区域蒙版与分层（v0.2.1）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-REGION-01 | 区域蒙版图层 | 最多 4 个区域图层，每层支持矩形/椭圆形状、羽化、反选与单独启停 | P0 |
+| F-REGION-02 | 局部调整 | 每层可设置局部曝光、色温、色调，只作用在蒙版范围内，其余像素逐字节不变 | P0 |
+| F-REGION-03 | 手动交互 | 调整栏新增「区域」页签（图层选择、形状、启停、反选、清除、曝光与羽化滑块）；工具条「区域」按钮进入选区模式，画布拖拽选区并确认后写入当前图层 | P0 |
+| F-REGION-04 | 状态与撤销 | 区域层属于编辑参数：可撤销/重做、随渲染结果保存、AI 可见可改；旋转或裁剪变化时清空 | P0 |
+| F-REGION-05 | MCP 工具 | 新增 `adjust_region` 工具（`index`、`enabled`、`shape`、`x`、`y`、`width`、`height`、`feather`、`exposure_ev`、`temperature_k`、`tint`、`invert`），返回 `before`/`after` | P0 |
+
+**区域蒙版与分层（v0.2.1）**
+
+- **参数与校验**：`MAX_REGION_LAYERS = 4`，`MAX_REGION_FEATHER = 50.0`。`RegionShape { Rect, Ellipse }`（id `rect`/`ellipse`，显示名「矩形」/「椭圆」）。`RegionLayer { enabled: bool, shape: RegionShape, x: u32, y: u32, width: u32, height: u32, feather: f32, exposure_ev: f32, temperature_k: f32, tint: f32, invert: bool }`，默认 `enabled = false`、`shape = Rect`、`x = y = width = height = 0`、`feather = 0.0`、`exposure_ev = 0.0`、`temperature_k = 6500.0`、`tint = 0.0`、`invert = false`；`EditParams.regions: [RegionLayer; 4]` 默认全为默认层。校验：任一数值非有限 → 「区域参数必须是有限数值」；`enabled = true` 时 `width == 0 || height == 0` → 「区域宽高必须大于 0」；`enabled = true` 时 `x + width` 超过图宽或 `y + height` 超过图高（64 位运算防溢出）→ 「区域超出图像范围」；`feather` 不在 [0, 50] → 「区域羽化 {值} 超出允许范围 [0, 50]」；`exposure_ev` 不在 [-5, 5] → 「区域曝光 {值} 超出允许范围 [-5, 5]」；`temperature_k` 不在 [2000, 50000] → 「区域色温 {值} 超出允许范围 [2000, 50000]」；`tint` 不在 [-1, 1] → 「区域色调 {值} 超出允许范围 [-1, 1]」；`index >= 4` → 「区域层索引超出范围」。校验失败不改动参数、不记历史。
+- **蒙版（alpha）算法**：对当前渲染尺寸的每个像素取像素中心 `(px + 0.5, py + 0.5)`，设 `H = height`、`W = width`：
+  - 矩形：`d = min(px - x, (x + W) - px, py - y, (y + H) - py)`。
+  - 椭圆：`rx = W / 2`、`ry = H / 2`、`cx = x + rx`、`cy = y + ry`、`r = sqrt(((px - cx) / rx)^2 + ((py - cy) / ry)^2)`、`d = (1 - r) * min(rx, ry)`。
+  - 覆盖率 `alpha`：`feather <= 0` 时 `d >= 0` 取 1.0 否则 0.0；`feather > 0` 时 `alpha = clamp(d / feather + 0.5, 0.0, 1.0)`。
+  - `invert = true` 时 `alpha = 1.0 - alpha`。
+- **像素算法**：按索引 0 → 3 依次处理启用的区域层（`is_identity()` 为 `!enabled` 或三个调整量均为中性：`exposure_ev == 0 && temperature_k == 6500 && tint == 0`；不满足时跳过该层）。每层先取当前图像副本，对副本按既有曝光公式（`exposure_ev != 0` 时）与既有白平衡公式（`temperature_k != 6500 || tint != 0` 时）整体调整；再对每个像素按蒙版 alpha 混合：`out = round(src + (adj - src) * alpha)` 并钳制到 0..=255（R/G/B 分别混合；`alpha == 0` 时逐字节保持原值，`alpha == 1` 时取调整值）；alpha 通道保持原值。引擎对蒙版坐标做防御：`width == 0 || height == 0` 或区域越界的图层直接跳过，输出尺寸不变。
+- **渲染顺序**：旋转 → 裁剪 → 擦除 → 曝光 → 白平衡 → 影调 → 色阶 → 曲线 → 滤镜 → 区域 → 细节 → 抠图。
+- **会话与历史**：`EditParams.regions`；`EditSession::set_region_layer(index: usize, layer: RegionLayer) -> Result<(), String>`（先查索引，再按当前渲染尺寸校验；值相同直接返回且不记历史；变化时记录一条历史，交互中按交互合并规则）；`EditSession::clear_regions(&mut self)`（四层恢复默认；全默认时直接返回且不记历史；变化时记录一条历史）；旋转角度变化或裁剪变化时清空全部区域层（与擦除一致）。`describe_change` 中 `regions` 变化时：变化后全部为默认层 → 「清除区域」，否则 → 「区域调整」；标签位置在滤镜之后。
+- **MCP 工具**：`adjust_region`，参数 `AdjustRegionParams { index: u32（默认 0）, enabled: bool（默认 true）, shape: Option<String>（默认 None 即 `rect`）, x: u32, y: u32, width: u32, height: u32（四个必填）, feather: f32（默认 0.0）, exposure_ev: f32（默认 0.0）, temperature_k: f32（默认 6500.0）, tint: f32（默认 0.0）, invert: bool（默认 false）}`。shape 非 `rect`/`ellipse` 返回「区域调整失败：未知区域形状 {值}」；其余校验失败返回「区域调整失败：{error}」；未打开图片沿用「尚未打开图片，请先调用 open_image」；成功返回 `before`/`after` 参数快照。`params` JSON 增加 `"regions"` 数组（4 个对象，含上述所有字段，`shape` 为字符串 `rect`/`ellipse`）。
+- **界面**：调整栏新增第 9 个页签「区域」（id `adjust-tab-region`，位于「影调」之后）；为满足最小窗口 1024px 的预览列 644px 预算，调整栏页签按钮内边距收紧为 `px_1()`（2 字页签约 38px、3 字「白平衡」约 52px；9 个页签合计 388px）。「区域」页签三行布局，调整栏高度 `REGION_BAR_HEIGHT = 112.0`（其它页签不变），每行 24px、行间距 4px：
+  - 第 1 行：图层按钮「1」「2」「3」「4」（id `region-layer-0`..`region-layer-3`，当前编辑层强调色高亮）、形状按钮 `region-shape-rect`（「矩」）/`region-shape-ellipse`（「椭」，当前形状高亮），总宽 212px。
+  - 第 2 行：启停按钮 `region-toggle`（「启用」/「停用」）、反选 `region-invert`（「反选」/当前高亮）、清除 `region-clear`（「清除」）。
+  - 第 3 行：曝光滑块 `region-exposure-slider` 与数值 `region-exposure-value`（范围 -5..5，步进 0.05，格式 `0.00` / `+0.50` / `-0.25`）、羽化滑块 `region-feather-slider` 与数值 `region-feather-value`（范围 0..50，步进 1，格式 `0`）；轨道宽 `REGION_TRACK_WIDTH = 30.0`、数值宽 `REGION_VALUE_WIDTH = 36.0`；滑块拖动实时预览并合并为一条历史（`begin_interaction`/`end_interaction`）。
+  - 工具条 Normal 模式新增「区域」按钮（id `toolbar-region`，位于「修复」之后）；区域模式（`ToolbarMode::Region`）显示「确认区域」（`toolbar-region-confirm`）、「取消」（`toolbar-region-cancel`）与提示文本「在画布上拖拽选择区域」；画布拖拽复用裁剪选区逻辑（自由比例），确认时把选区写入当前选中图层（`enabled = true`、`shape` 保持当前层、其余调整值保持），失败状态消息「区域设置失败：{error}」，成功状态消息「区域已应用」且不重置视图；切换图层仅改界面状态不记历史。Esc 顺序：关闭设置 → 关闭历史 → 取消裁剪 → 取消擦除 → 取消区域。打开新图片时退出区域模式并复位当前图层索引为 0。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -686,6 +714,12 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.1.4 | 智能抠图（背景移除：边框连通容差抠图、羽化、adjust_cutout 工具） | 已完成 |
 | v0.1.5 | AI 擦除/修复（矩形选区扩散修复、工具条擦除模式、erase_region 工具） | 已完成 |
 | v0.2.0 | 色调映射、输入框剪贴板与选区、应用图标 | 已完成 |
-| v0.2.1 | 语义分割/分层 | |
-| v0.2.2 | 批量操作 | |
+| v0.2.1 | 语义分割/分层基础（区域蒙版图层、局部调整、工具条选区模式、adjust_region 工具） | 已完成 |
+| v0.2.2 | 人脸定位与美颜基础设施（本机 ONNX 推理、人脸检测/关键点、人像蒙版） | |
+| v0.2.3 | 肤质美颜（磨皮、美白、肤色、祛斑祛痘、一键美颜） | |
+| v0.2.4 | 脸型五官（液化变形与手动推拉笔） | |
+| v0.2.5 | 美体（瘦身/瘦腰/瘦腿/长腿等） | |
+| v0.2.6 | 妆容与立体、背景虚化 | |
+| v0.2.7 | 美颜配方与一键套用 | |
+| v0.3.0 | 批量操作与收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

@@ -87,6 +87,7 @@ pub enum ToolbarMode {
     Normal { rotation_degrees: f32 },
     Crop { ratio: CropRatio },
     Erase,
+    Region,
 }
 
 fn toolbar_button(
@@ -248,6 +249,29 @@ fn confirm_erase_button(palette: &'static Theme, cx: &mut Context<App>) -> impl 
         .child("确认擦除")
 }
 
+fn confirm_region_button(palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement {
+    div()
+        .id("toolbar-region-confirm")
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .h(px(28.0))
+        .px_3()
+        .rounded_md()
+        .border_1()
+        .border_color(palette.accent)
+        .bg(palette.accent)
+        .text_sm()
+        .text_color(palette.background)
+        .cursor_pointer()
+        .hover(move |style| style.border_color(palette.text))
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.confirm_region(cx);
+        }))
+        .child("确认区域")
+}
+
 /// 渲染工具条：普通模式（裁剪/旋转）或裁剪模式（比例/确认/取消）。
 pub fn render(
     mode: ToolbarMode,
@@ -384,6 +408,13 @@ pub fn render(
                     |this, cx| this.enter_erase_mode(cx),
                 ))
                 .child(toolbar_button(
+                    "toolbar-region",
+                    "区域",
+                    palette,
+                    cx,
+                    |this, cx| this.enter_region_mode(cx),
+                ))
+                .child(toolbar_button(
                     "toolbar-rotate-ccw",
                     "↺ 90°",
                     palette,
@@ -482,6 +513,38 @@ pub fn render(
                     .text_sm()
                     .text_color(palette.text_muted)
                     .child("在画布上拖拽选择要擦除的区域"),
+            ),
+        ToolbarMode::Region => toolbar
+            .child(history_button(
+                "undo-button",
+                "撤销",
+                can_undo,
+                palette,
+                cx,
+                |this, cx| this.undo(cx),
+            ))
+            .child(history_button(
+                "redo-button",
+                "重做",
+                can_redo,
+                palette,
+                cx,
+                |this, cx| this.redo(cx),
+            ))
+            .child(confirm_region_button(palette, cx))
+            .child(toolbar_button(
+                "toolbar-region-cancel",
+                "取消",
+                palette,
+                cx,
+                |this, cx| this.cancel_region(cx),
+            ))
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_sm()
+                    .text_color(palette.text_muted)
+                    .child("在画布上拖拽选择区域"),
             ),
     }
 }

@@ -18,7 +18,7 @@ use crate::chat_sessions::{
 };
 use crate::engine::{
     Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion, FilterPreset, ImageDocument,
-    Levels, ToneMapping,
+    Levels, MAX_REGION_LAYERS, RegionLayer, RegionShape, ToneMapping,
 };
 use crate::llm::{
     ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models, load_memory,
@@ -36,8 +36,8 @@ pub use crate::ui::settings::SettingsCategory;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
 use crate::ui::{
-    adjust_bar, curve_bar, cutout_bar, detail_bar, history_panel, levels_bar, preview, status_bar,
-    title_bar, tone_bar, toolbar, white_balance_bar,
+    adjust_bar, curve_bar, cutout_bar, detail_bar, history_panel, levels_bar, preview, region_bar,
+    status_bar, title_bar, tone_bar, toolbar, white_balance_bar,
 };
 
 actions!(rustps, [OpenImage, Undo, Redo]);
@@ -145,6 +145,15 @@ pub struct App {
     erase_selection: Option<Crop>,
     erase_anchor: Option<(f32, f32)>,
     erase_dragging: bool,
+    region_mode: bool,
+    region_selection: Option<Crop>,
+    region_anchor: Option<(f32, f32)>,
+    region_dragging: bool,
+    region_index: usize,
+    region_exposure_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    region_feather_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    region_exposure_dragging: bool,
+    region_feather_dragging: bool,
     document_revision: u64,
     status_message: Option<String>,
     window_title: String,
@@ -358,6 +367,15 @@ impl App {
             erase_selection: None,
             erase_anchor: None,
             erase_dragging: false,
+            region_mode: false,
+            region_selection: None,
+            region_anchor: None,
+            region_dragging: false,
+            region_index: 0,
+            region_exposure_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            region_feather_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            region_exposure_dragging: false,
+            region_feather_dragging: false,
             document_revision: 0,
             status_message: None,
             window_title: APP_NAME.to_string(),
@@ -1015,6 +1033,12 @@ impl App {
         self.erase_selection = None;
         self.erase_anchor = None;
         self.erase_dragging = false;
+        self.region_mode = false;
+        self.region_selection = None;
+        self.region_anchor = None;
+        self.region_dragging = false;
+        self.region_exposure_dragging = false;
+        self.region_feather_dragging = false;
         self.angle_dragging = false;
         self.exposure_dragging = false;
         self.wb_temperature_dragging = false;
@@ -1162,6 +1186,13 @@ impl App {
                 self.erase_selection = None;
                 self.erase_anchor = None;
                 self.erase_dragging = false;
+                self.region_mode = false;
+                self.region_selection = None;
+                self.region_anchor = None;
+                self.region_dragging = false;
+                self.region_index = 0;
+                self.region_exposure_dragging = false;
+                self.region_feather_dragging = false;
                 self.document_revision = self.document_revision.wrapping_add(1);
                 self.preview.reset_view();
                 if let Some(old) = self.preview_texture.take() {
@@ -1242,6 +1273,9 @@ impl App {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
         self.document_revision = self.document_revision.wrapping_add(1);
         self.preview.reset_view();
+        self.region_selection = None;
+        self.region_anchor = None;
+        self.region_dragging = false;
         cx.notify();
     }
 
@@ -1306,6 +1340,11 @@ impl App {
         self.crop_anchor = None;
         self.crop_dragging = false;
         self.crop_ratio = CropRatio::Free;
+        self.erase_mode = false;
+        self.erase_selection = None;
+        self.erase_anchor = None;
+        self.erase_dragging = false;
+        self.exit_region_mode();
         self.angle_dragging = false;
         self.preview.end_drag();
         cx.notify();
@@ -1320,6 +1359,7 @@ impl App {
         self.crop_selection = None;
         self.crop_anchor = None;
         self.crop_dragging = false;
+        self.exit_region_mode();
         self.erase_selection = None;
         self.erase_anchor = None;
         self.erase_dragging = false;
@@ -1381,6 +1421,190 @@ impl App {
                 self.status_message = Some(message);
             }
         }
+        cx.notify();
+    }
+
+    pub(crate) fn enter_region_mode(&mut self, cx: &mut Context<Self>) {
+        if !self.has_session() {
+            return;
+        }
+        self.crop_mode = false;
+        self.crop_selection = None;
+        self.crop_anchor = None;
+        self.crop_dragging = false;
+        self.crop_ratio = CropRatio::Free;
+        self.erase_mode = false;
+        self.erase_selection = None;
+        self.erase_anchor = None;
+        self.erase_dragging = false;
+        self.region_mode = true;
+        self.region_selection = None;
+        self.region_anchor = None;
+        self.region_dragging = false;
+        self.angle_dragging = false;
+        self.preview.end_drag();
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_region(&mut self, cx: &mut Context<Self>) {
+        if !self.region_mode {
+            return;
+        }
+        self.exit_region_mode();
+        cx.notify();
+    }
+
+    /// 退出区域选区模式：清模式标志、选区与拖动，保留当前图层索引。
+    pub(crate) fn exit_region_mode(&mut self) {
+        self.region_mode = false;
+        self.region_selection = None;
+        self.region_anchor = None;
+        self.region_dragging = false;
+    }
+
+    pub(crate) fn confirm_region(&mut self, cx: &mut Context<Self>) {
+        if !self.has_session() {
+            return;
+        }
+        let Some(selection) = self.region_selection else {
+            self.status_message = Some("请先在画布上拖拽选择区域".to_string());
+            cx.notify();
+            return;
+        };
+        let index = self.region_index.min(MAX_REGION_LAYERS - 1);
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let current = session.params().regions[index];
+            let layer = RegionLayer {
+                enabled: true,
+                x: selection.x,
+                y: selection.y,
+                width: selection.width,
+                height: selection.height,
+                ..current
+            };
+            match session.set_region_layer(index, layer) {
+                Ok(()) => Ok(session.render()),
+                Err(error) => Err(format!("区域设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.exit_region_mode();
+                self.status_message = Some("区域已应用".to_string());
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+            }
+        }
+        cx.notify();
+    }
+
+    /// 切换当前编辑区域图层（仅界面状态，不修改参数）。
+    pub(crate) fn set_region_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= MAX_REGION_LAYERS || self.region_index == index {
+            return;
+        }
+        self.region_index = index;
+        cx.notify();
+    }
+
+    /// 把当前区域图层写入编辑会话并重渲染共享文档。
+    pub(crate) fn set_region_layer(&mut self, layer: RegionLayer, cx: &mut Context<Self>) {
+        let index = self.region_index.min(MAX_REGION_LAYERS - 1);
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if session.params().regions[index] == layer {
+                return;
+            }
+            match session.set_region_layer(index, layer) {
+                Ok(()) => Ok(session.render()),
+                Err(error) => Err(format!("区域设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn toggle_region_enabled(&mut self, cx: &mut Context<Self>) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let index = self.region_index.min(MAX_REGION_LAYERS - 1);
+        let layer = current.regions[index];
+        self.set_region_layer(
+            RegionLayer {
+                enabled: !layer.enabled,
+                ..layer
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn toggle_region_invert(&mut self, cx: &mut Context<Self>) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let index = self.region_index.min(MAX_REGION_LAYERS - 1);
+        let layer = current.regions[index];
+        self.set_region_layer(
+            RegionLayer {
+                invert: !layer.invert,
+                ..layer
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn set_region_shape(&mut self, shape: RegionShape, cx: &mut Context<Self>) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let index = self.region_index.min(MAX_REGION_LAYERS - 1);
+        let layer = current.regions[index];
+        self.set_region_layer(RegionLayer { shape, ..layer }, cx);
+    }
+
+    pub(crate) fn clear_regions(&mut self, cx: &mut Context<Self>) {
+        let rendered = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if session.params().regions == [RegionLayer::default(); MAX_REGION_LAYERS] {
+                return;
+            }
+            session.clear_regions();
+            session.render()
+        };
+        *self
+            .image
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+        self.document_revision = self.document_revision.wrapping_add(1);
         cx.notify();
     }
 
@@ -1451,6 +1675,9 @@ impl App {
                 self.crop_dragging = false;
                 self.crop_anchor = None;
                 self.preview.reset_view();
+                self.region_selection = None;
+                self.region_anchor = None;
+                self.region_dragging = false;
                 self.status_message = Some("裁剪已应用".to_string());
                 cx.notify();
             }
@@ -2607,6 +2834,118 @@ impl App {
         self.end_session_interaction();
     }
 
+    pub(crate) fn on_region_exposure_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let index = self.region_index.min(MAX_REGION_LAYERS - 1);
+        let layer = current.regions[index];
+        self.region_exposure_dragging = true;
+        self.begin_session_interaction();
+        let exposure_ev = region_bar::region_exposure_at_position(
+            self.region_exposure_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_region_layer(RegionLayer { exposure_ev, ..layer }, cx);
+    }
+
+    pub(crate) fn on_region_exposure_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.region_exposure_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.region_exposure_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let index = self.region_index.min(MAX_REGION_LAYERS - 1);
+        let layer = current.regions[index];
+        let exposure_ev = region_bar::region_exposure_at_position(
+            self.region_exposure_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_region_layer(RegionLayer { exposure_ev, ..layer }, cx);
+    }
+
+    pub(crate) fn on_region_exposure_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.region_exposure_dragging = false;
+        self.end_session_interaction();
+    }
+
+    pub(crate) fn on_region_feather_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let index = self.region_index.min(MAX_REGION_LAYERS - 1);
+        let layer = current.regions[index];
+        self.region_feather_dragging = true;
+        self.begin_session_interaction();
+        let feather = region_bar::region_feather_at_position(
+            self.region_feather_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_region_layer(RegionLayer { feather, ..layer }, cx);
+    }
+
+    pub(crate) fn on_region_feather_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.region_feather_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.region_feather_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let index = self.region_index.min(MAX_REGION_LAYERS - 1);
+        let layer = current.regions[index];
+        let feather = region_bar::region_feather_at_position(
+            self.region_feather_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_region_layer(RegionLayer { feather, ..layer }, cx);
+    }
+
+    pub(crate) fn on_region_feather_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.region_feather_dragging = false;
+        self.end_session_interaction();
+    }
+
     /// 把曲线参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
     pub(crate) fn set_curve(&mut self, curve: Curve, cx: &mut Context<Self>) {
         let outcome: std::result::Result<ImageDocument, String> = {
@@ -2915,6 +3254,19 @@ impl App {
             cx.notify();
             return;
         }
+        if self.region_mode {
+            self.preview.end_drag();
+            self.region_dragging = true;
+            self.region_selection = None;
+            let rect = self.current_image_rect(image_size);
+            self.region_anchor = Some(crop_tool::screen_to_image(
+                (event.position.x.as_f32(), event.position.y.as_f32()),
+                rect,
+                image_size,
+            ));
+            cx.notify();
+            return;
+        }
         self.preview.start_drag(event.position);
     }
 
@@ -2974,6 +3326,27 @@ impl App {
             cx.notify();
             return;
         }
+        if self.region_mode {
+            if !self.region_dragging {
+                return;
+            }
+            if !event.dragging() {
+                self.region_dragging = false;
+                return;
+            }
+            let Some(anchor) = self.region_anchor else {
+                return;
+            };
+            let rect = self.current_image_rect(image_size);
+            let cursor = crop_tool::screen_to_image(
+                (event.position.x.as_f32(), event.position.y.as_f32()),
+                rect,
+                image_size,
+            );
+            self.region_selection = crop_tool::selection_from_drag(anchor, cursor, image_size, None);
+            cx.notify();
+            return;
+        }
         if self
             .preview
             .drag_to(event.position, event.dragging(), image_size)
@@ -2996,6 +3369,10 @@ impl App {
             self.erase_dragging = false;
             return;
         }
+        if self.region_mode {
+            self.region_dragging = false;
+            return;
+        }
         self.preview.end_drag();
     }
 
@@ -3011,6 +3388,10 @@ impl App {
         }
         if self.erase_mode {
             self.erase_dragging = false;
+            return;
+        }
+        if self.region_mode {
+            self.region_dragging = false;
             return;
         }
         self.preview.end_drag();
@@ -3090,6 +3471,9 @@ impl App {
         } else if self.erase_mode {
             cx.stop_propagation();
             self.cancel_erase(cx);
+        } else if self.region_mode {
+            cx.stop_propagation();
+            self.cancel_region(cx);
         }
     }
 }
@@ -3191,11 +3575,13 @@ impl Render for App {
                     cached.image.clone(),
                     document.dimensions(),
                 ));
-                if self.crop_mode || self.erase_mode {
+                if self.crop_mode || self.erase_mode || self.region_mode {
                     let selection = if self.crop_mode {
                         self.crop_selection
-                    } else {
+                    } else if self.erase_mode {
                         self.erase_selection
+                    } else {
+                        self.region_selection
                     };
                     if let Some(selection) = selection {
                         let viewport = self.preview.viewport().size;
@@ -3253,6 +3639,8 @@ impl Render for App {
                 params.detail,
                 params.cutout,
                 params.tone,
+                params.regions,
+                self.region_index,
                 palette,
                 self.exposure_slider_bounds.clone(),
                 self.wb_temperature_slider_bounds.clone(),
@@ -3269,6 +3657,8 @@ impl Render for App {
                 self.cutout_feather_slider_bounds.clone(),
                 self.tone_shadows_slider_bounds.clone(),
                 self.tone_highlights_slider_bounds.clone(),
+                self.region_exposure_slider_bounds.clone(),
+                self.region_feather_slider_bounds.clone(),
                 cx,
             ));
         }
@@ -3304,6 +3694,8 @@ impl Render for App {
             .on_mouse_move(cx.listener(Self::on_cutout_feather_mouse_move))
             .on_mouse_move(cx.listener(Self::on_tone_shadows_mouse_move))
             .on_mouse_move(cx.listener(Self::on_tone_highlights_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_region_exposure_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_region_feather_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_titlebar_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_exposure_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_angle_mouse_up))
@@ -3321,6 +3713,8 @@ impl Render for App {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_cutout_feather_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_tone_shadows_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_tone_highlights_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_region_exposure_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_region_feather_mouse_up))
             .child(title_bar::render(&title, palette, is_maximized, cx));
         if document.is_some() {
             let toolbar_mode = if self.crop_mode {
@@ -3329,6 +3723,8 @@ impl Render for App {
                 }
             } else if self.erase_mode {
                 toolbar::ToolbarMode::Erase
+            } else if self.region_mode {
+                toolbar::ToolbarMode::Region
             } else {
                 toolbar::ToolbarMode::Normal {
                     rotation_degrees: params.rotation_degrees,

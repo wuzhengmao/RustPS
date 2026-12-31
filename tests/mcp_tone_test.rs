@@ -86,7 +86,7 @@ fn state_params(session: &SharedSession) -> Value {
 #[test]
 fn mcp_tools_list_contains_adjust_tone_mapping() {
     assert!(TOOL_NAMES.contains(&"adjust_tone_mapping"));
-    assert_eq!(TOOL_NAMES.len(), 15);
+    assert_eq!(TOOL_NAMES.len(), 16);
     assert_eq!(tool_definitions().len(), TOOL_NAMES.len());
     assert_eq!(llm_tools().len(), TOOL_NAMES.len());
 
