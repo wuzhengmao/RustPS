@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.1.2 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.1.3 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -485,6 +485,31 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - **App 发送**：`send_chat` 读当前档案 `supports_vision`；为真且共享图片存在时，在后台线程克隆当前共享文档并用 `preview_data_url` 生成 data URL（失败则不带图片），调用 `send_stream_with_image(&text, image_url.as_deref(), …)`；为假或无图时不带图片。
 - **离线验证**：新增测试不访问外网；假 `ChatModel` 捕获请求中的 `messages` 验证图片消息 JSON、脱水与工具图片注入；预览图用内存生成的小图验证尺寸、JPEG 解码与 base64；MCP 工具校验 `get_image_preview` 返回字段与 MCP stdio 的 image 内容块。
 
+### 2.21 摘要式上下文压缩（v0.1.3）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-COMPACT-01 | 超阈值触发摘要 | 每次模型请求前若历史估算超过预算（24000 字符），先用当前模型客户端把较早的消息压缩成结构化中文摘要，再发正式请求 | P0 |
+| F-COMPACT-02 | 摘要替换旧轮次 | 摘要以系统消息（带固定前缀）插在系统提示之后，替换被压缩的旧消息；保留最近消息（目标约 14000 字符）与完整工具调用对 | P0 |
+| F-COMPACT-03 | 摘要失败与取消回退 | 摘要请求失败或返回空文本时退回直接裁剪（trim_history），不中断本轮；取消时按既有取消语义回滚本轮 | P0 |
+| F-COMPACT-04 | 系统提示保护 | 历史开头连续的系统消息（系统提示与摘要）在裁剪时被保留，不被当作普通消息删除 | P1 |
+
+**摘要式上下文压缩（v0.1.3）**
+
+- **提示词与序列化**（`src/llm/context.rs`）：
+  - `pub const COMPACT_TARGET_CHARS: usize = 14_000;`、`pub const SUMMARY_MAX_CHARS: usize = 4_000;`、`pub const SUMMARY_PREFIX: &str = "[较早对话的自动摘要]";`、`pub const COMPACT_SYSTEM_PROMPT: &str = "你负责把较早的对话历史压缩成简洁的中文摘要。请保留：用户的要求与偏好、已执行的修图操作及其参数、尚未完成的请求。不要编造，不要调用工具，只输出摘要正文。";`
+  - `pub fn leading_system_count(history: &[ChatMessage]) -> usize`：从开头数连续 `System` 消息的条数。
+  - `pub fn serialize_messages_for_summary(messages: &[ChatMessage]) -> String`：按行拼接，规则：`System{content}` → `系统：{content}`；`User{content}` → `用户：{content}`；`UserWithImage{content,..}` → `用户（含图片）：{content}`；`Assistant` 的 `content` 非空时先一行 `助手：{content}`，每条 tool_call 一行 `助手调用工具：{name}({arguments})`；`Assistant` 无内容且无调用时一行 `助手：`；`Tool{content,..}` → `工具结果：{content}`。行之间用 `\n` 连接。
+  - `pub fn compaction_request(dropped: &[ChatMessage]) -> Vec<ChatMessage>`：返回 `vec![ChatMessage::system(COMPACT_SYSTEM_PROMPT), ChatMessage::user(format!("请把以下对话历史压缩成摘要：\n\n{}", serialize_messages_for_summary(dropped)))]`。
+  - `pub fn clamp_summary(summary: &str) -> String`：trim 后不超过 `SUMMARY_MAX_CHARS` 字符则原样返回；超出则取前 `SUMMARY_MAX_CHARS - 1` 字符再加 `…`。
+  - `pub fn summary_message(summary: &str) -> ChatMessage`：`ChatMessage::system(format!("{SUMMARY_PREFIX}\n{}", clamp_summary(summary)))`。
+  - `pub fn compaction_cut_index(history: &[ChatMessage], target_chars: usize) -> Option<usize>`：`head = leading_system_count(history)`；若 `history.len() <= head + 1` 返回 `None`；从尾部向前累加估算字符直到超过 `target_chars`（或到 `head`），得到切点 `start`；若 `start <= head` 返回 `None`；否则从 `start` 向后找第一条 `User` 或 `UserWithImage`，找到则返回其下标（`> head`），找不到返回 `None`。由此保证被保留的后缀以用户消息开头（不会留下孤立工具结果）。
+  - `trim_history` 的 `sys_len` 改为 `leading_system_count(history)`（开头连续系统消息全部保留）。
+- **控制器**（`src/llm/controller.rs`）：
+  - 新增 `pub fn compact_context(&mut self) -> Result<bool, String>`：若 `estimate_history_chars(&self.history) <= MAX_HISTORY_CHARS` 返回 `Ok(false)`；否则 `cut = compaction_cut_index(&self.history, COMPACT_TARGET_CHARS)`，`None` 返回 `Ok(false)`；`head = leading_system_count(&self.history)`；取 `dropped = history[head..cut]`，构造 `compaction_request(&dropped)`，调用 `self.model.complete(&self.config, &request, &[])`（无工具）；成功且 `content` trim 非空时用 `summary_message(&summary)` 替换 `history[head..cut]`（`splice`），再调用 `self.trim_context()`，返回 `Ok(true)`；模型返回 `Err` 原样向上返回 `Err`；摘要为空返回 `Ok(false)`（历史不变）。
+  - `send_stream_with_image` 循环中在每次请求前：若 `estimate_history_chars(&self.history) > MAX_HISTORY_CHARS` 则检查 `should_cancel()`（为真则回滚本轮、脱水并返回 `Err(CANCELED_MESSAGE)`），调用 `self.compact_context()`：`Err(error) if error == CANCELED_MESSAGE` → 回滚、脱水、返回该错误；其它 `Err` 或 `Ok(_)` → 继续；随后仍调用 `self.trim_context()` 兜底。压缩后再次检查 `should_cancel()`（为真则回滚、脱水、返回 `CANCELED_MESSAGE`）。
+- **离线验证**：假 `ChatModel` 按系统提示是否为 `COMPACT_SYSTEM_PROMPT` 区分摘要请求与正式请求，捕获消息断言；不访问外网。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -547,8 +572,8 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.0.17 | 曲线（调整栏曲线页签、adjust_curve 工具） | 已完成 |
 | v0.1.0 | 里程碑：曲线/细节/滤镜/撤销重做全部完成（对应 v0.0.13–v0.0.17 功能集） | 已完成 |
 | v0.1.1 | 操作历史完善（历史条目与标签、历史面板、任意跳转） | 已完成 |
-| v0.1.2 | 按图片单会话（去掉手动多会话管理）与图片上下文（视觉缩略图、get_image_preview 工具） | 进行中 |
-| v0.1.3 | 摘要式上下文压缩（超阈值时用模型摘要替换旧轮次，保留最近轮次与工具对完整） | |
+| v0.1.2 | 按图片单会话（去掉手动多会话管理）与图片上下文（视觉缩略图、get_image_preview 工具） | 已完成 |
+| v0.1.3 | 摘要式上下文压缩（超阈值时用模型摘要替换旧轮次，保留最近轮次与工具对完整） | 进行中 |
 | v0.1.4 | 智能抠图（背景移除） | |
 | v0.1.5 | AI 擦除/修复 | |
 | v0.2.0 | 语义分割/分层 + 色调映射 + 批量操作 | |

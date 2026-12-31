@@ -10,6 +10,14 @@ pub const MAX_TOOL_RESULT_CHARS: usize = 12_000;
 pub const TOOL_RESULT_HEAD_CHARS: usize = 4_000;
 /// 截断工具结果时保留的尾部字符数。
 pub const TOOL_RESULT_TAIL_CHARS: usize = 4_000;
+/// 摘要压缩后保留最近消息的目标字符预算。
+pub const COMPACT_TARGET_CHARS: usize = 14_000;
+/// 摘要文本允许的最大字符数。
+pub const SUMMARY_MAX_CHARS: usize = 4_000;
+/// 摘要系统消息的固定前缀。
+pub const SUMMARY_PREFIX: &str = "[较早对话的自动摘要]";
+/// 摘要压缩请求使用的系统提示词。
+pub const COMPACT_SYSTEM_PROMPT: &str = "你负责把较早的对话历史压缩成简洁的中文摘要。请保留：用户的要求与偏好、已执行的修图操作及其参数、尚未完成的请求。不要编造，不要调用工具，只输出摘要正文。";
 
 /// 按字符数估算单条消息占用（不含分词，纯字符计数 + 固定开销）。
 pub fn estimate_message_chars(message: &ChatMessage) -> usize {
@@ -66,16 +74,112 @@ pub fn compact_tool_result(tool: &str, content: &str) -> String {
     )
 }
 
+/// 统计历史开头连续系统消息的条数。
+pub fn leading_system_count(history: &[ChatMessage]) -> usize {
+    history
+        .iter()
+        .take_while(|message| matches!(message, ChatMessage::System { .. }))
+        .count()
+}
+
+/// 把待压缩的消息序列化为逐行文本，用于摘要请求。
+pub fn serialize_messages_for_summary(messages: &[ChatMessage]) -> String {
+    let mut lines = Vec::new();
+    for message in messages {
+        match message {
+            ChatMessage::System { content } => lines.push(format!("系统：{content}")),
+            ChatMessage::User { content } => lines.push(format!("用户：{content}")),
+            ChatMessage::UserWithImage { content, .. } => {
+                lines.push(format!("用户（含图片）：{content}"))
+            }
+            ChatMessage::Assistant {
+                content,
+                tool_calls,
+            } => {
+                let has_text = content
+                    .as_deref()
+                    .is_some_and(|text| !text.is_empty());
+                if let Some(text) = content.as_deref().filter(|_| has_text) {
+                    lines.push(format!("助手：{text}"));
+                }
+                for call in tool_calls {
+                    lines.push(format!(
+                        "助手调用工具：{}({})",
+                        call.name, call.arguments
+                    ));
+                }
+                if !has_text && tool_calls.is_empty() {
+                    lines.push("助手：".to_string());
+                }
+            }
+            ChatMessage::Tool { content, .. } => lines.push(format!("工具结果：{content}")),
+        }
+    }
+    lines.join("\n")
+}
+
+/// 构造摘要压缩请求：系统提示 + 序列化后的历史文本。
+pub fn compaction_request(dropped: &[ChatMessage]) -> Vec<ChatMessage> {
+    vec![
+        ChatMessage::system(COMPACT_SYSTEM_PROMPT),
+        ChatMessage::user(format!(
+            "请把以下对话历史压缩成摘要：\n\n{}",
+            serialize_messages_for_summary(dropped)
+        )),
+    ]
+}
+
+/// 去除摘要首尾空白并按最大字符数截断，截断时以省略号结尾。
+pub fn clamp_summary(summary: &str) -> String {
+    let trimmed = summary.trim();
+    if trimmed.chars().count() <= SUMMARY_MAX_CHARS {
+        return trimmed.to_string();
+    }
+    let mut text: String = trimmed.chars().take(SUMMARY_MAX_CHARS - 1).collect();
+    text.push('…');
+    text
+}
+
+/// 把摘要文本包装为带固定前缀的系统消息。
+pub fn summary_message(summary: &str) -> ChatMessage {
+    ChatMessage::system(format!("{SUMMARY_PREFIX}\n{}", clamp_summary(summary)))
+}
+
+/// 计算摘要压缩的切点：保留最近 `target_chars` 以内的后缀，并对齐到用户消息边界。
+pub fn compaction_cut_index(history: &[ChatMessage], target_chars: usize) -> Option<usize> {
+    let head = leading_system_count(history);
+    if history.len() <= head + 1 {
+        return None;
+    }
+    let mut accumulated = 0_usize;
+    let mut start = history.len();
+    while start > head {
+        let estimate = estimate_message_chars(&history[start - 1]);
+        if accumulated + estimate > target_chars {
+            break;
+        }
+        accumulated += estimate;
+        start -= 1;
+    }
+    if start <= head {
+        return None;
+    }
+    (start..history.len())
+        .find(|&index| {
+            matches!(
+                history[index],
+                ChatMessage::User { .. } | ChatMessage::UserWithImage { .. }
+            )
+        })
+        .filter(|&index| index > head)
+}
+
 /// 按字符预算裁剪历史：保留系统提示与最新后缀，切点对齐到用户消息边界。
 pub fn trim_history(history: &mut Vec<ChatMessage>, budget_chars: usize) -> usize {
     if estimate_history_chars(history) <= budget_chars {
         return 0;
     }
-    let sys_len = if matches!(history.first(), Some(ChatMessage::System { .. })) {
-        1
-    } else {
-        0
-    };
+    let sys_len = leading_system_count(history);
     let mut accumulated = 0_usize;
     let mut start = history.len();
     while start > sys_len {

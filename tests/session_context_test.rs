@@ -10,8 +10,8 @@ use rustps::chat_sessions::{
 };
 use rustps::llm::context::{MAX_HISTORY_CHARS, estimate_message_chars};
 use rustps::llm::{
-    CANCELED_MESSAGE, ChatController, ChatMessage, ChatModel, ChatResponse, ExecutedStep,
-    SYSTEM_PROMPT, ToolCall, ToolExecutor,
+    CANCELED_MESSAGE, COMPACT_SYSTEM_PROMPT, SUMMARY_PREFIX, ChatController, ChatMessage,
+    ChatModel, ChatResponse, ExecutedStep, SYSTEM_PROMPT, ToolCall, ToolExecutor,
 };
 use rustps::settings::LlmConfig;
 use rustps::ui::chat::ChatState;
@@ -242,7 +242,10 @@ fn controller_send_stream_cancel_rolls_back_user_message() {
 
 #[test]
 fn controller_trims_history_before_model_request() {
-    let model = ScriptedModel::new(vec![Ok(ChatResponse::text("最终回复"))]);
+    let model = ScriptedModel::new(vec![
+        Ok(ChatResponse::text("较早对话的摘要")),
+        Ok(ChatResponse::text("最终回复")),
+    ]);
     let mut controller = ChatController::new(
         test_config(),
         Box::new(model.clone()),
@@ -268,8 +271,15 @@ fn controller_trims_history_before_model_request() {
     assert_eq!(reply, "最终回复");
 
     let requests = model.requests();
-    assert_eq!(requests.len(), 1);
-    let request = &requests[0];
+    assert_eq!(requests.len(), 2, "超预算历史先发送摘要请求，再发送正式请求");
+    assert!(
+        matches!(
+            requests[0].first(),
+            Some(ChatMessage::System { content }) if content == COMPACT_SYSTEM_PROMPT
+        ),
+        "首个请求应为摘要压缩请求"
+    );
+    let request = &requests[1];
     assert!(request.len() >= 3);
     assert!(request.len() < 62, "请求历史应已裁剪");
     assert!(
@@ -277,8 +287,15 @@ fn controller_trims_history_before_model_request() {
         "系统提示应保留在首位"
     );
     assert!(
-        matches!(&request[1], ChatMessage::User { .. }),
-        "裁剪后应从 User 消息开始"
+        matches!(
+            &request[1],
+            ChatMessage::System { content } if content.starts_with(SUMMARY_PREFIX)
+        ),
+        "摘要消息应紧随系统提示"
+    );
+    assert!(
+        matches!(&request[2], ChatMessage::User { .. }),
+        "压缩后保留的后缀应从 User 消息开始"
     );
     assert!(
         matches!(request.last(), Some(ChatMessage::User { content }) if content.as_str() == "现在的问题"),

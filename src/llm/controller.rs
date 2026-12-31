@@ -3,7 +3,11 @@
 use serde_json::{Value, json};
 
 use crate::llm::client::{CANCELED_MESSAGE, ChatMessage, ChatModel, ChatResponse, ToolCall};
-use crate::llm::context::{MAX_HISTORY_CHARS, compact_tool_result, trim_history};
+use crate::llm::context::{
+    COMPACT_TARGET_CHARS, MAX_HISTORY_CHARS, compact_tool_result, compaction_cut_index,
+    compaction_request, estimate_history_chars, leading_system_count, summary_message,
+    trim_history,
+};
 use crate::llm::memory::memory_prompt;
 use crate::llm::skills::{
     Skill, USE_SKILL_TOOL_NAME, execute_skill_tool, skill_tool_definitions, skills_index_prompt,
@@ -193,6 +197,27 @@ impl ChatController {
         trim_history(&mut self.history, MAX_HISTORY_CHARS)
     }
 
+    /// 历史超出预算时调用模型把较早消息压缩成摘要系统消息，返回是否发生压缩。
+    pub fn compact_context(&mut self) -> Result<bool, String> {
+        if estimate_history_chars(&self.history) <= MAX_HISTORY_CHARS {
+            return Ok(false);
+        }
+        let Some(cut) = compaction_cut_index(&self.history, COMPACT_TARGET_CHARS) else {
+            return Ok(false);
+        };
+        let head = leading_system_count(&self.history);
+        let dropped = self.history[head..cut].to_vec();
+        let request = compaction_request(&dropped);
+        let response = self.model.complete(&self.config, &request, &[])?;
+        let summary = response.content.unwrap_or_default();
+        if summary.trim().is_empty() {
+            return Ok(false);
+        }
+        self.history.splice(head..cut, [summary_message(&summary)]);
+        self.trim_context();
+        Ok(true)
+    }
+
     /// 用给定消息替换历史：过滤系统消息后前置系统提示，并清空步骤。
     pub fn set_history(&mut self, messages: Vec<ChatMessage>) {
         self.history = vec![ChatMessage::system(self.system_prompt())];
@@ -258,6 +283,27 @@ impl ChatController {
                 self.rollback_turn(user_text);
                 self.dehydrate_images();
                 return Err(CANCELED_MESSAGE.to_string());
+            }
+            if estimate_history_chars(&self.history) > MAX_HISTORY_CHARS {
+                if should_cancel() {
+                    self.rollback_turn(user_text);
+                    self.dehydrate_images();
+                    return Err(CANCELED_MESSAGE.to_string());
+                }
+                match self.compact_context() {
+                    Ok(_) => {}
+                    Err(error) if error == CANCELED_MESSAGE => {
+                        self.rollback_turn(user_text);
+                        self.dehydrate_images();
+                        return Err(error);
+                    }
+                    Err(_) => {}
+                }
+                if should_cancel() {
+                    self.rollback_turn(user_text);
+                    self.dehydrate_images();
+                    return Err(CANCELED_MESSAGE.to_string());
+                }
             }
             self.trim_context();
             let response: ChatResponse = match self.model.complete_stream(

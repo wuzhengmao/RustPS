@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.1.2 | 最后更新：2026-12-31
+> 版本：v0.1.3 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -701,6 +701,26 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **AI 设置页**：在模型选择/输入区之后、长期记忆输入之前新增一行 `ai-vision-toggle`（文字「支持图片输入（视觉）」，右侧显示「开」/「关」，样式与其他设置行一致，点击调用 `App::toggle_vision`）。该开关的值随当前档案保存，切换档案/重新载入表单时同步。
 - **发送时的图片上下文**：档案开启视觉且当前有图时，后台线程克隆共享文档生成缩略图 data URL 并随用户消息发送；关闭视觉或无图时发送纯文本消息。预览生成失败不影响发送（退回纯文本）。
 
+### 3.19 摘要式上下文压缩（v0.1.3）
+
+- **模块**（`src/llm/context.rs`）：在 `estimate_message_chars`、`estimate_history_chars`、`compact_tool_result`、`trim_history` 基础上新增摘要压缩函数：
+  - `pub const COMPACT_TARGET_CHARS: usize = 14_000;`（保留最近消息的目标预算，约为 `MAX_HISTORY_CHARS` 的 58%，给摘要留出空间）
+  - `pub const SUMMARY_MAX_CHARS: usize = 4_000;`
+  - `pub const SUMMARY_PREFIX: &str = "[较早对话的自动摘要]";`
+  - `pub const COMPACT_SYSTEM_PROMPT: &str = "你负责把较早的对话历史压缩成简洁的中文摘要。请保留：用户的要求与偏好、已执行的修图操作及其参数、尚未完成的请求。不要编造，不要调用工具，只输出摘要正文。";`
+  - `pub fn leading_system_count(history: &[ChatMessage]) -> usize`：开头连续 `System` 数量。
+  - `pub fn serialize_messages_for_summary(messages: &[ChatMessage]) -> String`：逐条转为文本行（`系统：…`、`用户：…`、`用户（含图片）：…`、`助手：…`、`助手调用工具：{name}({arguments})`、`工具结果：…`），按 `\n` 拼接。
+  - `pub fn compaction_request(dropped: &[ChatMessage]) -> Vec<ChatMessage>`：`[System(COMPACT_SYSTEM_PROMPT), User("请把以下对话历史压缩成摘要：\n\n" + 序列化文本)]`。
+  - `pub fn clamp_summary(summary: &str) -> String`：trim，超 `SUMMARY_MAX_CHARS` 截到前 `SUMMARY_MAX_CHARS - 1` 字符并追加 `…`。
+  - `pub fn summary_message(summary: &str) -> ChatMessage`：`System { content: format!("{SUMMARY_PREFIX}\n{}", clamp_summary(summary)) }`。
+  - `pub fn compaction_cut_index(history: &[ChatMessage], target_chars: usize) -> Option<usize>`：`head = leading_system_count`；`len <= head + 1` 返回 `None`；从尾部累加估算字符，超过 `target_chars` 时停止得 `start`；`start <= head` 返回 `None`；从 `start` 起找第一条 `User`/`UserWithImage`，存在则返回下标，否则 `None`。保留后缀以用户消息开头，保证工具调用对完整。
+  - `trim_history` 中系统消息保护从「仅首条」推广为 `leading_system_count`（开头连续系统消息全部保留）。
+- **控制器**（`src/llm/controller.rs`）：
+  - `pub fn compact_context(&mut self) -> Result<bool, String>`：预算内返回 `Ok(false)`；`cut = compaction_cut_index(&self.history, COMPACT_TARGET_CHARS)` 为 `None` 返回 `Ok(false)`；`head = leading_system_count(&self.history)`；`request = compaction_request(&self.history[head..cut])`；`self.model.complete(&self.config, &request, &[])`；`Err(error)` 原样返回；摘要 trim 为空返回 `Ok(false)`；否则 `self.history.splice(head..cut, [summary_message(&summary)])`、`self.trim_context()`、返回 `Ok(true)`。
+  - `send_stream_with_image` 每轮请求前：若 `estimate_history_chars(&self.history) > MAX_HISTORY_CHARS` → 若 `should_cancel()` 则 `rollback_turn(user_text)` + `dehydrate_images()` + `Err(CANCELED_MESSAGE)`；调用 `compact_context()`，若返回 `Err(CANCELED_MESSAGE)` 同样回滚并返回，其它错误忽略（回退到 `trim_context()` 直接裁剪）；之后仍执行 `self.trim_context()` 兜底，并再检查一次 `should_cancel()`。摘要消息不持久化到 `sessions.json`（仅控制器内存中的当前上下文）。
+- **测试**：`tests/context_compaction_test.rs`（函数行为）与 `tests/controller_compaction_test.rs`（控制器集成、假模型区分摘要请求与正式请求）。
+- **既有测试适配**：`tests/session_context_test.rs::controller_trims_history_before_model_request` 原本断言超预算历史只发 1 个请求；v0.1.3 起超预算先发摘要请求，该测试最小适配为 2 个请求（先 `COMPACT_SYSTEM_PROMPT` 摘要请求、后正式请求），正式请求断言系统提示、`SUMMARY_PREFIX` 摘要消息、保留后缀以 User 开头、最新用户消息保留与预算上限。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -790,6 +810,11 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 历史跳转方式 | `EditSession::jump_to` 循环调用 `undo`/`redo` 到目标下标 | 与撤销/重做严格共用同一历史栈，不新增第二条状态来源 |
 | 历史面板样式 | 居中弹窗（与设置弹窗一致的遮罩），宽 380、最大高 460，列表滚动 | 复用现有弹窗交互习惯；条目数多时可滚动，不挤压主界面 |
 | Esc 关闭优先级 | 设置弹窗 → 历史面板 → 裁剪模式 | 当前最上层弹窗先响应，避免误触裁剪逻辑 |
+| 上下文压缩方式 | 历史估算超过 24000 字符时调用当前模型把较早消息压成中文摘要，替换为带前缀的系统消息，保留最近约 14000 字符 | 纯截断丢失早期修图参数与用户偏好；摘要保留关键上下文，长度可控 |
+| 摘要位置与保护 | 摘要 `System` 置于系统提示之后（`history[1]`）；`trim_history` 保护开头连续系统消息 | 模型对系统角色权重高；多次压缩后新摘要替换旧摘要，不累积 |
+| 摘要失败回退 | 摘要请求失败或返回空文本时忽略摘要、退回 `trim_history` 直接裁剪 | 摘要不应阻断正常对话；失败时可预期地降级 |
+| 压缩切点对齐用户边界 | `compaction_cut_index` 从预算切点向后找第一条用户消息；找不到则不做摘要压缩 | 保留后缀以用户消息开头，避免孤立工具结果或半截工具调用 |
+| 摘要消息不持久化 | 摘要只存在控制器内存历史中，不写入 `sessions.json` | 避免把生成摘要误当用户消息持久化；重新打开会话按需重新压缩 |
 
 ---
 

@@ -13,8 +13,11 @@ pub use client::{
     parse_models_response, parse_sse_response, sse_data_payload,
 };
 pub use context::{
-    MAX_HISTORY_CHARS, MAX_TOOL_RESULT_CHARS, TOOL_RESULT_HEAD_CHARS, TOOL_RESULT_TAIL_CHARS,
-    compact_tool_result, estimate_history_chars, estimate_message_chars, trim_history,
+    COMPACT_SYSTEM_PROMPT, COMPACT_TARGET_CHARS, MAX_HISTORY_CHARS, MAX_TOOL_RESULT_CHARS,
+    SUMMARY_MAX_CHARS, SUMMARY_PREFIX, TOOL_RESULT_HEAD_CHARS, TOOL_RESULT_TAIL_CHARS,
+    clamp_summary, compact_tool_result, compaction_cut_index, compaction_request,
+    estimate_history_chars, estimate_message_chars, leading_system_count,
+    serialize_messages_for_summary, summary_message, trim_history,
 };
 pub use controller::{
     ChatController, ExecutedStep, MAX_MODEL_REQUESTS, SessionToolExecutor, SYSTEM_PROMPT,
