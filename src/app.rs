@@ -11,7 +11,7 @@ use gpui::{
 };
 
 use crate::engine::{Crop, EditParams, EditSession, ImageDocument};
-use crate::mcp::server::{RustPsServer, SharedImage};
+use crate::mcp::SharedImage;
 use crate::settings::{self, Settings, ThemeMode};
 use crate::ui::crop_tool::{self, CropRatio};
 use crate::ui::settings as settings_ui;
@@ -63,8 +63,6 @@ pub struct App {
     pub image: SharedImage,
     /// Chat history and input state for the AI assistant.
     pub chat: ChatState,
-    /// MCP server exposing the editing engine to an AI client.
-    pub mcp: RustPsServer,
     focus_handle: FocusHandle,
     preview: preview::PreviewState,
     preview_texture: Option<PreviewTexture>,
@@ -97,7 +95,6 @@ impl App {
     pub fn new(cx: &mut Context<Self>, system_dark: bool) -> Self {
         let image: SharedImage = Arc::new(Mutex::new(None));
         Self {
-            mcp: RustPsServer::new(Arc::clone(&image)),
             image,
             chat: ChatState::default(),
             focus_handle: cx.focus_handle(),

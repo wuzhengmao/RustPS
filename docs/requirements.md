@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.0.5 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.0.6 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -111,6 +111,39 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | F-UI-06 | 主题持久化 | 主题选择写入用户配置目录的 settings.json，重启后保持 | P1 |
 | F-UI-07 | 跟随系统 | 选择「跟随系统」时，系统深色/浅色外观变化时界面实时跟随 | P1 |
 
+### 2.7 MCP 工具与 LLM 对接（v0.0.6）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-MCP-01 | 工具统一注册表 | MCP 服务与应用内 AI 对话使用同一份工具定义（名称、描述、参数 schema、执行语义），避免两套行为漂移 | P0 |
+| F-MCP-02 | 打开/保存工具 | MCP 新增 `open_image`（路径）与 `save_image`（路径）工具 | P0 |
+| F-MCP-03 | 状态查询工具 | MCP 新增 `get_image_state` 工具，返回图片尺寸、格式与当前全部编辑参数 | P0 |
+| F-MCP-04 | 结构化结果 | 全部工具返回结构化 JSON，成功/失败可区分；调整类工具返回 before/after 参数快照 | P0 |
+| F-MCP-05 | 绝对参数语义 | MCP 调整类工具与界面一致，设置绝对参数而非累加，经非破坏性编辑会话生效 | P0 |
+| F-MCP-06 | LLM 配置 | `settings.json` 新增 `llm`（base_url / model / api_key），环境变量可覆盖 | P0 |
+| F-MCP-07 | LLM 客户端 | 通过 OpenAI 兼容的 Chat Completions 接口调用模型，支持工具调用（tools / tool_calls） | P0 |
+| F-MCP-08 | 工具调用循环 | 自动执行模型返回的工具调用并把结果回传模型，直到得到文本回复；设最大轮数上限 | P0 |
+| F-MCP-09 | 对话控制器 | 不依赖界面的对话控制器：输入用户消息，运行 LLM 工具循环，产出助手回复与执行步骤，可用假模型/假工具测试 | P0 |
+| F-MCP-10 | MCP stdio 端到端 | `--mcp` 模式可完成「打开图片 → 查看状态 → 调整 → 保存」全流程 | P0 |
+
+**MCP 工具与 LLM 对接（v0.0.6）**
+
+- **工具清单（固定名称，MCP 服务与应用内对话共用）**：`open_image(path)`、`save_image(path)`、`get_image_state()`、`adjust_exposure(ev)`、`rotate(degrees)`、`crop(x, y, width, height)`、`adjust_white_balance(temperature_k, tint?)`，共 7 个。
+- **绝对参数语义**：`adjust_exposure(ev)` 把曝光设为 `ev`（范围 -5..5，非有限或越界返回失败且不改参数）；`rotate(degrees)` 把旋转设为给定角度（规范化到 [0°,360°)，角度变化时清空裁剪，与界面一致）；`crop(x,y,width,height)` 在**当前显示图像**（旋转后、已有裁剪之后）的像素坐标中裁剪并叠加到已有裁剪之上（与界面「确认裁剪」等价）；`adjust_white_balance(temperature_k, tint)` 设为给定色温/色调（2000–50000K、-1..1，`tint` 缺省为 0）。任一调整失败都不修改当前参数。
+- **结果 JSON**：成功为 `{"ok": true, ...}`；失败为 `{"ok": false, "error": "可读中文原因"}` 且 MCP 层标记 `isError: true`。
+  - 调整类：`{"ok": true, "before": <params>, "after": <params>}`
+  - `get_image_state`：`{"open": false}` 或 `{"open": true, "image": {"width": u32, "height": u32, "format": string}, "params": <params>}`（`image` 为当前渲染结果的尺寸，`format` 取图片文件扩展名小写，未知为 `"unknown"`）
+  - `open_image`：`{"ok": true, "path": "...", "width": w, "height": h, "format": "..."}`；成功后编辑参数重置为默认
+  - `save_image`：`{"ok": true, "path": "...", "width": w, "height": h}`；写出当前渲染结果，按扩展名编码
+  - `<params>` 形如 `{"exposure_ev": f32, "rotation_degrees": f32, "crop": {"x": u32, "y": u32, "width": u32, "height": u32} | null, "temperature_k": f32, "tint": f32}`
+  - 无图片时调整类与 `save_image` 返回失败（`error` 说明尚未打开图片）；不存在的路径、无法解码的文件、超出范围的参数均返回失败且不 panic。
+- **`--mcp` 模式**：以 stdio 运行 MCP 服务，内部维护非破坏性编辑会话（`EditSession`），打开图片前 `open=false`；与 GUI 进程各自独立会话。
+- **LLM 配置**：`settings.json` 增加 `llm` 对象（缺失时用默认值）：`base_url` 默认 `https://api.openai.com/v1`、`model` 默认 `gpt-4o-mini`、`api_key` 默认空。环境变量 `RUSTPS_LLM_API_KEY`、`RUSTPS_LLM_BASE_URL`、`RUSTPS_LLM_MODEL` 非空时覆盖配置文件对应值；`api_key` 最终为空时发起对话直接返回可读错误（提示配置 API Key），不发起网络请求。
+- **LLM 客户端**：POST `{base_url 去掉末尾 `/`}/chat/completions`，请求头 `Authorization: Bearer {api_key}`、`Content-Type: application/json`，请求体 `{"model": ..., "messages": [...], "tools": [...], "tool_choice": "auto"}`；解析 `choices[0].message` 的 `content` 与 `tool_calls`（每项 `id`、`function.name`、`function.arguments` JSON 字符串）。单次请求超时 60 秒；HTTP 非 2xx、网络错误、响应非法 JSON、缺少 `choices[0]` 均返回可读错误（含状态码/原因，响应正文截断到 300 字符以内）。
+- **对话循环**：系统提示词内置（说明是 RustPS 修图助手、工具用途、调整是绝对参数应先用 `get_image_state` 查看当前值、回答简洁并使用用户的语言）。一次用户消息最多发起 8 次模型请求：模型返回 `tool_calls` 时，先把带 `tool_calls` 的 assistant 消息和每个工具结果（`role: "tool"`、`tool_call_id`、内容为结果 JSON 文本）追加到历史，再依次执行工具并继续循环；模型返回纯文本时结束并把该文本作为本轮回复。达到上限仍有工具调用则结束并提示达到工具调用上限。模型给出未知工具名、非法参数 JSON 或参数校验失败时，把 `{"ok": false, "error": ...}` 作为该工具结果回传，不终止循环、不崩溃。
+- **工具定义唯一来源**：MCP 服务注册的 7 个工具名称与 LLM 请求 `tools` 数组中的名称、描述、参数 schema 来自同一份定义。
+- **不在本版范围**：对话面板输入交互、设置界面编辑 LLM 配置、操作历史展示（v0.0.7 端到端自然语言修图再做）。
+
 ---
 
 ## 三、非功能需求
@@ -156,7 +189,13 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 | 版本 | 内容 | 预计里程碑 |
 |---|---|---|
-| v0.0.1 | MVP：图片加载/显示 + 曝光 + 裁剪旋转 + 白平衡 + 对话交互 | 项目启动 |
+| v0.0.1 | MVP：图片加载/显示 + 曝光 + 裁剪旋转 + 白平衡 + 对话交互 | 已完成 |
+| v0.0.2 | 界面外壳与主题：无控制台、一体化标题栏、设置弹窗、主题切换/持久化/跟随系统 | 已完成 |
+| v0.0.3 | 曝光调整（调整栏、实时预览、重置、双击归零） | 已完成 |
+| v0.0.4 | 裁剪与旋转（工具条、裁剪模式、任意角度旋转） | 已完成 |
+| v0.0.5 | 白平衡（色温/色调/自动/重置、调整栏页签） | 已完成 |
+| v0.0.6 | MCP 工具完善（open/save/state、结构化结果）+ LLM 对接（OpenAI 兼容客户端与工具调用循环） | 进行中 |
+| v0.0.7 | 端到端自然语言修图（对话输入与 LLM 接入界面、AI 设置、操作历史） | |
 | v0.1.0 | 曲线/色阶 + 降噪/锐化 + 滤镜预设 + 撤销重做 | |
 | v0.2.0 | AI 擦除/修复 + 智能抠图 + 操作历史完善 | |
 | v0.3.0 | 语义分割/分层 + 色调映射 + 批量操作 | |

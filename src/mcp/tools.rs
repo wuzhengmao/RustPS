@@ -1,9 +1,39 @@
-//! MCP tool parameter definitions and their mapping onto engine operations.
+//! MCP tool parameter definitions, the single tool registry shared by the MCP
+//! server and the in-app LLM integration, and their mapping onto engine operations.
+
+use std::sync::OnceLock;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 
 use crate::engine::{Crop, Exposure, Rotation, WhiteBalance};
+
+/// 工具 `open_image` 的名称。
+pub const TOOL_OPEN_IMAGE: &str = "open_image";
+/// 工具 `save_image` 的名称。
+pub const TOOL_SAVE_IMAGE: &str = "save_image";
+/// 工具 `get_image_state` 的名称。
+pub const TOOL_GET_IMAGE_STATE: &str = "get_image_state";
+/// 工具 `adjust_exposure` 的名称。
+pub const TOOL_ADJUST_EXPOSURE: &str = "adjust_exposure";
+/// 工具 `rotate` 的名称。
+pub const TOOL_ROTATE: &str = "rotate";
+/// 工具 `crop` 的名称。
+pub const TOOL_CROP: &str = "crop";
+/// 工具 `adjust_white_balance` 的名称。
+pub const TOOL_ADJUST_WHITE_BALANCE: &str = "adjust_white_balance";
+
+/// 固定的 7 个工具名称（顺序与需求文档工具表一致）。
+pub const TOOL_NAMES: [&str; 7] = [
+    TOOL_OPEN_IMAGE,
+    TOOL_SAVE_IMAGE,
+    TOOL_GET_IMAGE_STATE,
+    TOOL_ADJUST_EXPOSURE,
+    TOOL_ROTATE,
+    TOOL_CROP,
+    TOOL_ADJUST_WHITE_BALANCE,
+];
 
 /// Parameters for the `adjust_exposure` tool.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -64,4 +94,115 @@ impl WhiteBalanceParams {
     pub fn into_operation(self) -> WhiteBalance {
         WhiteBalance::new(self.temperature_k, self.tint)
     }
+}
+
+/// Parameters for the `open_image` tool.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct OpenImageParams {
+    /// 要打开的图片文件路径。
+    pub path: String,
+}
+
+/// Parameters for the `save_image` tool.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SaveImageParams {
+    /// 输出图片的文件路径（按扩展名编码）。
+    pub path: String,
+}
+
+/// 单个工具的完整定义（名称、描述、参数 JSON Schema），MCP 与 LLM 共用同一份。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolDefinition {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub parameters: Value,
+}
+
+fn schema_for<T: JsonSchema>() -> Value {
+    let generator = schemars::generate::SchemaSettings::draft2020_12().into_generator();
+    let schema = generator.into_root_schema_for::<T>();
+    let mut value = serde_json::to_value(schema).expect("schemars 生成的 schema 应可序列化");
+    if let Some(object) = value.as_object_mut() {
+        object.remove("title");
+        object.remove("description");
+    }
+    value
+}
+
+fn empty_object_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {},
+    })
+}
+
+/// 工具注册表：7 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
+pub fn tool_definitions() -> &'static [ToolDefinition] {
+    static DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
+    DEFINITIONS.get_or_init(|| {
+        vec![
+            ToolDefinition {
+                name: TOOL_OPEN_IMAGE,
+                description: "打开指定路径的图片文件，并把编辑参数重置为默认值。",
+                parameters: schema_for::<OpenImageParams>(),
+            },
+            ToolDefinition {
+                name: TOOL_SAVE_IMAGE,
+                description: "把当前渲染结果按目标路径的扩展名编码保存到文件。",
+                parameters: schema_for::<SaveImageParams>(),
+            },
+            ToolDefinition {
+                name: TOOL_GET_IMAGE_STATE,
+                description: "查询当前是否有打开的图片，返回渲染结果尺寸、格式与全部编辑参数。",
+                parameters: empty_object_schema(),
+            },
+            ToolDefinition {
+                name: TOOL_ADJUST_EXPOSURE,
+                description: "把曝光设为给定的绝对 EV 值（范围 -5 到 5，正值变亮、负值变暗）。",
+                parameters: schema_for::<ExposureParams>(),
+            },
+            ToolDefinition {
+                name: TOOL_ROTATE,
+                description: "把顺时针旋转角度设为给定值（绝对参数，度，规范化到 [0, 360)）。",
+                parameters: schema_for::<RotateParams>(),
+            },
+            ToolDefinition {
+                name: TOOL_CROP,
+                description: "按当前显示图像的像素坐标裁剪到矩形 (x, y, width, height)，与已有裁剪叠加。",
+                parameters: schema_for::<CropParams>(),
+            },
+            ToolDefinition {
+                name: TOOL_ADJUST_WHITE_BALANCE,
+                description: "把白平衡设为给定色温（2000–50000 K，6500 中性）与色调（-1 到 1，0 中性，缺省 0）。",
+                parameters: schema_for::<WhiteBalanceParams>(),
+            },
+        ]
+    })
+}
+
+/// 按名称查找工具定义。
+pub fn find_tool(name: &str) -> Option<&'static ToolDefinition> {
+    tool_definitions().iter().find(|tool| tool.name == name)
+}
+
+/// 工具名是否属于注册表。
+pub fn is_known_tool(name: &str) -> bool {
+    find_tool(name).is_some()
+}
+
+/// 构建 LLM Chat Completions 请求所需的 `tools` 数组。
+pub fn llm_tools() -> Vec<Value> {
+    tool_definitions()
+        .iter()
+        .map(|tool| {
+            json!({
+                "type": "function",
+                "function": {
+                    "name": tool.name,
+                    "description": tool.description,
+                    "parameters": tool.parameters,
+                }
+            })
+        })
+        .collect()
 }

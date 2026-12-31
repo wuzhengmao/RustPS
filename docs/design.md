@@ -30,6 +30,8 @@
 └─────────────────────────────────────────────────────────┘
 ```
 
+> 说明（v0.0.6）：外部 MCP 客户端经 `rustps --mcp` 的 stdio 传输使用 §3.3 的工具；应用内 AI 对话不走 stdio，而是在同一进程内由对话控制器直接调用**同一份工具定义与执行器**（§3.4、§3.5），两端工具名称、参数与结果语义完全一致。
+
 ### 核心设计原则
 
 1. **AI 优先**：所有修图操作通过 MCP Tool 暴露，AI 可直接调用
@@ -184,16 +186,57 @@ struct CropParams {
 > 说明：旧版此处写的 `EditOperation`/`DynamicImage` 为草案，以本节最新内容为准。
 
 
-### 3.3 MCP Tool 定义
+### 3.3 MCP Tool 定义（v0.0.6 起）
 
-| Tool 名称 | 参数 | 返回值 | 描述 |
+工具清单以本节为准，MCP 服务与应用内 AI 对话共用同一份工具定义与执行语义（见 §3.4）。
+
+| Tool 名称 | 参数 | 成功返回值（`ok: true` 之外） | 描述 |
 |---|---|---|---|
-| `open_image` | `path: string` | `{ width, height, format }` | 打开图片文件 |
-| `save_image` | `path: string` | `{ success, path }` | 保存当前编辑结果 |
-| `adjust_exposure` | `value: float` | `{ before, after }` | 调整曝光度 |
-| `crop_image` | `x, y, width, height: uint` | `{ before, after }` | 裁剪图片 |
-| `rotate_image` | `degrees: float` | `{ before, after }` | 旋转图片 |
-| `adjust_white_balance` | `temperature: float, tint?: float` | `{ before, after }` | 调整白平衡 |
+| `open_image` | `path: string` | `path, width, height, format` | 打开图片文件，编辑参数重置为默认 |
+| `save_image` | `path: string` | `path, width, height` | 写出当前渲染结果 |
+| `get_image_state` | 无 | `open`，以及 `image{width,height,format}` 与 `params` | 查询当前图片与全部编辑参数 |
+| `adjust_exposure` | `ev: float` | `before, after` | 把曝光设为 `ev`（-5..5 EV） |
+| `crop` | `x, y, width, height: uint` | `before, after` | 在当前显示图像坐标中裁剪 |
+| `rotate` | `degrees: float` | `before, after` | 把顺时针旋转设为 `degrees`（规范化到 [0,360)） |
+| `adjust_white_balance` | `temperature_k: float, tint?: float` | `before, after` | 把色温/色调设为给定值（2000–50000K，-1..1） |
+
+- 所有成功结果为 `{"ok": true, ...}`；失败为 `{"ok": false, "error": "可读中文原因"}` 且 MCP 层 `isError: true`。
+- `<params>`：`{"exposure_ev": f32, "rotation_degrees": f32, "crop": {"x","y","width","height"} | null, "temperature_k": f32, "tint": f32}`。
+- `format` 取图片文件扩展名小写，未知时为 `"unknown"`；`image` 的宽高为当前渲染结果的尺寸。
+- 旧版此表中的 `crop_image`、`rotate_image`、`value`、`temperature` 等为草案命名，已由实际上线名称取代。
+
+### 3.4 工具注册表与编辑会话后端（v0.0.6）
+
+- **后端状态**：工具针对非破坏性编辑会话 `EditSession` 工作。`--mcp` 进程持有自己的会话（`open_image` 前为空）；GUI 进程的 `App` 不再持有未使用的 `RustPsServer` 字段（移除 `App.mcp`），预览只读的共享文档 `App.image` 保持现状。
+- **工具调用映射**（工具 → 会话操作）：
+  - `open_image(path)` → `ImageDocument::open(path)` → `EditSession::new(doc)`；失败时保留原会话不变。
+  - `save_image(path)` → `session.render().save(path)`；未打开图片失败。
+  - `get_image_state()` → `{"open": false}` 或 `{"open": true, "image": {...}, "params": {...}}`。
+  - `adjust_exposure(ev)` → `session.set_exposure(ev)`；`rotate(degrees)` → `session.set_rotation(degrees)`；`adjust_white_balance(temperature_k, tint)` → `session.set_white_balance`；`crop(x,y,w,h)` → 以当前裁剪 `(x,y)` 为原点累加得到叠加后的矩形（与 `App::confirm_crop` 的 `base.x + selection.x` 规则一致）→ `session.set_crop(Some(叠加后))`。
+  - 调整类结果：`before` 为调用前 `params`，`after` 为调用成功后 `params`；失败时无 `after` 且参数未变。
+- **工具定义唯一来源**：工具注册表（名称、描述、参数 JSON schema、执行语义）同时供 MCP 服务注册与 LLM `tools` 请求使用。参数 schema 由既有参数结构（`ExposureParams`、`CropParams`、`RotateParams`、`WhiteBalanceParams` 及新增 `OpenImageParams`、`SaveImageParams`）经 `schemars` 生成；`get_image_state` 无参数（schema 为无属性对象）。
+- **结果编码**：工具结果内容为 JSON 文本（成功 `{"ok": true, ...}`、失败 `{"ok": false, "error": "..."}`）；失败时 MCP 结果标记 `isError: true`。浮点按 serde_json 默认序列化；`tint` 缺省为 `0.0`。
+- **`--mcp` 模式端到端**：测试以 `env!("CARGO_BIN_EXE_rustps")` 启动 `--mcp`，经 stdin/stdout 发送 newline-delimited JSON-RPC：`initialize` → `notifications/initialized` → `tools/list`（7 个工具）→ `tools/call open_image` → `get_image_state` → `adjust_exposure(ev=1.0)` → `adjust_white_balance` → `save_image`（断言输出文件存在且尺寸正确）。所有测试不得访问外网。
+
+### 3.5 LLM 客户端与对话控制器（v0.0.6）
+
+- **配置**（`src/settings.rs`）：`Settings` 结构体保持仅 `theme` 字段（既有测试以 `Settings { theme: mode }` 字面量构造，增字段会破坏编译）。`LlmConfig`（`base_url`、`model`、`api_key` 三个 `String`，serde `default`）通过伴生 API `load_llm_config_from`/`load_llm_config`/`save_llm_config_to`/`save_llm_config` 读写 `settings.json` 的 `llm` 对象，`save_to` 保存主题时保留该对象；旧 `settings.json` 缺 `llm` 时用默认值，默认值为 `https://api.openai.com/v1`、`gpt-4o-mini`、空。环境变量 `RUSTPS_LLM_API_KEY`/`RUSTPS_LLM_BASE_URL`/`RUSTPS_LLM_MODEL` 非空时覆盖配置文件值；生效配置 api_key 为空视为「未配置」，发起对话前直接返回错误且不发网络请求。
+- **HTTP 依赖**：新增一个基于 rustls 的 HTTP 客户端依赖（`ureq` 或 `reqwest`，由实现选择），不得依赖系统 OpenSSL / native-tls；仅 LLM 客户端使用。
+- **LLM 客户端**（新模块，如 `src/llm/`）：
+  - 请求：`POST {base_url.trim_end_matches('/')}/chat/completions`，头 `Authorization: Bearer {api_key}`、`Content-Type: application/json`，体 `{"model", "messages", "tools", "tool_choice": "auto"}`。
+  - 消息 JSON（OpenAI 兼容）：`{"role":"system","content":...}`；`{"role":"user","content":...}`；助手工具调用 `{"role":"assistant","content": null | "...", "tool_calls":[{"id","type":"function","function":{"name","arguments"}}]}`；工具结果 `{"role":"tool","tool_call_id","content":"<结果 JSON 文本>"}`。
+  - `tools` 数组：`[{"type":"function","function":{"name","description","parameters": <JSON schema>}}]`，来自 §3.4 注册表。
+  - 解析：`choices[0].message.content`（可空）与 `choices[0].message.tool_calls[]`（`id`、`function.name`、`function.arguments` 字符串再解析为 JSON，解析失败按参数非法处理）；响应非 JSON 或缺 `choices[0]` 报错。
+  - 超时 60 秒/请求；错误消息中文可读，含 HTTP 状态码或网络错误原因，响应正文截断 ≤300 字符。
+- **对话控制器**（不依赖 GPUI，可同步驱动）：
+  - 持有对话历史（system 由控制器内置）、生效 LLM 配置、模型客户端接口、工具执行接口（应用内为当前编辑会话，MCP 为共享会话，测试为假实现）。
+  - 一次用户消息：追加用户消息 → 最多 8 次模型请求；每次拿到 `tool_calls` 则执行工具并回传 `role:"tool"` 消息后继续，拿到无 `tool_calls` 的文本回复则把该文本作为助手消息追加历史并结束；达到上限仍有工具调用则结束并返回「达到工具调用上限」说明。
+  - 失败（未配置 key、网络、协议错误）返回错误，历史不追加虚假助手消息；工具执行失败或未知工具/坏 JSON 则以 `{"ok": false, "error": ...}` 回传并继续循环。
+  - 系统提示词固定包含：身份（RustPS 修图助手）、工具用途、调整是绝对参数（先 `get_image_state` 再设置）、回答简洁并跟随用户语言。
+- **测试要求（全部离线）**：
+  - 假 HTTP 服务：`std::net::TcpListener` 绑定 `127.0.0.1:0` 返回脚本化响应，验证客户端请求方法/路径/鉴权头/请求体（含 `tools`、`tool_choice`、`messages` 中回传的 `tool` 结果）与解析（`tool_calls`、空 `content`、非 2xx、坏 JSON）。
+  - 假模型/假工具驱动控制器：第一轮返回工具调用、第二轮返回文本 → 断言工具被调用一次、历史与最终文本正确；连续 9 轮工具调用 → 断言 8 次请求后停止并给出上限提示；未知工具/坏 JSON → 断言回传错误且继续。
+  - 工具定义一致性：MCP 服务工具名集合（7 个）与 LLM `tools` 数组名称集合相等；每个参数 schema 为 `type: object`。
 
 ---
 
@@ -319,6 +362,14 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 白平衡范围校验 | 引擎/会话拒绝 NaN、无穷与越界值（色温 2000–50000K、色调 -1–1）并返回错误 | 与曝光、裁剪的参数校验风格一致，防止界面与 MCP 传入非法值 |
 | 自动白平衡 | 灰色世界假设，基于原图求均值，二分求解最接近的色温与色调参数 | 复用同一参数模型，结果可继续用滑块微调，非黑盒像素处理 |
 | 调整栏控件分组 | 调整栏改为一排页签（曝光 / 白平衡），高 48px 不变 | 最小窗口宽度（预览列约 640px）下不溢出，曝光控件保持原样 |
+| 工具定义唯一来源 | 工具名称/描述/参数 schema/执行语义集中在一份注册表，MCP 服务与 LLM `tools` 共用 | 避免 MCP 与对话两端行为漂移，测试可断言两端一致 |
+| MCP 调整语义 | 与界面一致设为绝对参数（`EditSession`），每次返回 before/after 参数快照，另提供 `get_image_state` | 与「非破坏性、绝对参数」原则统一；AI 可先查状态再设目标值；`--mcp` 旧版直接改像素的行为废弃 |
+| 结构化工具结果 | 全部工具返回 `{"ok": true, ...}` / `{"ok": false, "error": "..."}` JSON，失败标记 `isError` | 模型可据 `ok` 判断是否成功并据此重试或改口，比纯文本更可靠 |
+| 应用内对话的调用路径 | 同进程内直接调用共享工具执行器，不经 stdio；外部客户端仍走 `--mcp` stdio | GPUI 进程与 `--mcp` 子进程不共享内存，stdio 方案无法让 AI 改动 GUI 的预览；共享定义与执行器保证语义一致 |
+| LLM 协议 | OpenAI 兼容 Chat Completions（`tools`/`tool_calls`），`base_url`/`model`/`api_key` 可配 | 兼容 DeepSeek、OpenAI 及多数本地推理网关；不绑定特定厂商 SDK |
+| LLM HTTP 客户端 | 基于 rustls 的 `ureq` 或 `reqwest`，禁用 native-tls | 跨平台无系统 OpenSSL 依赖；单二进制发布 |
+| 对话循环上限 | 每次用户消息最多 8 次模型请求 | 防止模型反复调用工具导致无限循环与费用失控 |
+| 测试离线化 | LLM 测试用 `127.0.0.1` 假 HTTP 服务与假模型/假工具，不访问外网 | 可重复、无密钥依赖、CI 友好 |
 
 ---
 
@@ -329,3 +380,5 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - 错误处理：引擎层返回 `Result<T, EngineError>`，不 panic
 - 非破坏性编辑：引擎操作不修改原始图片数据，返回新的 `DynamicImage`
 - 命名规范：Rust 标准 snake_case，类型 PascalCase
+- 测试不得访问外网；涉及 HTTP 的测试一律使用 `127.0.0.1` 上的假服务
+- API Key 不写入日志、不打印到终端或测试输出

@@ -1,0 +1,304 @@
+//! 工具执行器：以「工具名 + 参数 JSON」驱动非破坏性编辑会话，返回结构化结果 JSON。
+//!
+//! 该模块与 rmcp 适配层分离，MCP 服务、单元测试与对话控制器共用同一执行语义。
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+
+use crate::engine::crop::rotated_dimensions;
+use crate::engine::{Crop, EditParams, EditSession, ImageDocument};
+use crate::mcp::tools::{
+    CropParams, ExposureParams, OpenImageParams, RotateParams, SaveImageParams, WhiteBalanceParams,
+    TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_WHITE_BALANCE, TOOL_CROP, TOOL_GET_IMAGE_STATE,
+    TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
+};
+
+/// MCP 服务与对话控制器共享的非破坏性编辑会话句柄。
+pub type SharedSession = Arc<Mutex<Option<EditSession>>>;
+
+const NO_IMAGE_ERROR: &str = "尚未打开图片，请先调用 open_image";
+
+fn error_result(message: impl Into<String>) -> Value {
+    json!({ "ok": false, "error": message.into() })
+}
+
+fn params_json(params: EditParams) -> Value {
+    let crop = match params.crop {
+        Some(crop) => json!({
+            "x": crop.x,
+            "y": crop.y,
+            "width": crop.width,
+            "height": crop.height,
+        }),
+        None => Value::Null,
+    };
+    json!({
+        "exposure_ev": params.exposure_ev,
+        "rotation_degrees": params.rotation_degrees,
+        "crop": crop,
+        "temperature_k": params.temperature_k,
+        "tint": params.tint,
+    })
+}
+
+fn before_after(before: Value, after: Value) -> Value {
+    json!({ "ok": true, "before": before, "after": after })
+}
+
+fn format_from_path(path: &Path) -> String {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .filter(|extension| !extension.is_empty())
+        .map(|extension| extension.to_ascii_lowercase())
+        .unwrap_or_else(|| "unknown".to_string())
+}
+
+fn parse_params<T: DeserializeOwned>(tool: &str, arguments: &Value) -> Result<T, Value> {
+    let value = if arguments.is_null() {
+        json!({})
+    } else {
+        arguments.clone()
+    };
+    serde_json::from_value(value)
+        .map_err(|error| error_result(format!("工具 {tool} 的参数无效：{error}")))
+}
+
+fn lock_session(session: &SharedSession) -> std::sync::MutexGuard<'_, Option<EditSession>> {
+    session
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// 执行单个工具调用并返回结构化结果 JSON。
+///
+/// 成功为 `{"ok": true, ...}`，失败为 `{"ok": false, "error": "..."}`；
+/// 未知工具同样返回结构化错误而不是 panic。
+pub fn execute_tool(session: &SharedSession, name: &str, arguments: &Value) -> Value {
+    match name {
+        TOOL_OPEN_IMAGE => execute_open_image(session, arguments),
+        TOOL_SAVE_IMAGE => execute_save_image(session, arguments),
+        TOOL_GET_IMAGE_STATE => execute_get_image_state(session),
+        TOOL_ADJUST_EXPOSURE => execute_adjust_exposure(session, arguments),
+        TOOL_ROTATE => execute_rotate(session, arguments),
+        TOOL_CROP => execute_crop(session, arguments),
+        TOOL_ADJUST_WHITE_BALANCE => execute_adjust_white_balance(session, arguments),
+        other => error_result(format!("未知工具：{other}")),
+    }
+}
+
+fn execute_open_image(session: &SharedSession, arguments: &Value) -> Value {
+    let params: OpenImageParams = match parse_params(TOOL_OPEN_IMAGE, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    if params.path.trim().is_empty() {
+        return error_result("打开图片失败：路径不能为空");
+    }
+    let document = match ImageDocument::open(&params.path) {
+        Ok(document) => document,
+        Err(error) => return error_result(format!("打开图片失败：{error:#}")),
+    };
+    let (width, height) = document.dimensions();
+    let format = format_from_path(Path::new(&params.path));
+    *lock_session(session) = Some(EditSession::new(document));
+    json!({
+        "ok": true,
+        "path": params.path,
+        "width": width,
+        "height": height,
+        "format": format,
+    })
+}
+
+fn save_rendered_image(rendered: &ImageDocument, path: &str) -> Result<(), String> {
+    let extension = Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    let result = match extension.as_deref() {
+        // JPEG 不支持 RGBA，按 RGB 编码写出。
+        Some("jpg") | Some("jpeg") => image::DynamicImage::ImageRgba8(rendered.pixels.clone())
+            .to_rgb8()
+            .save(path)
+            .map_err(|error| format!("保存图片失败：{error}")),
+        _ => rendered
+            .save(path)
+            .map_err(|error| format!("保存图片失败：{error:#}")),
+    };
+    result
+}
+
+fn execute_save_image(session: &SharedSession, arguments: &Value) -> Value {
+    let params: SaveImageParams = match parse_params(TOOL_SAVE_IMAGE, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    if params.path.trim().is_empty() {
+        return error_result("保存图片失败：路径不能为空");
+    }
+    let rendered = {
+        let guard = lock_session(session);
+        let Some(edit_session) = guard.as_ref() else {
+            return error_result(format!("{NO_IMAGE_ERROR}，无法保存图片"));
+        };
+        edit_session.render()
+    };
+    let (width, height) = rendered.dimensions();
+    if let Err(error) = save_rendered_image(&rendered, &params.path) {
+        return error_result(error);
+    }
+    json!({
+        "ok": true,
+        "path": params.path,
+        "width": width,
+        "height": height,
+    })
+}
+
+fn execute_get_image_state(session: &SharedSession) -> Value {
+    let guard = lock_session(session);
+    let Some(edit_session) = guard.as_ref() else {
+        return json!({ "ok": true, "open": false });
+    };
+    let params = edit_session.params();
+    let (width, height) = match params.crop {
+        Some(crop) => (crop.width, crop.height),
+        None => {
+            let (original_width, original_height) = edit_session.original().dimensions();
+            rotated_dimensions(original_width, original_height, params.rotation_degrees)
+        }
+    };
+    let format = edit_session
+        .original()
+        .path
+        .as_deref()
+        .map(format_from_path)
+        .unwrap_or_else(|| "unknown".to_string());
+    json!({
+        "ok": true,
+        "open": true,
+        "image": {
+            "width": width,
+            "height": height,
+            "format": format,
+        },
+        "params": params_json(params),
+    })
+}
+
+fn execute_adjust_exposure(session: &SharedSession, arguments: &Value) -> Value {
+    let params: ExposureParams = match parse_params(TOOL_ADJUST_EXPOSURE, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let before = params_json(edit_session.params());
+    if !params.ev.is_finite() || !(-5.0..=5.0).contains(&params.ev) {
+        return error_result(format!(
+            "曝光调整失败：曝光值 {} EV 超出允许范围 [-5.0, 5.0]",
+            params.ev
+        ));
+    }
+    if let Err(error) = edit_session.set_exposure(params.ev) {
+        return error_result(format!("曝光调整失败：{error}"));
+    }
+    let after = params_json(edit_session.params());
+    before_after(before, after)
+}
+
+fn execute_rotate(session: &SharedSession, arguments: &Value) -> Value {
+    let params: RotateParams = match parse_params(TOOL_ROTATE, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let before = params_json(edit_session.params());
+    if !params.degrees.is_finite() {
+        return error_result("旋转失败：角度必须为有限数值");
+    }
+    if let Err(error) = edit_session.set_rotation(params.degrees) {
+        return error_result(format!("旋转失败：{error}"));
+    }
+    let after = params_json(edit_session.params());
+    before_after(before, after)
+}
+
+fn execute_crop(session: &SharedSession, arguments: &Value) -> Value {
+    let params: CropParams = match parse_params(TOOL_CROP, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let current = edit_session.params();
+    let before = params_json(current);
+    let (original_width, original_height) = edit_session.original().dimensions();
+    let (rotated_width, rotated_height) =
+        rotated_dimensions(original_width, original_height, current.rotation_degrees);
+    // 与界面 App::confirm_crop 一致：以已有裁剪的 (x, y) 为原点叠加。
+    let base = current
+        .crop
+        .unwrap_or_else(|| Crop::new(0, 0, rotated_width, rotated_height));
+    let (Some(x), Some(y)) = (
+        base.x.checked_add(params.x),
+        base.y.checked_add(params.y),
+    ) else {
+        return error_result("裁剪失败：裁剪区域超出图像范围");
+    };
+    let out_of_bounds = params.width == 0
+        || params.height == 0
+        || u64::from(x) + u64::from(params.width) > u64::from(rotated_width)
+        || u64::from(y) + u64::from(params.height) > u64::from(rotated_height);
+    if out_of_bounds {
+        return error_result(format!(
+            "裁剪失败：矩形 ({x}, {y}, {}x{}) 必须在 {}x{} 的旋转后图像范围内且宽高大于 0",
+            params.width, params.height, rotated_width, rotated_height
+        ));
+    }
+    let new_crop = Crop::new(x, y, params.width, params.height);
+    if let Err(error) = edit_session.set_crop(Some(new_crop)) {
+        return error_result(format!("裁剪失败：{error}"));
+    }
+    let after = params_json(edit_session.params());
+    before_after(before, after)
+}
+
+fn execute_adjust_white_balance(session: &SharedSession, arguments: &Value) -> Value {
+    let params: WhiteBalanceParams = match parse_params(TOOL_ADJUST_WHITE_BALANCE, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let before = params_json(edit_session.params());
+    if !params.temperature_k.is_finite() || !(2000.0..=50000.0).contains(&params.temperature_k) {
+        return error_result(format!(
+            "白平衡调整失败：色温 {} K 超出允许范围 [2000, 50000]",
+            params.temperature_k
+        ));
+    }
+    if !params.tint.is_finite() || !(-1.0..=1.0).contains(&params.tint) {
+        return error_result(format!(
+            "白平衡调整失败：色调 {} 超出允许范围 [-1.0, 1.0]",
+            params.tint
+        ));
+    }
+    if let Err(error) = edit_session.set_white_balance(params.temperature_k, params.tint) {
+        return error_result(format!("白平衡调整失败：{error}"));
+    }
+    let after = params_json(edit_session.params());
+    before_after(before, after)
+}
