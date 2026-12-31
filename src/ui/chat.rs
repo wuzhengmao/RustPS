@@ -5,6 +5,7 @@ use gpui::{ClickEvent, Context, Entity, IntoElement, div, px};
 
 use crate::app::App;
 use crate::llm::ExecutedStep;
+use crate::settings::ModelSettings;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::Theme;
 
@@ -69,6 +70,8 @@ fn role_label(role: ChatRole, palette: &'static Theme) -> (&'static str, gpui::H
 pub fn render(
     chat: &ChatState,
     chat_input: &Entity<TextInput>,
+    model_settings: &ModelSettings,
+    model_menu_open: bool,
     palette: &'static Theme,
     cx: &mut Context<App>,
 ) -> impl IntoElement + use<> {
@@ -149,7 +152,76 @@ pub fn render(
             }));
     }
 
-    div()
+    let active_profile = model_settings.active();
+    let mut header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .w_full()
+        .child(div().text_lg().child("AI 助手"));
+    if let Some(active) = active_profile {
+        let label = format!("{} ▾", active.summary());
+        header = header.child(
+            div()
+                .id("chat-model-button")
+                .flex()
+                .items_center()
+                .h(px(24.0))
+                .px_2()
+                .rounded_md()
+                .bg(palette.panel)
+                .border_1()
+                .border_color(palette.border)
+                .text_xs()
+                .text_color(palette.text)
+                .cursor_pointer()
+                .hover(move |style| style.border_color(palette.accent))
+                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    this.toggle_model_menu(cx);
+                }))
+                .child(label),
+        );
+    }
+
+    let mut menu = div().flex().flex_col().gap_1();
+    if model_menu_open && !model_settings.profiles.is_empty() {
+        for profile in &model_settings.profiles {
+            let selected = active_profile.is_some_and(|active| active.id == profile.id);
+            let option_id = format!("chat-model-option-{}", profile.id);
+            let profile_id = profile.id.clone();
+            let mut option = div()
+                .id(option_id)
+                .flex()
+                .items_center()
+                .w_full()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .text_xs()
+                .cursor_pointer();
+            if selected {
+                option = option
+                    .bg(palette.surface)
+                    .border_1()
+                    .border_color(palette.accent)
+                    .text_color(palette.accent);
+            } else {
+                option = option
+                    .text_color(palette.text)
+                    .hover(move |style| style.bg(palette.surface));
+            }
+            menu = menu.child(
+                option
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.select_model_profile(&profile_id, cx);
+                    }))
+                    .child(profile.summary()),
+            );
+        }
+    }
+
+    let mut panel = div()
         .flex()
         .flex_col()
         .w(px(380.0))
@@ -159,7 +231,12 @@ pub fn render(
         .bg(palette.panel)
         .border_l_1()
         .border_color(palette.border)
-        .child(div().text_lg().child("AI 助手"))
+        .child(header);
+    if model_menu_open && !model_settings.profiles.is_empty() {
+        panel = panel.child(menu);
+    }
+
+    panel
         .child(messages)
         .child(
             div()

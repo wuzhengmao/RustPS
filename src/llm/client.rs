@@ -323,3 +323,74 @@ pub fn chat_completion(
     }
     parse_chat_response(&response_body)
 }
+
+/// 解析 GET /models 响应：`{"data":[{"id":"..."}, ...]}` → id 列表（保持顺序；跳过非字符串或空 id）。
+pub fn parse_models_response(body: &str) -> Result<Vec<String>, String> {
+    let value: Value = serde_json::from_str(body).map_err(|error| {
+        let snippet = truncate_snippet(body, ERROR_BODY_LIMIT);
+        if snippet.is_empty() {
+            format!("模型列表响应不是合法 JSON：{error}")
+        } else {
+            format!("模型列表响应不是合法 JSON：{error}（响应：{snippet}）")
+        }
+    })?;
+    let data = value
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "模型列表响应缺少 data 数组".to_string())?;
+    let mut models = Vec::new();
+    for item in data {
+        let Some(id) = item.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if id.is_empty() {
+            continue;
+        }
+        models.push(id.to_string());
+    }
+    Ok(models)
+}
+
+/// 拉取 OpenAI 兼容 `GET {base_url}/models` 返回的模型 id 列表。
+pub fn list_models(config: &LlmConfig) -> Result<Vec<String>, String> {
+    if !config.is_configured() {
+        return Err(
+            "未配置 LLM API Key：请在设置中填写 API Key，或设置环境变量 RUSTPS_LLM_API_KEY"
+                .to_string(),
+        );
+    }
+    let url = format!("{}/models", config.base_url.trim_end_matches('/'));
+    let agent = ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).build();
+    let response = agent
+        .get(&url)
+        .set("Authorization", &format!("Bearer {}", config.api_key))
+        .call();
+    let response = match response {
+        Ok(response) => response,
+        Err(ureq::Error::Status(code, response)) => {
+            let body = response.into_string().unwrap_or_default();
+            let snippet = truncate_snippet(&body, ERROR_BODY_LIMIT);
+            return Err(if snippet.is_empty() {
+                format!("获取模型列表失败：HTTP 状态码 {code}")
+            } else {
+                format!("获取模型列表失败：HTTP 状态码 {code}，响应：{snippet}")
+            });
+        }
+        Err(ureq::Error::Transport(error)) => {
+            return Err(format!("获取模型列表网络请求失败：{error}"));
+        }
+    };
+    let status = response.status();
+    let response_body = response
+        .into_string()
+        .map_err(|error| format!("获取模型列表网络请求失败：{error}"))?;
+    if !(200..300).contains(&status) {
+        let snippet = truncate_snippet(&response_body, ERROR_BODY_LIMIT);
+        return Err(if snippet.is_empty() {
+            format!("获取模型列表失败：HTTP 状态码 {status}")
+        } else {
+            format!("获取模型列表失败：HTTP 状态码 {status}，响应：{snippet}")
+        });
+    }
+    parse_models_response(&response_body)
+}

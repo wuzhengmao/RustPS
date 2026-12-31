@@ -2,11 +2,12 @@
 
 use gpui::prelude::*;
 use gpui::{
-    ClickEvent, Context, Entity, FontWeight, Hsla, IntoElement, MouseButton, div, px, svg,
+    ClickEvent, Context, Div, Entity, FontWeight, Hsla, IntoElement, MouseButton, SharedString,
+    Stateful, div, px, svg,
 };
 
 use crate::app::App;
-use crate::settings::ThemeMode;
+use crate::settings::{ModelSettings, ThemeMode};
 use crate::ui::ai_settings::env_override_hint;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::Theme;
@@ -152,13 +153,42 @@ fn labeled_input(
         .child(input.clone())
 }
 
+fn action_button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    palette: &'static Theme,
+) -> Stateful<Div> {
+    let label: SharedString = label.into();
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(28.0))
+        .px_3()
+        .rounded_md()
+        .bg(palette.surface)
+        .border_1()
+        .border_color(palette.border)
+        .text_sm()
+        .text_color(palette.text)
+        .cursor_pointer()
+        .hover(move |style| style.border_color(palette.accent).bg(palette.panel))
+        .child(label)
+}
+
 /// 渲染设置弹窗遮罩。
 pub fn render(
     current: ThemeMode,
     category: SettingsCategory,
+    profile_name_input: &Entity<TextInput>,
     base_url_input: &Entity<TextInput>,
     model_input: &Entity<TextInput>,
     api_key_input: &Entity<TextInput>,
+    model_settings: &ModelSettings,
+    ai_models: &[String],
+    ai_models_error: Option<&str>,
+    ai_models_loading: bool,
     ai_status: Option<&std::result::Result<(), String>>,
     palette: &'static Theme,
     cx: &mut Context<App>,
@@ -206,6 +236,7 @@ pub fn render(
     };
 
     let mut content = div()
+        .id("settings-content")
         .flex()
         .flex_col()
         .flex_1()
@@ -213,7 +244,7 @@ pub fn render(
         .h_full()
         .p_6()
         .gap_4()
-        .overflow_hidden()
+        .overflow_y_scroll()
         .child(
             div()
                 .flex()
@@ -285,10 +316,136 @@ pub fn render(
                 );
         }
         SettingsCategory::Ai => {
-            content = content
-                .child(labeled_input("Base URL", base_url_input, palette))
-                .child(labeled_input("模型", model_input, palette))
-                .child(labeled_input("API Key", api_key_input, palette));
+            content = content.child(labeled_input("档案名称", profile_name_input, palette));
+
+            let active_id = model_settings.active().map(|profile| profile.id.clone());
+            let mut profile_list = div().flex().flex_col().gap_1();
+            for profile in &model_settings.profiles {
+                let selected = active_id.as_deref() == Some(profile.id.as_str());
+                let profile_id = profile.id.clone();
+                let mut option = div()
+                    .id(format!("ai-profile-option-{}", profile.id))
+                    .flex()
+                    .items_center()
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .border_1()
+                    .text_sm()
+                    .cursor_pointer();
+                if selected {
+                    option = option
+                        .bg(palette.surface)
+                        .border_color(palette.accent)
+                        .text_color(palette.accent);
+                } else {
+                    option = option
+                        .border_color(palette.border)
+                        .text_color(palette.text)
+                        .hover(move |style| style.bg(palette.surface));
+                }
+                profile_list = profile_list.child(
+                    option
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.select_model_profile(&profile_id, cx);
+                        }))
+                        .child(profile.summary()),
+                );
+            }
+            content = content.child(profile_list);
+            content = content.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        action_button("ai-profile-new", "新建档案", palette).on_click(
+                            cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.new_model_profile(cx);
+                            }),
+                        ),
+                    )
+                    .child(
+                        action_button("ai-profile-delete", "删除档案", palette).on_click(
+                            cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.delete_model_profile(cx);
+                            }),
+                        ),
+                    ),
+            );
+
+            content = content.child(labeled_input("Base URL", base_url_input, palette));
+
+            let mut model_section = div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(labeled_input("模型", model_input, palette));
+            if ai_models_loading {
+                model_section = model_section.child(
+                    div()
+                        .id("ai-models-fetch")
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .h(px(28.0))
+                        .px_3()
+                        .rounded_md()
+                        .bg(palette.surface)
+                        .border_1()
+                        .border_color(palette.border)
+                        .text_sm()
+                        .text_color(palette.text_muted)
+                        .child("加载中…"),
+                );
+            } else {
+                model_section = model_section.child(
+                    action_button("ai-models-fetch", "获取模型列表", palette).on_click(
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.fetch_models(window, cx);
+                        }),
+                    ),
+                );
+            }
+            if let Some(error) = ai_models_error {
+                model_section = model_section.child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.danger)
+                        .child(error.to_string()),
+                );
+            }
+            if !ai_models.is_empty() {
+                let mut list = div().flex().flex_col().gap_1();
+                for (index, model) in ai_models.iter().enumerate() {
+                    list = list.child(
+                        div()
+                            .id(format!("ai-model-option-{index}"))
+                            .flex()
+                            .items_center()
+                            .w_full()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .text_xs()
+                            .text_color(palette.text)
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(palette.surface))
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, _window, cx| {
+                                    this.choose_model_from_list(index, cx);
+                                },
+                            ))
+                            .child(model.clone()),
+                    );
+                }
+                model_section = model_section.child(list);
+            }
+            content = content.child(model_section);
+
+            content = content.child(labeled_input("API Key", api_key_input, palette));
             let env = |key: &str| std::env::var_os(key);
             if let Some(hint) = env_override_hint(&env) {
                 content = content.child(
@@ -298,25 +455,11 @@ pub fn render(
                         .child(hint),
                 );
             }
-            let save_button = div()
-                .id("ai-settings-save")
-                .flex()
-                .items_center()
-                .justify_center()
-                .h(px(28.0))
-                .px_3()
-                .rounded_md()
-                .bg(palette.surface)
-                .border_1()
-                .border_color(palette.border)
-                .text_sm()
-                .text_color(palette.text)
-                .cursor_pointer()
-                .hover(move |style| style.border_color(palette.accent).bg(palette.panel))
-                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            let save_button = action_button("ai-settings-save", "保存", palette).on_click(
+                cx.listener(|this, _: &ClickEvent, _window, cx| {
                     this.save_ai_settings(cx);
-                }))
-                .child("保存");
+                }),
+            );
             let mut row = div().flex().flex_row().items_center().gap_3().child(save_button);
             if let Some(status) = ai_status {
                 let (text, color) = match status {
@@ -334,7 +477,7 @@ pub fn render(
         .flex()
         .flex_row()
         .w(px(640.0))
-        .h(px(420.0))
+        .h(px(520.0))
         .rounded_lg()
         .bg(palette.panel)
         .border_1()

@@ -11,9 +11,13 @@ use gpui::{
 };
 
 use crate::engine::{Crop, EditParams, EditSession, ImageDocument};
-use crate::llm::{ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor};
+use crate::llm::{
+    ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models,
+};
 use crate::mcp::{SharedImage, SharedSession};
-use crate::settings::{self, Settings, ThemeMode};
+use crate::settings::{
+    self, LlmConfig, ModelProfile, ModelSettings, Settings, ThemeMode, validate_profile_name,
+};
 use crate::ui::ai_settings::AiSettingsDraft;
 use crate::ui::chat::{self, ChatState};
 use crate::ui::crop_tool::{self, CropRatio};
@@ -51,9 +55,20 @@ pub struct App {
     pub chat_controller: Arc<Mutex<ChatController>>,
     /// Single-line chat input.
     pub chat_input: Entity<TextInput>,
+    ai_profile_name_input: Entity<TextInput>,
     ai_base_url_input: Entity<TextInput>,
     ai_model_input: Entity<TextInput>,
     ai_api_key_input: Entity<TextInput>,
+    /// 模型档案列表与当前选中档案。
+    pub model_settings: ModelSettings,
+    /// 对话面板模型菜单是否展开。
+    pub model_menu_open: bool,
+    /// 设置页拉取到的模型 id 列表。
+    pub ai_models: Vec<String>,
+    /// 拉取模型列表失败时的错误文本。
+    pub ai_models_error: Option<String>,
+    /// 模型列表是否正在加载。
+    pub ai_models_loading: bool,
     pub settings_category: SettingsCategory,
     ai_save_status: Option<std::result::Result<(), String>>,
     focus_handle: FocusHandle,
@@ -111,7 +126,9 @@ impl App {
     pub fn new(cx: &mut Context<Self>, system_dark: bool) -> Self {
         let image: SharedImage = Arc::new(Mutex::new(None));
         let session: SharedSession = Arc::new(Mutex::new(None));
-        let llm_config = settings::effective_llm_config(|key| std::env::var_os(key));
+        let model_settings = settings::load_model_settings();
+        let llm_config =
+            settings::effective_model_config(&model_settings, |key| std::env::var_os(key));
         let chat_controller = Arc::new(Mutex::new(ChatController::new(
             llm_config,
             Box::new(OpenAiClient::new()),
@@ -139,12 +156,27 @@ impl App {
             input
         });
 
-        let initial_llm = settings::load_llm_config();
+        let initial_profile = model_settings.active().cloned().unwrap_or_else(|| {
+            ModelProfile::from_llm_config(
+                settings::DEFAULT_PROFILE_ID,
+                settings::DEFAULT_PROFILE_NAME,
+                &LlmConfig::default(),
+            )
+        });
+        let ai_profile_name_input = make_ai_input(
+            cx,
+            "ai-profile-name-input",
+            "档案名称",
+            &initial_profile.name,
+            false,
+            palette,
+            app_weak.clone(),
+        );
         let ai_base_url_input = make_ai_input(
             cx,
             "ai-base-url-input",
             "https://api.openai.com/v1",
-            &initial_llm.base_url,
+            &initial_profile.base_url,
             false,
             palette,
             app_weak.clone(),
@@ -153,7 +185,7 @@ impl App {
             cx,
             "ai-model-input",
             "gpt-4o-mini",
-            &initial_llm.model,
+            &initial_profile.model,
             false,
             palette,
             app_weak.clone(),
@@ -162,7 +194,7 @@ impl App {
             cx,
             "ai-api-key-input",
             "API Key",
-            &initial_llm.api_key,
+            &initial_profile.api_key,
             true,
             palette,
             app_weak,
@@ -174,9 +206,15 @@ impl App {
             chat: ChatState::default(),
             chat_controller,
             chat_input,
+            ai_profile_name_input,
             ai_base_url_input,
             ai_model_input,
             ai_api_key_input,
+            model_settings,
+            model_menu_open: false,
+            ai_models: Vec::new(),
+            ai_models_error: None,
+            ai_models_loading: false,
             settings_category: SettingsCategory::default(),
             ai_save_status: None,
             focus_handle: cx.focus_handle(),
@@ -235,6 +273,8 @@ impl App {
         let palette = self.effective_theme();
         self.chat_input
             .update(cx, |input, cx| input.set_palette(palette, cx));
+        self.ai_profile_name_input
+            .update(cx, |input, cx| input.set_palette(palette, cx));
         self.ai_base_url_input
             .update(cx, |input, cx| input.set_palette(palette, cx));
         self.ai_model_input
@@ -245,14 +285,12 @@ impl App {
 
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = true;
-        let config = settings::load_llm_config();
-        self.ai_base_url_input
-            .update(cx, |input, cx| input.set_value(&config.base_url, cx));
-        self.ai_model_input
-            .update(cx, |input, cx| input.set_value(&config.model, cx));
-        self.ai_api_key_input
-            .update(cx, |input, cx| input.set_value(&config.api_key, cx));
+        self.reload_ai_inputs(cx);
         self.ai_save_status = None;
+        self.ai_models.clear();
+        self.ai_models_error = None;
+        self.ai_models_loading = false;
+        self.model_menu_open = false;
         cx.notify();
     }
 
@@ -273,28 +311,218 @@ impl App {
         cx.notify();
     }
 
-    pub(crate) fn save_ai_settings(&mut self, cx: &mut Context<Self>) {
-        let draft = AiSettingsDraft {
+    /// 用当前选中档案（无档案时用默认值）重新填充 AI 设置页四个输入框。
+    fn reload_ai_inputs(&mut self, cx: &mut Context<Self>) {
+        let profile = self.model_settings.active().cloned().unwrap_or_else(|| {
+            ModelProfile::from_llm_config(
+                settings::DEFAULT_PROFILE_ID,
+                settings::DEFAULT_PROFILE_NAME,
+                &LlmConfig::default(),
+            )
+        });
+        self.ai_profile_name_input
+            .update(cx, |input, cx| input.set_value(&profile.name, cx));
+        self.ai_base_url_input
+            .update(cx, |input, cx| input.set_value(&profile.base_url, cx));
+        self.ai_model_input
+            .update(cx, |input, cx| input.set_value(&profile.model, cx));
+        self.ai_api_key_input
+            .update(cx, |input, cx| input.set_value(&profile.api_key, cx));
+    }
+
+    fn current_ai_draft(&self, cx: &Context<Self>) -> AiSettingsDraft {
+        AiSettingsDraft {
             base_url: self.ai_base_url_input.read(cx).value().to_string(),
             model: self.ai_model_input.read(cx).value().to_string(),
             api_key: self.ai_api_key_input.read(cx).value().to_string(),
+        }
+    }
+
+    /// 重新解析生效配置并更新对话控制器。
+    fn apply_effective_model_config(&self) {
+        let effective = settings::effective_model_config(&self.model_settings, |key| {
+            std::env::var_os(key)
+        });
+        self.chat_controller
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .set_config(effective);
+    }
+
+    /// 保存模型档案到 settings.json 并立即应用（切换/新建/删除后调用）。
+    fn persist_and_apply_model_settings(&mut self, cx: &mut Context<Self>) {
+        match settings::save_model_settings(&self.model_settings) {
+            Ok(()) => {
+                self.apply_effective_model_config();
+                self.ai_save_status = None;
+            }
+            Err(error) => {
+                self.ai_save_status = Some(Err(format!("保存配置失败：{error}")));
+            }
+        }
+        self.reload_ai_inputs(cx);
+        self.ai_models.clear();
+        self.ai_models_error = None;
+        self.ai_models_loading = false;
+        cx.notify();
+    }
+
+    pub(crate) fn toggle_model_menu(&mut self, cx: &mut Context<Self>) {
+        self.model_menu_open = !self.model_menu_open;
+        cx.notify();
+    }
+
+    /// 切换当前模型档案、持久化并立即更新控制器配置。
+    pub(crate) fn select_model_profile(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.model_settings.set_active(id) {
+            return;
+        }
+        self.persist_and_apply_model_settings(cx);
+        self.model_menu_open = false;
+        cx.notify();
+    }
+
+    /// 以当前输入框的值（校验失败时用当前选中档案）复制出新档案并设为选中。
+    pub(crate) fn new_model_profile(&mut self, cx: &mut Context<Self>) {
+        let draft = self.current_ai_draft(cx);
+        let config = draft
+            .validate()
+            .unwrap_or_else(|_| self.model_settings.active_config());
+        let id = self.model_settings.new_profile_id();
+        let profile = ModelProfile {
+            id: id.clone(),
+            name: "新档案".to_string(),
+            base_url: config.base_url,
+            model: config.model,
+            api_key: config.api_key,
         };
-        match draft.validate() {
-            Ok(config) => match settings::save_llm_config(&config) {
-                Ok(()) => {
-                    let effective = settings::effective_llm_config(|key| std::env::var_os(key));
-                    self.chat_controller
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .set_config(effective);
-                    self.ai_save_status = Some(Ok(()));
-                }
-                Err(error) => {
-                    self.ai_save_status = Some(Err(format!("保存配置失败：{error}")));
-                }
-            },
+        self.model_settings.upsert_profile(profile);
+        self.model_settings.set_active(&id);
+        self.persist_and_apply_model_settings(cx);
+    }
+
+    /// 删除当前选中档案；仅剩一个档案时拒绝删除并提示。
+    pub(crate) fn delete_model_profile(&mut self, cx: &mut Context<Self>) {
+        if self.model_settings.profiles.len() <= 1 {
+            self.ai_save_status = Some(Err("至少保留一个模型档案".to_string()));
+            cx.notify();
+            return;
+        }
+        let Some(active_id) = self.model_settings.active().map(|profile| profile.id.clone())
+        else {
+            self.ai_save_status = Some(Err("至少保留一个模型档案".to_string()));
+            cx.notify();
+            return;
+        };
+        if !self.model_settings.remove_profile(&active_id) {
+            return;
+        }
+        self.persist_and_apply_model_settings(cx);
+    }
+
+    pub(crate) fn choose_model_from_list(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(model) = self.ai_models.get(index).cloned() else {
+            return;
+        };
+        self.ai_model_input
+            .update(cx, |input, cx| input.set_value(&model, cx));
+        cx.notify();
+    }
+
+    /// 用当前输入值校验并解析生效配置，后台拉取模型列表。
+    pub(crate) fn fetch_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ai_models_loading {
+            return;
+        }
+        let draft = self.current_ai_draft(cx);
+        let config = match draft.validate() {
+            Ok(config) => config,
+            Err(error) => {
+                self.ai_models.clear();
+                self.ai_models_error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let resolved = settings::resolve_llm_config(&config, |key| std::env::var_os(key));
+        self.ai_models.clear();
+        self.ai_models_error = None;
+        self.ai_models_loading = true;
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { list_models(&resolved) })
+                .await;
+            this.update_in(cx, |app, _window, cx| {
+                app.finish_fetch_models(result, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_fetch_models(
+        &mut self,
+        result: std::result::Result<Vec<String>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.ai_models_loading = false;
+        match result {
+            Ok(models) => {
+                self.ai_models = models;
+                self.ai_models_error = None;
+            }
+            Err(error) => {
+                self.ai_models.clear();
+                self.ai_models_error = Some(error);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn save_ai_settings(&mut self, cx: &mut Context<Self>) {
+        let draft = self.current_ai_draft(cx);
+        let config = match draft.validate() {
+            Ok(config) => config,
             Err(message) => {
                 self.ai_save_status = Some(Err(message));
+                cx.notify();
+                return;
+            }
+        };
+        let name = match validate_profile_name(self.ai_profile_name_input.read(cx).value()) {
+            Ok(name) => name,
+            Err(message) => {
+                self.ai_save_status = Some(Err(message));
+                cx.notify();
+                return;
+            }
+        };
+        let mut profile = match self.model_settings.active().cloned() {
+            Some(profile) => profile,
+            None => ModelProfile::from_llm_config(
+                self.model_settings
+                    .active_id
+                    .clone()
+                    .unwrap_or_else(|| settings::DEFAULT_PROFILE_ID.to_string()),
+                settings::DEFAULT_PROFILE_NAME,
+                &LlmConfig::default(),
+            ),
+        };
+        profile.name = name;
+        profile.base_url = config.base_url;
+        profile.model = config.model;
+        profile.api_key = config.api_key;
+        self.model_settings.upsert_profile(profile);
+        match settings::save_model_settings(&self.model_settings) {
+            Ok(()) => {
+                self.apply_effective_model_config();
+                self.reload_ai_inputs(cx);
+                self.ai_save_status = Some(Ok(()));
+            }
+            Err(error) => {
+                self.ai_save_status = Some(Err(format!("保存配置失败：{error}")));
             }
         }
         cx.notify();
@@ -1254,8 +1482,14 @@ impl Render for App {
             (Some(_), None) => {}
         }
 
-        let chat_panel =
-            chat::render(&self.chat, &self.chat_input, palette, cx);
+        let chat_panel = chat::render(
+            &self.chat,
+            &self.chat_input,
+            &self.model_settings,
+            self.model_menu_open,
+            palette,
+            cx,
+        );
         let status = status_bar::render(document, zoom, self.status_message.as_deref(), palette);
 
         let mut preview_column = div()
@@ -1338,9 +1572,14 @@ impl Render for App {
             root.child(settings_ui::render(
                 self.settings.theme,
                 self.settings_category,
+                &self.ai_profile_name_input,
                 &self.ai_base_url_input,
                 &self.ai_model_input,
                 &self.ai_api_key_input,
+                &self.model_settings,
+                &self.ai_models,
+                self.ai_models_error.as_deref(),
+                self.ai_models_loading,
                 self.ai_save_status.as_ref(),
                 palette,
                 cx,

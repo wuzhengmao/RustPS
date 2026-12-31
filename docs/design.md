@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.0.7 | 最后更新：2026-12-31
+> 版本：v0.0.9 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -282,6 +282,19 @@ struct CropParams {
 
 ---
 
+### 3.8 模型档案与模型列表（v0.0.9）
+
+- **数据结构**（`src/settings.rs`）：
+  - `ModelProfile { id, name, base_url, model, api_key }`（serde `default` 容错）：`from_llm_config(id, name, &LlmConfig)`、`to_llm_config()`、`summary()`（「{name} · {model}」）。
+  - `ModelSettings { profiles: Vec<ModelProfile>, active_id: Option<String> }`：`with_default_profile(&LlmConfig)`（单个「默认」档案 `id="default"`）、`active()`（`active_id` 对应档案，缺失或悬空回退第一个，空列表返回 `None`）、`active_config()`（`active()` 转 `LlmConfig`，否则默认配置）、`set_active(id)`（存在才切换）、`upsert_profile(profile)`（按 id 替换或追加；`active_id` 为空时设为该 id）、`remove_profile(id)`（删除；删的是当前选中则回退剩余第一个）、`new_profile_id()`（最小未占用的 `profile-<n>`）、`normalize()`（`active_id` 悬空或空且有档案时取第一个）。
+  - `validate_profile_name(name)`：trim 后为空 → 「档案名称不能为空」；字符数 > 40 → 「档案名称不能超过 40 个字符」。
+  - 持久化：`load_model_settings_from(path)` / `load_model_settings()` / `save_model_settings_to(path, settings)` / `save_model_settings(settings)`。`models` 键缺失或无效时由 `load_llm_config_from(path)` 迁移出单个「默认」档案。`save_model_settings_to` 保留文件其他键（`theme` 等），写入 `models`，并把 `llm` 写成当前选中档案的 `LlmConfig`（保持旧 `load_llm_config_from` 语义）。
+  - 生效配置：`effective_model_config(settings, env)` = `resolve_llm_config(&settings.active_config(), env)`，即选中档案 + `RUSTPS_LLM_*` 环境变量覆盖。
+- **模型列表**（`src/llm/client.rs`）：
+  - `parse_models_response(body) -> Result<Vec<String>, String>`：解析 `{"data":[{"id": "..."}]}`，按顺序收集非空字符串 `id`（跳过非字符串或空 id）；非法 JSON 错误以「模型列表响应不是合法 JSON：」开头，缺 `data` 数组为「模型列表响应缺少 data 数组」。
+  - `list_models(config) -> Result<Vec<String>, String>`：API Key 空白时直接返回未配置错误（与聊天相同文案，不发网络请求）；`GET {base_url.trim_end_matches('/')}/models`，头 `Authorization: Bearer {api_key}`；HTTP 非 2xx 错误以「获取模型列表失败：HTTP 状态码 {code}」开头（有正文时附「，响应：{截断 300 字符}」）；网络错误以「获取模型列表网络请求失败：」开头；成功时走 `parse_models_response`。
+- **App 集成**（`src/app.rs`）：启动时 `load_model_settings()` → `effective_model_config` 构造对话控制器；AI 设置页三个输入框与档案名称输入框由当前选中档案预填；`select_model_profile(id)` 切换 → 保存 → 重算生效配置 → `chat_controller.set_config` → 重载输入框 → 关闭菜单；`save_ai_settings` 校验三字段与名称后写回当前选中档案并保存；`fetch_models` 用当前输入值校验后 `resolve_llm_config` 再后台 `list_models`，结果/错误存入 `App.ai_models` / `App.ai_models_error`。控制器配置切换后对下一次 `send` 立即生效（不重建对话历史）。
+
 ## 四、UI 布局
 
 ```
@@ -394,6 +407,14 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
   所有手动控件（调整栏数值、工具条角度、白平衡页签）在 `render()` 中从共享会话参数读取，保证与 AI 修改同步。
 - **AI 设置页**：左侧分类按钮「外观」「AI」（选中项 `accent` 边框/背景高亮，样式同主题选项卡片）；右侧 AI 页从上到下为 `Base URL` 标签 + 输入框、`模型` 标签 + 输入框、`API Key` 标签 + 输入框（密文显示）、环境变量提示（若适用，text_xs `text_muted`）、「保存」按钮（样式同「重置」按钮，id `ai-settings-save`）与保存状态文本（成功「已保存」，失败 `danger` 色显示校验错误）。
 
+### 4.6 模型选择与模型列表交互（v0.0.9）
+
+- **对话面板标题行**：左侧「AI 助手」，右侧模型按钮（id `chat-model-button`，text_xs，`panel` 背景 + `border` 边框，文本「{active.summary()} ▾」，如「默认 · gpt-4o-mini ▾」）。点击按钮切换 `App.model_menu_open`；菜单展开时在标题行下方纵向列出全部档案（每项 id `chat-model-option-<档案id>`，文本为 `profile.summary()`，`cursor_pointer`，hover/选中用 `surface`/`accent` 区分）；点击某项调用 `select_model_profile(id)`，菜单收起。档案列表为空时不显示菜单。
+- **设置「AI」页**：在「Base URL」上方新增「档案名称」标签 + 输入框（id `ai-profile-name-input`）；其下为档案列表（每项 id `ai-profile-option-<档案id>`，文本 `profile.summary()`，当前选中项高亮，点击即切换档案并重载输入框）与「新建档案」（id `ai-profile-new`）、「删除档案」（id `ai-profile-delete`）两个按钮。仅剩一个档案时点击删除不删除，把 `ai_save_status` 置为 `Err("至少保留一个模型档案")`。
+- **获取模型列表**：在「模型」输入框下方放「获取模型列表」按钮（id `ai-models-fetch`）；点击时用三个输入框当前值构建 `AiSettingsDraft` 并 `validate()`，再经 `resolve_llm_config` 应用环境变量后后台调用 `list_models`。加载中按钮显示「加载中…」且不可点击；失败时在下方以 `danger` 色显示错误文本；成功后纵向列出模型 id（每项 id `ai-model-option-<序号>`，text_xs，可点击），点击某项把该 id 填入模型输入框（`set_value`）。切换档案或重新点击「获取模型列表」时清空/刷新列表与错误。
+- **保存**：「保存」（id `ai-settings-save`）校验 `AiSettingsDraft`（三字段）与 `validate_profile_name`（档案名称），把结果写回当前选中档案（`name`/`base_url`/`model`/`api_key`），`save_model_settings` 持久化并同步 `llm`，再用 `effective_model_config` 更新控制器配置、把三个输入框回填为保存后的值（trim 后）并显示「已保存」。
+- **持久化范围**：切换、新建、删除档案同样会保存 `models`（并同步 `llm`）与更新对话控制器配置；设置弹窗高度调整为 520px，右侧内容超出时纵向滚动。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -431,6 +452,11 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | AI 设置保存语义 | 只把用户输入值写入 settings.json，生效配置再由环境变量覆盖得到 | 环境变量不被固化为配置，提示清晰 |
 | DSH 端到端驱动方式 | 假 OpenAI 兼容 SSE 服务 + `dsh --profile headless --patch`，测试默认门控（`RUSTPS_DSH_E2E=1` 才执行） | 离线可重复、不依赖真实 API Key；无 dsh 的开发机不失败；能真实穿过 DSH 的 MCP 客户端与工具调用链 |
 | DSH 会话隔离 | 临时 `DSH_HOME` + 软链 `profiles`/`skills` | 测试不污染用户 `~/.dsh/sessions` 与真实配置 |
+| 模型配置存储 | `settings.json` 新增 `models`（档案列表 + 当前选中 id），保存时同步写入 `llm` = 当前选中档案配置 | 既有 `LlmConfig` 结构体与 `llm_config_test` 等测试依赖三字段字面量，不能改 `Settings` 或 `LlmConfig`；同步 `llm` 让旧接口、旧配置文件与真实生效配置保持一致 |
+| 模型档案默认与迁移 | 无 `models` 时由 `llm` 生成单个「默认」档案 | 已有用户升级后开箱即用，不丢配置 |
+| 模型列表来源 | 直接调用 OpenAI 兼容 `GET {base_url}/models`，不内置模型目录 | 通用、不随厂商模型更新发版；失败时给出 HTTP 状态码与响应片段 |
+| 切换模型的作用域 | 全局当前档案（非按会话保存），切换后立即作用于下一次请求并持久化 | v0.0.9 范围内 UI 清晰；按会话选择模型留待会话管理迭代（v0.0.11 起） |
+| 模型选择界面 | 对话面板标题行模型按钮 + 内联展开菜单；设置页档案列表与「获取模型列表」列表 | 不引入第三方下拉组件依赖，纯 GPUI 元素可测 id 清晰 |
 
 ---
 

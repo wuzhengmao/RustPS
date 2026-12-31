@@ -232,3 +232,230 @@ pub fn effective_llm_config(env: impl Fn(&str) -> Option<OsString>) -> LlmConfig
         .unwrap_or_default();
     resolve_llm_config(&base, env)
 }
+
+/// 默认模型档案的 id。
+pub const DEFAULT_PROFILE_ID: &str = "default";
+/// 默认模型档案的名称。
+pub const DEFAULT_PROFILE_NAME: &str = "默认";
+
+/// 单套命名模型档案。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelProfile {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+    #[serde(default)]
+    pub api_key: String,
+}
+
+impl ModelProfile {
+    /// 由 LLM 配置生成指定 id 与名称的档案。
+    pub fn from_llm_config(
+        id: impl Into<String>,
+        name: impl Into<String>,
+        config: &LlmConfig,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            base_url: config.base_url.clone(),
+            model: config.model.clone(),
+            api_key: config.api_key.clone(),
+        }
+    }
+
+    /// 转为 LLM 配置。
+    pub fn to_llm_config(&self) -> LlmConfig {
+        LlmConfig {
+            base_url: self.base_url.clone(),
+            model: self.model.clone(),
+            api_key: self.api_key.clone(),
+        }
+    }
+
+    /// 展示文本：「{name} · {model}」。
+    pub fn summary(&self) -> String {
+        format!("{} · {}", self.name, self.model)
+    }
+}
+
+/// 持久化到 `settings.json` 的 `models` 对象。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ModelSettings {
+    pub profiles: Vec<ModelProfile>,
+    pub active_id: Option<String>,
+}
+
+impl ModelSettings {
+    /// 生成只包含单个「默认」档案的配置。
+    pub fn with_default_profile(config: &LlmConfig) -> Self {
+        Self {
+            profiles: vec![ModelProfile::from_llm_config(
+                DEFAULT_PROFILE_ID,
+                DEFAULT_PROFILE_NAME,
+                config,
+            )],
+            active_id: Some(DEFAULT_PROFILE_ID.to_string()),
+        }
+    }
+
+    /// 当前选中档案；`active_id` 缺失或悬空时回退第一个档案，空列表返回 `None`。
+    pub fn active(&self) -> Option<&ModelProfile> {
+        if let Some(id) = self.active_id.as_deref() {
+            if let Some(profile) = self.profiles.iter().find(|profile| profile.id == id) {
+                return Some(profile);
+            }
+        }
+        self.profiles.first()
+    }
+
+    /// 当前选中档案对应的 LLM 配置；无档案时为默认配置。
+    pub fn active_config(&self) -> LlmConfig {
+        self.active()
+            .map(ModelProfile::to_llm_config)
+            .unwrap_or_default()
+    }
+
+    /// 切换到指定 id 的档案；不存在时保持原状态并返回 `false`。
+    pub fn set_active(&mut self, id: &str) -> bool {
+        if self.profiles.iter().any(|profile| profile.id == id) {
+            self.active_id = Some(id.to_string());
+            true
+        } else {
+            false
+        }
+    }
+
+    /// 按 id 替换或追加档案；`active_id` 为空时设为该档案 id。
+    pub fn upsert_profile(&mut self, profile: ModelProfile) {
+        let id = profile.id.clone();
+        if let Some(existing) = self
+            .profiles
+            .iter_mut()
+            .find(|existing| existing.id == profile.id)
+        {
+            *existing = profile;
+        } else {
+            self.profiles.push(profile);
+        }
+        if self
+            .active_id
+            .as_deref()
+            .is_none_or(|active| active.is_empty())
+        {
+            self.active_id = Some(id);
+        }
+    }
+
+    /// 按 id 删除档案；删除当前选中档案时回退到剩余第一个档案。
+    pub fn remove_profile(&mut self, id: &str) -> bool {
+        let Some(position) = self.profiles.iter().position(|profile| profile.id == id) else {
+            return false;
+        };
+        let removed_active = self
+            .active()
+            .is_some_and(|profile| profile.id == id);
+        self.profiles.remove(position);
+        if removed_active {
+            self.active_id = self.profiles.first().map(|profile| profile.id.clone());
+        }
+        true
+    }
+
+    /// 生成最小未占用的 `profile-<n>` 档案 id。
+    pub fn new_profile_id(&self) -> String {
+        let mut index = 1_u32;
+        loop {
+            let candidate = format!("profile-{index}");
+            if !self
+                .profiles
+                .iter()
+                .any(|profile| profile.id == candidate)
+            {
+                return candidate;
+            }
+            index += 1;
+        }
+    }
+
+    /// 修正悬空或缺失的 `active_id`：档案非空时指向第一个档案。
+    pub fn normalize(&mut self) {
+        let valid = self
+            .active_id
+            .as_deref()
+            .is_some_and(|id| self.profiles.iter().any(|profile| profile.id == id));
+        if !valid {
+            self.active_id = self.profiles.first().map(|profile| profile.id.clone());
+        }
+    }
+}
+
+/// 校验档案名称：去首尾空白后非空且不超过 40 个字符。
+pub fn validate_profile_name(name: &str) -> Result<String, String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return Err("档案名称不能为空".to_string());
+    }
+    if trimmed.chars().count() > 40 {
+        return Err("档案名称不能超过 40 个字符".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// 从指定 `settings.json` 读取模型档案；缺失或无效时由 `llm` 配置迁移出「默认」档案。
+pub fn load_model_settings_from(path: &Path) -> ModelSettings {
+    let parsed = fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|value| value.get("models").cloned())
+        .and_then(|models| serde_json::from_value::<ModelSettings>(models).ok())
+        .filter(|settings| !settings.profiles.is_empty());
+    match parsed {
+        Some(mut settings) => {
+            settings.normalize();
+            settings
+        }
+        None => ModelSettings::with_default_profile(&load_llm_config_from(path)),
+    }
+}
+
+/// 从平台默认 `settings.json` 读取模型档案。
+pub fn load_model_settings() -> ModelSettings {
+    settings_path()
+        .map(|path| load_model_settings_from(&path))
+        .unwrap_or_else(|| ModelSettings::with_default_profile(&LlmConfig::default()))
+}
+
+/// 把模型档案写入 `models` 键并同步 `llm` 键，保留文件其他键。
+pub fn save_model_settings_to(path: &Path, settings: &ModelSettings) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut root = read_json_object(path);
+    let models = serde_json::to_value(settings).map_err(io::Error::other)?;
+    root.insert("models".to_string(), models);
+    if let Some(profile) = settings.active() {
+        let llm = serde_json::to_value(profile.to_llm_config()).map_err(io::Error::other)?;
+        root.insert("llm".to_string(), llm);
+    }
+    let value = serde_json::Value::Object(root);
+    let json = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
+    fs::write(path, json)
+}
+
+/// 把模型档案保存到平台默认 `settings.json`。
+pub fn save_model_settings(settings: &ModelSettings) -> io::Result<()> {
+    let path = settings_path()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "settings directory unavailable"))?;
+    save_model_settings_to(&path, settings)
+}
+
+/// 当前选中档案配置再应用环境变量覆盖，得到生效配置。
+pub fn effective_model_config(
+    settings: &ModelSettings,
+    env: impl Fn(&str) -> Option<OsString>,
+) -> LlmConfig {
+    resolve_llm_config(&settings.active_config(), env)
+}
