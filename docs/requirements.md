@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.0.9 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.0.10 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -215,6 +215,30 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 ---
 
+### 2.11 流式调用与取消（v0.0.10）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-STREAM-01 | SSE 流式响应解析 | 解析 `data:` 行、`[DONE]`、文本增量与工具调用分片合并 | P0 |
+| F-STREAM-02 | 流式请求 | OpenAI 兼容 chat/completions 带 `stream: true`，逐行读取 SSE | P0 |
+| F-STREAM-03 | 模型接口兼容 | `ChatModel` 增加带默认实现的 `complete_stream`，旧实现自动回退到非流式 | P0 |
+| F-STREAM-04 | 控制器流式发送 | `send_stream` 提供文本增量回调与取消检查；`send` 行为保持不变 | P0 |
+| F-STREAM-05 | 取消生成 | 请求前、流读取中、工具执行前检查取消；取消时回滚本轮历史与步骤并返回「已取消生成」 | P0 |
+| F-STREAM-06 | 界面流式显示 | 等待回复时显示流式文本增量（无增量时仍显示「思考中…」），底部显示「停止」按钮 | P0 |
+| F-STREAM-07 | 停止与恢复 | 点击「停止」置取消标志；回复结束（成功/失败/取消）后恢复输入框与发送按钮 | P1 |
+
+**流式调用与取消（v0.0.10）**
+
+- **SSE 解析**：`sse_data_payload(line)` 识别 `data:` 行（去行尾空白后以 `data:` 开头，返回 trim 后的载荷）；注释行、`event:`、`id:`、空行忽略。载荷为 `[DONE]` 时标记流结束；其它载荷必须是合法 JSON 且含 `choices[0]`，否则返回明确中文错误（「SSE 行不是合法 JSON：…」「SSE 响应缺少 choices[0]」）。`choices[0].delta.content` 非空时作为文本增量追加并回调；`choices[0].delta.tool_calls` 按 `index` 合并 `id`、`function.name`、`function.arguments` 分片；流结束未解析到任何 choices 时报「流式响应为空」。
+- **流式请求**：`chat_completion_stream(config, messages, tools, on_delta, should_cancel)` 与 `chat_completion` 相同的请求与错误文案，请求体增加 `"stream": true`；用 `response.into_reader()` 逐行读取并喂给解析器；每行前后检查 `should_cancel()`，为真立即返回「已取消生成」并停止读取。
+- **模型接口兼容**：`ChatModel::complete_stream(...)` 默认检查取消后调用 `complete`（`on_delta` 忽略），因此既有只实现 `complete` 的测试假模型无需改动。
+- **控制器**：`send_stream(user_text, on_delta, should_cancel)` 在未配置、请求前、响应返回后、每个工具执行前检查取消；取消时 `history.truncate(turn_start)` 并清空 `steps`，不写出半截 assistant 消息；`send` 等价于无回调、永不取消的 `send_stream`。
+- **界面**：`ChatState` 增加 `streaming: String` 与 `begin_streaming/append_streaming/take_streaming`；等待回复时流式文本显示为 AI 块（角色标签「AI」+ 正文），无增量时显示「思考中…」；底部按钮在等待回复时变为「停止」（id `chat-cancel`），点击置取消标志；完成后输入框重新启用并恢复焦点。
+- **后台线程与界面线程通信**：后台任务通过 `std::sync::mpsc::channel` 发送 `Delta(String)` / `Done(Result<(String, Vec<ExecutedStep>), String>)` 事件，界面线程用 `BackgroundExecutor::timer` 每 30ms 轮询排空通道并刷新；不改 GPUI 事件循环模型。
+- **离线验证**：SSE 解析与流式 HTTP 客户端用 `127.0.0.1` 假服务与假 `ChatModel` 验证；不访问外网。
+
+---
+
 ---
 
 ## 三、非功能需求
@@ -268,8 +292,8 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.0.6 | MCP 工具完善（open/save/state、结构化结果）+ LLM 对接（OpenAI 兼容客户端与工具调用循环） | 已完成 |
 | v0.0.7 | 端到端自然语言修图（对话输入与 LLM 接入界面、AI 设置、操作历史） | 已完成 |
 | v0.0.8 | DSH MCP 注册端到端测试（离线假模型 + DSH headless 会话）与注册文档 | 已完成 |
-| v0.0.9 | 模型档案与模型选择：多档案持久化、模型列表拉取、对话面板切换、设置页管理 | 进行中 |
-| v0.0.10 | 对话 Harness：流式调用与取消 | |
+| v0.0.9 | 模型档案与模型选择：多档案持久化、模型列表拉取、对话面板切换、设置页管理 | 已完成 |
+| v0.0.10 | 流式调用与取消（SSE 流式解析、流式显示、停止按钮） | 进行中 |
 | v0.0.11 | 对话 Harness：会话管理与上下文（裁剪/压缩、工具结果截断） | |
 | v0.0.12 | 对话 Harness：技能与记忆 | |
 | v0.1.0 | 曲线/色阶 + 降噪/锐化 + 滤镜预设 + 撤销重做 | |

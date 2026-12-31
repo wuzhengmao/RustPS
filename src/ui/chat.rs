@@ -30,9 +30,26 @@ pub struct ChatMessage {
 pub struct ChatState {
     pub messages: Vec<ChatMessage>,
     pub is_busy: bool,
+    /// 当前流式回复已累积的文本。
+    pub streaming: String,
 }
 
 impl ChatState {
+    /// 开始新一轮流式回复，清空上一轮残留文本。
+    pub fn begin_streaming(&mut self) {
+        self.streaming.clear();
+    }
+
+    /// 追加一段流式文本增量。
+    pub fn append_streaming(&mut self, delta: &str) {
+        self.streaming.push_str(delta);
+    }
+
+    /// 取走并清空当前的流式文本。
+    pub fn take_streaming(&mut self) -> String {
+        std::mem::take(&mut self.streaming)
+    }
+
     pub fn push_user(&mut self, text: impl Into<String>) {
         self.messages.push(ChatMessage {
             role: ChatRole::User,
@@ -116,41 +133,71 @@ pub fn render(
     }
 
     if chat.is_busy {
-        messages = messages.child(
-            div()
-                .text_sm()
-                .text_color(palette.text_muted)
-                .child("思考中…"),
-        );
+        if chat.streaming.is_empty() {
+            messages = messages.child(
+                div()
+                    .text_sm()
+                    .text_color(palette.text_muted)
+                    .child("思考中…"),
+            );
+        } else {
+            messages = messages.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().text_color(palette.text_muted).child("AI"))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(palette.text)
+                            .child(chat.streaming.clone()),
+                    ),
+            );
+        }
     }
 
-    let send_label = if chat.is_busy { "发送中…" } else { "发送" };
-    let mut send_button = div()
-        .id("chat-send")
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .h(px(32.0))
-        .px_3()
-        .rounded_md()
-        .border_1()
-        .text_sm();
-    if chat.is_busy {
-        send_button = send_button
+    let action_button = if chat.is_busy {
+        div()
+            .id("chat-cancel")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .h(px(32.0))
+            .px_3()
+            .rounded_md()
+            .border_1()
+            .text_sm()
             .bg(palette.surface)
-            .border_color(palette.border)
-            .text_color(palette.text_muted);
+            .border_color(palette.danger)
+            .text_color(palette.danger)
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                this.cancel_chat(cx);
+            }))
+            .child("停止")
     } else {
-        send_button = send_button
+        div()
+            .id("chat-send")
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .justify_center()
+            .h(px(32.0))
+            .px_3()
+            .rounded_md()
+            .border_1()
+            .text_sm()
             .bg(palette.accent)
             .border_color(palette.accent)
             .text_color(palette.background)
             .cursor_pointer()
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 this.send_chat(window, cx);
-            }));
-    }
+            }))
+            .child("发送")
+    };
 
     let active_profile = model_settings.active();
     let mut header = div()
@@ -245,6 +292,6 @@ pub fn render(
                 .items_center()
                 .gap_2()
                 .child(div().flex_1().min_w(px(0.0)).child(chat_input.clone()))
-                .child(send_button.child(send_label)),
+                .child(action_button),
         )
 }

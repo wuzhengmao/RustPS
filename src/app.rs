@@ -1,5 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -43,6 +45,12 @@ struct PreviewTexture {
     image: Arc<RenderImage>,
 }
 
+/// 后台流式对话任务发回界面线程的事件。
+enum ChatStreamEvent {
+    Delta(String),
+    Done(std::result::Result<(String, Vec<ExecutedStep>), String>),
+}
+
 /// Root application view: owns the image state, shared edit session and chat state.
 pub struct App {
     /// Currently opened image document shown in the preview.
@@ -53,6 +61,8 @@ pub struct App {
     pub chat: ChatState,
     /// Controller running LLM tool loops in the background.
     pub chat_controller: Arc<Mutex<ChatController>>,
+    /// 流式对话的取消标志（后台任务轮询，界面线程置位）。
+    cancel_flag: Arc<AtomicBool>,
     /// Single-line chat input.
     pub chat_input: Entity<TextInput>,
     ai_profile_name_input: Entity<TextInput>,
@@ -205,6 +215,7 @@ impl App {
             session,
             chat: ChatState::default(),
             chat_controller,
+            cancel_flag: Arc::new(AtomicBool::new(false)),
             chat_input,
             ai_profile_name_input,
             ai_base_url_input,
@@ -570,6 +581,8 @@ impl App {
         }
         self.chat.push_user(text.clone());
         self.chat.is_busy = true;
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        self.chat.begin_streaming();
         self.chat_input.update(cx, |input, cx| {
             input.set_value("", cx);
             input.set_disabled(true, cx);
@@ -579,29 +592,64 @@ impl App {
         cx.notify();
 
         let controller = Arc::clone(&self.chat_controller);
+        let cancel = Arc::clone(&self.cancel_flag);
+        let (tx, rx) = channel::<ChatStreamEvent>();
         cx.spawn_in(window, async move |this, cx| {
-            let (outcome, steps) = cx
-                .background_executor()
+            cx.background_executor()
                 .spawn(async move {
                     let mut guard = controller
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let outcome = guard.send(&text);
+                    let outcome = guard.send_stream(
+                        &text,
+                        &mut |delta| {
+                            let _ = tx.send(ChatStreamEvent::Delta(delta.to_string()));
+                        },
+                        &|| cancel.load(Ordering::SeqCst),
+                    );
                     let steps = guard.steps().to_vec();
-                    (outcome, steps)
+                    let _ = tx.send(ChatStreamEvent::Done(outcome.map(|text| (text, steps))));
                 })
-                .await;
-            this.update_in(cx, |app, window, cx| {
-                app.finish_chat((outcome, steps), window, cx);
-            })
-            .ok();
+                .detach();
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(30))
+                    .await;
+                while let Ok(event) = rx.try_recv() {
+                    match event {
+                        ChatStreamEvent::Delta(delta) => {
+                            if this
+                                .update_in(cx, |app, _window, cx| {
+                                    app.chat.append_streaming(&delta);
+                                    cx.notify();
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        ChatStreamEvent::Done(result) => {
+                            let _ = this.update_in(cx, |app, window, cx| {
+                                app.finish_chat(result, window, cx);
+                            });
+                            return;
+                        }
+                    }
+                }
+            }
         })
         .detach();
     }
 
+    /// 请求取消当前流式生成；后台任务在下一个取消检查点停止。
+    pub(crate) fn cancel_chat(&mut self, cx: &mut Context<Self>) {
+        self.cancel_flag.store(true, Ordering::SeqCst);
+        cx.notify();
+    }
+
     fn finish_chat(
         &mut self,
-        result: (std::result::Result<String, String>, Vec<ExecutedStep>),
+        result: std::result::Result<(String, Vec<ExecutedStep>), String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -610,9 +658,9 @@ impl App {
             .update(cx, |input, cx| input.set_disabled(false, cx));
         let handle = self.chat_input.read(cx).handle();
         window.focus(&handle, cx);
-        let (outcome, steps) = result;
-        match outcome {
-            Ok(text) => self.chat.push_assistant(text, steps),
+        let _ = self.chat.take_streaming();
+        match result {
+            Ok((text, steps)) => self.chat.push_assistant(text, steps),
             Err(error) => self.chat.push_system(error),
         }
         self.sync_preview_from_session();

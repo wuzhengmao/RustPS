@@ -4,8 +4,9 @@ pub mod client;
 pub mod controller;
 
 pub use client::{
-    ChatMessage, ChatModel, ChatResponse, OpenAiClient, ToolCall, chat_completion, list_models,
-    parse_chat_response, parse_models_response,
+    CANCELED_MESSAGE, ChatMessage, ChatModel, ChatResponse, OpenAiClient, SseAccumulator,
+    ToolCall, chat_completion, chat_completion_stream, list_models, parse_chat_response,
+    parse_models_response, parse_sse_response, sse_data_payload,
 };
 pub use controller::{
     ChatController, ExecutedStep, MAX_MODEL_REQUESTS, SessionToolExecutor, SYSTEM_PROMPT,

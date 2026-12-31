@@ -1,5 +1,7 @@
-//! OpenAI 兼容 Chat Completions HTTP 客户端，支持 tools / tool_calls。
+//! OpenAI 兼容 Chat Completions HTTP 客户端，支持 tools / tool_calls 与 SSE 流式响应。
 
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader};
 use std::time::Duration;
 
 use serde::Serialize;
@@ -11,6 +13,13 @@ use crate::settings::LlmConfig;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// 错误信息中响应正文的最大截断字符数。
 pub const ERROR_BODY_LIMIT: usize = 300;
+/// 生成被用户取消时返回的错误文案。
+pub const CANCELED_MESSAGE: &str = "已取消生成";
+
+/// 未配置 API Key 时的错误文案（流式与非流式共用）。
+fn unconfigured_message() -> String {
+    "未配置 LLM API Key：请在设置中填写 API Key，或设置环境变量 RUSTPS_LLM_API_KEY".to_string()
+}
 
 /// 模型返回的一次工具调用。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +184,22 @@ pub trait ChatModel: Send + Sync {
         messages: &[ChatMessage],
         tools: &[Value],
     ) -> Result<ChatResponse, String>;
+
+    /// 流式补全；默认实现忽略增量回调，检查取消后回退到非流式的 `complete`。
+    fn complete_stream(
+        &self,
+        config: &LlmConfig,
+        messages: &[ChatMessage],
+        tools: &[Value],
+        on_delta: &mut dyn FnMut(&str),
+        should_cancel: &dyn Fn() -> bool,
+    ) -> Result<ChatResponse, String> {
+        let _ = on_delta;
+        if should_cancel() {
+            return Err(CANCELED_MESSAGE.to_string());
+        }
+        self.complete(config, messages, tools)
+    }
 }
 
 /// 基于 ureq + rustls(ring) 的 OpenAI 兼容客户端。
@@ -204,6 +229,17 @@ impl ChatModel for OpenAiClient {
         tools: &[Value],
     ) -> Result<ChatResponse, String> {
         chat_completion(config, messages, tools)
+    }
+
+    fn complete_stream(
+        &self,
+        config: &LlmConfig,
+        messages: &[ChatMessage],
+        tools: &[Value],
+        on_delta: &mut dyn FnMut(&str),
+        should_cancel: &dyn Fn() -> bool,
+    ) -> Result<ChatResponse, String> {
+        chat_completion_stream(config, messages, tools, on_delta, should_cancel)
     }
 }
 
@@ -271,10 +307,7 @@ pub fn chat_completion(
     tools: &[Value],
 ) -> Result<ChatResponse, String> {
     if !config.is_configured() {
-        return Err(
-            "未配置 LLM API Key：请在设置中填写 API Key，或设置环境变量 RUSTPS_LLM_API_KEY"
-                .to_string(),
-        );
+        return Err(unconfigured_message());
     }
     let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
     let body = json!({
@@ -324,6 +357,220 @@ pub fn chat_completion(
     parse_chat_response(&response_body)
 }
 
+/// 从一行 SSE 文本中取出 `data:` 载荷；非 data 行返回 `None`。
+pub fn sse_data_payload(line: &str) -> Option<&str> {
+    let trimmed = line.trim_end_matches(['\r', '\n']).trim();
+    trimmed.strip_prefix("data:").map(str::trim)
+}
+
+/// 增量累积 SSE 流式响应：文本片段与工具调用分片。
+#[derive(Debug, Default)]
+pub struct SseAccumulator {
+    content: String,
+    tool_calls: BTreeMap<usize, ToolCall>,
+    saw_choice: bool,
+    finish_reason: Option<String>,
+    done: bool,
+}
+
+impl SseAccumulator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 处理一行 SSE 文本；文本增量会立即通过 `on_delta` 回调。
+    pub fn push_line(
+        &mut self,
+        line: &str,
+        on_delta: &mut dyn FnMut(&str),
+    ) -> Result<(), String> {
+        if self.done {
+            return Ok(());
+        }
+        let Some(payload) = sse_data_payload(line) else {
+            return Ok(());
+        };
+        if payload.is_empty() {
+            return Ok(());
+        }
+        if payload == "[DONE]" {
+            self.done = true;
+            return Ok(());
+        }
+        let value: Value = serde_json::from_str(payload)
+            .map_err(|error| format!("SSE 行不是合法 JSON：{error}"))?;
+        let choice = value
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|choices| choices.first())
+            .filter(|choice| choice.is_object())
+            .ok_or_else(|| "SSE 响应缺少 choices[0]".to_string())?;
+        self.saw_choice = true;
+
+        if let Some(reason) = choice.get("finish_reason").and_then(Value::as_str) {
+            self.finish_reason = Some(reason.to_string());
+        }
+
+        if let Some(delta) = choice.get("delta") {
+            if let Some(content) = delta.get("content").and_then(Value::as_str) {
+                if !content.is_empty() {
+                    self.content.push_str(content);
+                    on_delta(content);
+                }
+            }
+            if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
+                for item in calls {
+                    let index = item
+                        .get("index")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize;
+                    let entry = self.tool_calls.entry(index).or_insert_with(|| ToolCall {
+                        id: String::new(),
+                        name: String::new(),
+                        arguments: String::new(),
+                    });
+                    if let Some(id) = item.get("id").and_then(Value::as_str) {
+                        entry.id.push_str(id);
+                    }
+                    if let Some(function) = item.get("function") {
+                        if let Some(name) = function.get("name").and_then(Value::as_str) {
+                            entry.name.push_str(name);
+                        }
+                        if let Some(arguments) =
+                            function.get("arguments").and_then(Value::as_str)
+                        {
+                            entry.arguments.push_str(arguments);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn is_done(&self) -> bool {
+        self.done
+    }
+
+    /// 最近一次记录到的 finish_reason。
+    pub fn finish_reason(&self) -> Option<&str> {
+        self.finish_reason.as_deref()
+    }
+
+    /// 结束累积，返回拼接后的完整响应。
+    pub fn finish(self) -> Result<ChatResponse, String> {
+        if !self.saw_choice {
+            return Err("流式响应为空".to_string());
+        }
+        let content = if self.content.is_empty() {
+            None
+        } else {
+            Some(self.content)
+        };
+        let tool_calls = self.tool_calls.into_values().collect();
+        Ok(ChatResponse {
+            content,
+            tool_calls,
+        })
+    }
+}
+
+/// 解析完整 SSE 响应文本：逐行喂入累积器，遇到 `[DONE]` 即停止。
+pub fn parse_sse_response(
+    body: &str,
+    on_delta: &mut dyn FnMut(&str),
+) -> Result<ChatResponse, String> {
+    let mut accumulator = SseAccumulator::new();
+    for line in body.lines() {
+        accumulator.push_line(line, on_delta)?;
+        if accumulator.is_done() {
+            break;
+        }
+    }
+    accumulator.finish()
+}
+
+/// 发起一次流式 Chat Completions 请求（请求体带 `"stream": true`）。
+pub fn chat_completion_stream(
+    config: &LlmConfig,
+    messages: &[ChatMessage],
+    tools: &[Value],
+    on_delta: &mut dyn FnMut(&str),
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<ChatResponse, String> {
+    if should_cancel() {
+        return Err(CANCELED_MESSAGE.to_string());
+    }
+    if !config.is_configured() {
+        return Err(unconfigured_message());
+    }
+    let url = format!("{}/chat/completions", config.base_url.trim_end_matches('/'));
+    let body = json!({
+        "model": config.model,
+        "messages": messages.iter().map(ChatMessage::to_json).collect::<Vec<_>>(),
+        "tools": tools,
+        "tool_choice": "auto",
+        "stream": true,
+    });
+    let body_text =
+        serde_json::to_string(&body).map_err(|error| format!("构造 LLM 请求失败：{error}"))?;
+
+    let agent = ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).build();
+    let response = agent
+        .post(&url)
+        .set("Authorization", &format!("Bearer {}", config.api_key))
+        .set("Content-Type", "application/json")
+        .send_string(&body_text);
+    let response = match response {
+        Ok(response) => response,
+        Err(ureq::Error::Status(code, response)) => {
+            let body = response.into_string().unwrap_or_default();
+            let snippet = truncate_snippet(&body, ERROR_BODY_LIMIT);
+            return Err(if snippet.is_empty() {
+                format!("LLM 请求失败：HTTP 状态码 {code}")
+            } else {
+                format!("LLM 请求失败：HTTP 状态码 {code}，响应：{snippet}")
+            });
+        }
+        Err(ureq::Error::Transport(error)) => {
+            return Err(format!("LLM 网络请求失败：{error}"));
+        }
+    };
+
+    let status = response.status();
+    if !(200..300).contains(&status) {
+        let body = response.into_string().unwrap_or_default();
+        let snippet = truncate_snippet(&body, ERROR_BODY_LIMIT);
+        return Err(if snippet.is_empty() {
+            format!("LLM 请求失败：HTTP 状态码 {status}")
+        } else {
+            format!("LLM 请求失败：HTTP 状态码 {status}，响应：{snippet}")
+        });
+    }
+
+    let reader = response.into_reader();
+    let mut lines = BufReader::new(reader).lines();
+    let mut accumulator = SseAccumulator::new();
+    loop {
+        if should_cancel() {
+            return Err(CANCELED_MESSAGE.to_string());
+        }
+        let line = match lines.next() {
+            Some(Ok(line)) => line,
+            Some(Err(error)) => return Err(format!("LLM 响应读取失败：{error}")),
+            None => break,
+        };
+        accumulator.push_line(&line, on_delta)?;
+        if should_cancel() {
+            return Err(CANCELED_MESSAGE.to_string());
+        }
+        if accumulator.is_done() {
+            break;
+        }
+    }
+    accumulator.finish()
+}
+
 /// 解析 GET /models 响应：`{"data":[{"id":"..."}, ...]}` → id 列表（保持顺序；跳过非字符串或空 id）。
 pub fn parse_models_response(body: &str) -> Result<Vec<String>, String> {
     let value: Value = serde_json::from_str(body).map_err(|error| {
@@ -354,10 +601,7 @@ pub fn parse_models_response(body: &str) -> Result<Vec<String>, String> {
 /// 拉取 OpenAI 兼容 `GET {base_url}/models` 返回的模型 id 列表。
 pub fn list_models(config: &LlmConfig) -> Result<Vec<String>, String> {
     if !config.is_configured() {
-        return Err(
-            "未配置 LLM API Key：请在设置中填写 API Key，或设置环境变量 RUSTPS_LLM_API_KEY"
-                .to_string(),
-        );
+        return Err(unconfigured_message());
     }
     let url = format!("{}/models", config.base_url.trim_end_matches('/'));
     let agent = ureq::AgentBuilder::new().timeout(REQUEST_TIMEOUT).build();

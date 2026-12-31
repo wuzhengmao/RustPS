@@ -2,7 +2,7 @@
 
 use serde_json::{Value, json};
 
-use crate::llm::client::{ChatMessage, ChatModel, ChatResponse, ToolCall};
+use crate::llm::client::{CANCELED_MESSAGE, ChatMessage, ChatModel, ChatResponse, ToolCall};
 use crate::mcp::executor::{SharedSession, execute_tool};
 use crate::mcp::tools::{is_known_tool, llm_tools};
 use crate::settings::LlmConfig;
@@ -141,6 +141,17 @@ impl ChatController {
 
     /// 发送一条用户消息并运行工具调用循环，返回助手最终文本或错误。
     pub fn send(&mut self, user_text: &str) -> Result<String, String> {
+        self.send_stream(user_text, &mut |_| {}, &|| false)
+    }
+
+    /// 流式发送一条用户消息：文本增量经 `on_delta` 回调，请求前后与工具执行前检查取消。
+    /// 取消时回滚本轮追加的历史与步骤并返回 `CANCELED_MESSAGE`。
+    pub fn send_stream(
+        &mut self,
+        user_text: &str,
+        on_delta: &mut dyn FnMut(&str),
+        should_cancel: &dyn Fn() -> bool,
+    ) -> Result<String, String> {
         self.steps.clear();
         if !self.config.is_configured() {
             return Err(
@@ -148,11 +159,36 @@ impl ChatController {
                     .to_string(),
             );
         }
+        if should_cancel() {
+            return Err(CANCELED_MESSAGE.to_string());
+        }
+        let turn_start = self.history.len();
         self.history.push(ChatMessage::user(user_text));
         let tools = llm_tools();
         for request_index in 0..MAX_MODEL_REQUESTS {
-            let response: ChatResponse =
-                self.model.complete(&self.config, &self.history, &tools)?;
+            if should_cancel() {
+                self.rollback_turn(turn_start);
+                return Err(CANCELED_MESSAGE.to_string());
+            }
+            let response: ChatResponse = match self.model.complete_stream(
+                &self.config,
+                &self.history,
+                &tools,
+                on_delta,
+                should_cancel,
+            ) {
+                Ok(response) => response,
+                Err(error) => {
+                    if error == CANCELED_MESSAGE {
+                        self.rollback_turn(turn_start);
+                    }
+                    return Err(error);
+                }
+            };
+            if should_cancel() {
+                self.rollback_turn(turn_start);
+                return Err(CANCELED_MESSAGE.to_string());
+            }
             if response.tool_calls.is_empty() {
                 let text = response.content.unwrap_or_default();
                 self.history.push(ChatMessage::assistant_text(text.clone()));
@@ -163,6 +199,10 @@ impl ChatController {
                 tool_calls: response.tool_calls.clone(),
             });
             for call in &response.tool_calls {
+                if should_cancel() {
+                    self.rollback_turn(turn_start);
+                    return Err(CANCELED_MESSAGE.to_string());
+                }
                 let result = self.run_tool_call(call);
                 self.history
                     .push(ChatMessage::tool_result(call.id.clone(), result.to_string()));
@@ -172,6 +212,12 @@ impl ChatController {
             }
         }
         Ok(LIMIT_MESSAGE.to_string())
+    }
+
+    /// 回滚本轮对话历史与步骤记录，避免取消的轮次污染后续请求。
+    fn rollback_turn(&mut self, turn_start: usize) {
+        self.history.truncate(turn_start);
+        self.steps.clear();
     }
 
     fn run_tool_call(&mut self, call: &ToolCall) -> Value {

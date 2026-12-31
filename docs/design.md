@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.0.9 | 最后更新：2026-12-31
+> 版本：v0.0.10 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -295,6 +295,20 @@ struct CropParams {
   - `list_models(config) -> Result<Vec<String>, String>`：API Key 空白时直接返回未配置错误（与聊天相同文案，不发网络请求）；`GET {base_url.trim_end_matches('/')}/models`，头 `Authorization: Bearer {api_key}`；HTTP 非 2xx 错误以「获取模型列表失败：HTTP 状态码 {code}」开头（有正文时附「，响应：{截断 300 字符}」）；网络错误以「获取模型列表网络请求失败：」开头；成功时走 `parse_models_response`。
 - **App 集成**（`src/app.rs`）：启动时 `load_model_settings()` → `effective_model_config` 构造对话控制器；AI 设置页三个输入框与档案名称输入框由当前选中档案预填；`select_model_profile(id)` 切换 → 保存 → 重算生效配置 → `chat_controller.set_config` → 重载输入框 → 关闭菜单；`save_ai_settings` 校验三字段与名称后写回当前选中档案并保存；`fetch_models` 用当前输入值校验后 `resolve_llm_config` 再后台 `list_models`，结果/错误存入 `App.ai_models` / `App.ai_models_error`。控制器配置切换后对下一次 `send` 立即生效（不重建对话历史）。
 
+### 3.9 流式调用与取消（v0.0.10）
+
+- **SSE 解析**（`src/ui` 无关，`src/llm/client.rs`）：
+  - `pub const CANCELED_MESSAGE: &str = "已取消生成";`
+  - `pub fn sse_data_payload(line: &str) -> Option<&str>`：去行尾 `\r`/`\n` 后 trim；以 `data:` 开头返回载荷（trim 后，可为空串），否则 `None`。
+  - `pub struct SseAccumulator`：`new()`、`push_line(&mut self, line, on_delta: &mut dyn FnMut(&str)) -> Result<(), String>`、`is_done()`、`finish(self) -> Result<ChatResponse, String>`。状态机：忽略非 data 行；`[DONE]` 标记结束；空载荷忽略；JSON 解析失败「SSE 行不是合法 JSON：{error}」；缺 `choices` 数组或 `choices[0]` 非对象「SSE 响应缺少 choices[0]」；`delta.content` 追加并回调；`delta.tool_calls` 按 `index`（缺省 0）合并 `id`/`function.name`/`function.arguments` 片段（缺字段仅拼已有片段，未知 index 新建 `ToolCall`）；`finish()` 无任何 choices 时「流式响应为空」，否则 `ChatResponse { content: 空则 None, tool_calls: 按 index 升序 }`。
+  - `pub fn parse_sse_response(body: &str, on_delta: &mut dyn FnMut(&str)) -> Result<ChatResponse, String>`：按行喂入，`is_done()` 后停止，最后 `finish()`。
+  - `pub fn chat_completion_stream(config, messages, tools, on_delta: &mut dyn FnMut(&str), should_cancel: &dyn Fn() -> bool) -> Result<ChatResponse, String>`：未配置与 `chat_completion` 同样的错误；`should_cancel()` 为真时不发请求直接返回 `CANCELED_MESSAGE`；请求体为 `{model, messages, tools, tool_choice:"auto", stream:true}`；HTTP/网络错误沿用 `chat_completion` 文案，读取流失败为「LLM 响应读取失败：{error}」；逐行读取（`BufReader::lines()`）每行前后检查 `should_cancel()`，为真立即返回 `CANCELED_MESSAGE`；`is_done()` 跳出；`finish()`。
+- **模型接口**：`ChatModel` 新增带默认实现的方法
+  `fn complete_stream(&self, config: &LlmConfig, messages: &[ChatMessage], tools: &[Value], on_delta: &mut dyn FnMut(&str), should_cancel: &dyn Fn() -> bool) -> Result<ChatResponse, String>`，默认实现检查取消后调用 `self.complete`（忽略 `on_delta`）。`OpenAiClient::complete_stream` 调 `chat_completion_stream`；`complete` 保持非流式不变。
+- **控制器**（`src/llm/controller.rs`）：`send_stream(&mut self, user_text: &str, on_delta: &mut dyn FnMut(&str), should_cancel: &dyn Fn() -> bool) -> Result<String, String>`：清空 `steps`；未配置错误同前；首次请求前 `should_cancel()` 为真即返回 `CANCELED_MESSAGE`（不 push 用户消息）；记录 `turn_start = history.len()` 后 push 用户消息；循环 `0..MAX_MODEL_REQUESTS`：请求前检查取消、调用 `complete_stream`、响应后检查取消、无 `tool_calls` 时追加 assistant 文本并返回、有 `tool_calls` 时追加 assistant 消息并逐个执行（执行前检查取消）、第 8 次返回 `LIMIT_MESSAGE`。任一取消点触发「回滚」：`history.truncate(turn_start)；steps.clear()`，返回 `Err(CANCELED_MESSAGE)`。`send` 委托 `send_stream(user_text, &mut |_| {}, &|| false)`，行为与 v0.0.9 一致。
+- **界面事件流**（`src/app.rs`）：`App.cancel_flag: Arc<AtomicBool>`；私有 `enum ChatStreamEvent { Delta(String), Done(Result<(String, Vec<ExecutedStep>), String>) }`；`send_chat` 发送前 `cancel_flag.store(false)` 并 `chat.begin_streaming()`；后台任务锁控制器执行 `send_stream`，`on_delta` 里 `tx.send(Delta)`，结束后发送 `Done(outcome.map(|text| (text, steps)))`；界面线程 `cx.spawn_in` 用 `cx.background_executor().timer(Duration::from_millis(30)).await` 循环排空 `rx.try_recv()`：`Delta` → `chat.append_streaming` 并刷新；`Done` → `finish_chat` 并结束循环；`update_in` 失败（应用已退出）也结束循环。`finish_chat` 先 `take_streaming()` 清空流式文本再追加消息（`Ok` → `push_assistant`，`Err` → `push_system`，取消即「已取消生成」）、`sync_preview_from_session()`。`cancel_chat` 置 `cancel_flag = true` 并刷新。
+- **状态**（`src/ui/chat.rs`）：`ChatState` 新增 `pub streaming: String` 与 `begin_streaming()`/`append_streaming(delta)`/`take_streaming() -> String`。
+
 ## 四、UI 布局
 
 ```
@@ -415,6 +429,12 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **保存**：「保存」（id `ai-settings-save`）校验 `AiSettingsDraft`（三字段）与 `validate_profile_name`（档案名称），把结果写回当前选中档案（`name`/`base_url`/`model`/`api_key`），`save_model_settings` 持久化并同步 `llm`，再用 `effective_model_config` 更新控制器配置、把三个输入框回填为保存后的值（trim 后）并显示「已保存」。
 - **持久化范围**：切换、新建、删除档案同样会保存 `models`（并同步 `llm`）与更新对话控制器配置；设置弹窗高度调整为 520px，右侧内容超出时纵向滚动。
 
+### 4.7 流式显示与停止按钮交互（v0.0.10）
+
+- **流式文本**：`is_busy` 且 `streaming` 非空时，在消息列表末尾显示 AI 块：角色标签「AI」（text_xs，`text_muted`）+ 流式正文（text_sm，`palette.text`），替代「思考中…」占位；`streaming` 为空时仍显示「思考中…」。
+- **底部按钮**：`is_busy` 时底部显示「停止」按钮（id `chat-cancel`，`bg(palette.surface)`、`border_color(palette.danger)`、`text_color(palette.danger)`、`cursor_pointer`，点击调用 `App::cancel_chat`），不再渲染「发送中…」；非 busy 时恢复「发送」按钮（id `chat-send`）。
+- **结束状态**：成功后清除流式文本并追加 AI 消息（正文为最终文本、步骤为 `ChatController::steps`）；失败或取消后清除流式文本并追加「系统」消息（错误文本或「已取消生成」）；输入框重新启用并获得焦点。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -457,6 +477,11 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 模型列表来源 | 直接调用 OpenAI 兼容 `GET {base_url}/models`，不内置模型目录 | 通用、不随厂商模型更新发版；失败时给出 HTTP 状态码与响应片段 |
 | 切换模型的作用域 | 全局当前档案（非按会话保存），切换后立即作用于下一次请求并持久化 | v0.0.9 范围内 UI 清晰；按会话选择模型留待会话管理迭代（v0.0.11 起） |
 | 模型选择界面 | 对话面板标题行模型按钮 + 内联展开菜单；设置页档案列表与「获取模型列表」列表 | 不引入第三方下拉组件依赖，纯 GPUI 元素可测 id 清晰 |
+| SSE 流式输出 | OpenAI 兼容 `stream: true`，`SseAccumulator` 增量状态机逐行解析（文本增量回调 + tool_calls 分片按 index 合并） | 与主流网关兼容；解析纯逻辑可单测；工具调用分片是流式协议的标准形态 |
+| 流式接口兼容 | `ChatModel::complete_stream` 带默认实现回退 `complete` | 既有只实现 `complete` 的假模型与测试无需改动 |
+| 取消语义 | `should_cancel` 回调在请求前、流读取每行前后、工具执行前检查；取消时回滚本轮历史（`history.truncate(turn_start)`）与 steps，返回「已取消生成」 | 半截 assistant tool_calls 留在历史里会导致下一次请求被 OpenAI 兼容接口拒绝；回滚保持历史一致 |
+| 流式 UI 与后台线程通信 | 后台线程经 `std::sync::mpsc` 发送 `Delta`/`Done` 事件，界面线程 `BackgroundExecutor::timer(30ms)` 轮询排空并刷新 | GPUI 前景任务不阻塞事件循环，无需引入通道 crate 或改执行器模型 |
+| 界面流式显示 | `ChatState.streaming` 累积增量文本；忙时底部显示「停止」（`chat-cancel`） | 流式文本与最终消息解耦，取消/结束后统一清空再落最终消息 |
 
 ---
 
