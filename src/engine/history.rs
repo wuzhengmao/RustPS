@@ -5,6 +5,50 @@ use super::EditParams;
 /// 默认最多保留的历史记录条数。
 pub const DEFAULT_HISTORY_LIMIT: usize = 50;
 
+/// 一个历史状态（含可读标签）的视图。
+#[derive(Debug, Clone, PartialEq)]
+pub struct HistoryEntry {
+    pub label: String,
+    pub params: EditParams,
+    pub is_current: bool,
+}
+
+/// 按固定顺序比较前后参数，生成可读的变化描述；无变化返回空串。
+pub fn describe_change(before: &EditParams, after: &EditParams) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if before.exposure_ev != after.exposure_ev {
+        parts.push(format!("曝光 {:+.2} EV", after.exposure_ev));
+    }
+    if before.rotation_degrees != after.rotation_degrees {
+        parts.push(format!("旋转 {:.1}°", after.rotation_degrees));
+    }
+    if before.crop != after.crop {
+        match after.crop {
+            Some(crop) => parts.push(format!("裁剪 {}×{}", crop.width, crop.height)),
+            None => parts.push("取消裁剪".to_string()),
+        }
+    }
+    if before.temperature_k != after.temperature_k {
+        parts.push(format!("色温 {:.0}K", after.temperature_k));
+    }
+    if before.tint != after.tint {
+        parts.push(format!("色调 {:+.2}", after.tint));
+    }
+    if before.filter != after.filter {
+        parts.push(format!("滤镜 {}", after.filter.display_name()));
+    }
+    if before.levels != after.levels {
+        parts.push("色阶".to_string());
+    }
+    if before.curve != after.curve {
+        parts.push("曲线".to_string());
+    }
+    if before.detail != after.detail {
+        parts.push("细节".to_string());
+    }
+    parts.join("、")
+}
+
 /// 记录 `EditParams` 变化的撤销/重做栈（`before` 快照语义）。
 #[derive(Debug, Clone)]
 pub struct EditHistory {
@@ -74,5 +118,33 @@ impl EditHistory {
     pub fn clear(&mut self) {
         self.undo_stack.clear();
         self.redo_stack.clear();
+    }
+
+    /// 导出「从旧到新」的历史状态序列：undo_stack + current + redo_stack 逆序。
+    pub fn entries(&self, current: EditParams) -> Vec<HistoryEntry> {
+        let mut states =
+            Vec::with_capacity(self.undo_stack.len() + 1 + self.redo_stack.len());
+        states.extend_from_slice(&self.undo_stack);
+        states.push(current);
+        states.extend(self.redo_stack.iter().rev().copied());
+        let current_index = self.undo_stack.len();
+        let mut entries = Vec::with_capacity(states.len());
+        for (index, params) in states.iter().copied().enumerate() {
+            let label = if index == 0 {
+                if params == EditParams::default() {
+                    "原始".to_string()
+                } else {
+                    "更早状态".to_string()
+                }
+            } else {
+                describe_change(&states[index - 1], &params)
+            };
+            entries.push(HistoryEntry {
+                label,
+                params,
+                is_current: index == current_index,
+            });
+        }
+        entries
     }
 }

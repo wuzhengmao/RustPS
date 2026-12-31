@@ -35,8 +35,8 @@ pub use crate::ui::settings::SettingsCategory;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
 use crate::ui::{
-    adjust_bar, curve_bar, detail_bar, levels_bar, preview, status_bar, title_bar, toolbar,
-    white_balance_bar,
+    adjust_bar, curve_bar, detail_bar, history_panel, levels_bar, preview, status_bar, title_bar,
+    toolbar, white_balance_bar,
 };
 
 actions!(rustps, [OpenImage, Undo, Redo]);
@@ -140,6 +140,7 @@ pub struct App {
     settings: Settings,
     system_dark: bool,
     settings_open: bool,
+    history_open: bool,
     titlebar_drag_origin: Option<Point<Pixels>>,
     _appearance_subscription: Option<Subscription>,
 }
@@ -353,6 +354,7 @@ impl App {
             settings,
             system_dark,
             settings_open: false,
+            history_open: false,
             titlebar_drag_origin: None,
             _appearance_subscription: None,
         }
@@ -413,6 +415,18 @@ impl App {
 
     pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = false;
+        cx.notify();
+    }
+
+    /// 切换历史面板的开关；不因对话忙碌而拒绝。
+    pub(crate) fn toggle_history(&mut self, cx: &mut Context<Self>) {
+        self.history_open = !self.history_open;
+        cx.notify();
+    }
+
+    /// 关闭历史面板。
+    pub(crate) fn close_history(&mut self, cx: &mut Context<Self>) {
+        self.history_open = false;
         cx.notify();
     }
 
@@ -783,6 +797,28 @@ impl App {
             session.render()
         };
         self.finish_history_step(rendered, "已重做", cx);
+    }
+
+    /// 跳转到指定历史条目并刷新预览；对话生成中忽略。
+    pub(crate) fn jump_to_history(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.chat.is_busy {
+            return;
+        }
+        let (rendered, label) = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let entries = session.history_entries();
+            let Some(label) = entries.get(index).map(|entry| entry.label.clone()) else {
+                return;
+            };
+            if !session.jump_to(index) {
+                return;
+            }
+            (session.render(), label)
+        };
+        self.finish_history_step(rendered, &format!("已跳转到「{label}」"), cx);
     }
 
     fn on_undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
@@ -2600,6 +2636,9 @@ impl App {
             self.settings_open = false;
             cx.stop_propagation();
             cx.notify();
+        } else if self.history_open {
+            cx.stop_propagation();
+            self.close_history(cx);
         } else if self.crop_mode {
             cx.stop_propagation();
             self.cancel_crop(cx);
@@ -2609,11 +2648,15 @@ impl App {
 
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (can_undo, can_redo) = {
+        let (can_undo, can_redo, history_entries) = {
             let guard = self.lock_session();
             match guard.as_ref() {
-                Some(session) => (session.can_undo(), session.can_redo()),
-                None => (false, false),
+                Some(session) => (
+                    session.can_undo(),
+                    session.can_redo(),
+                    session.history_entries(),
+                ),
+                None => (false, false, Vec::new()),
             }
         };
         let document_guard = self
@@ -2866,6 +2909,8 @@ impl Render for App {
                 palette,
                 cx,
             ))
+        } else if self.history_open {
+            root.child(history_panel::render(&history_entries, palette, cx))
         } else {
             root
         }

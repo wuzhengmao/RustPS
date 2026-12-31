@@ -7,7 +7,7 @@ use super::curve::{Curve, apply_curve, validate_curve};
 use super::detail::{Detail, apply_detail, validate_detail};
 use super::exposure::{Exposure, validate_ev};
 use super::filter::{FilterPreset, apply_filter};
-use super::history::EditHistory;
+use super::history::{EditHistory, HistoryEntry};
 use super::image::ImageDocument;
 use super::levels::{Levels, apply_levels, validate_levels};
 use super::white_balance::{WhiteBalance, validate_white_balance};
@@ -90,6 +90,35 @@ impl EditSession {
 
     pub fn can_redo(&self) -> bool {
         self.history.can_redo()
+    }
+
+    /// 导出从旧到新的历史条目视图。
+    pub fn history_entries(&self) -> Vec<HistoryEntry> {
+        self.history.entries(self.params)
+    }
+
+    /// 当前状态在历史条目序列中的下标（等于撤销栈长度）。
+    pub fn history_index(&self) -> usize {
+        self.history.undo_len()
+    }
+
+    /// 跳转到历史条目下标；等于当前或越界返回 false 且不改状态；否则循环 undo/redo 到达并返回 true。
+    pub fn jump_to(&mut self, index: usize) -> bool {
+        let current_index = self.history_index();
+        if index == current_index || index > self.history.undo_len() + self.history.redo_len() {
+            return false;
+        }
+        while self.history_index() > index {
+            if !self.undo() {
+                return false;
+            }
+        }
+        while self.history_index() < index {
+            if !self.redo() {
+                return false;
+            }
+        }
+        true
     }
 
     /// 开始一次交互（如滑块拖拽）：期间多次 setter 写入合并为一条历史。

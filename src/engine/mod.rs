@@ -18,7 +18,7 @@ pub use detail::{
 };
 pub use exposure::Exposure;
 pub use filter::{FilterPreset, apply_filter};
-pub use history::{DEFAULT_HISTORY_LIMIT, EditHistory};
+pub use history::{DEFAULT_HISTORY_LIMIT, EditHistory, HistoryEntry, describe_change};
 pub use image::ImageDocument;
 pub use levels::{Levels, apply_levels, validate_levels};
 pub use session::{EditParams, EditSession};

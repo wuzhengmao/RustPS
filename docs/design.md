@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.1.0 | 最后更新：2026-12-31
+> 版本：v0.1.1 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -632,6 +632,35 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - 拖动行为：与色阶滑块一致（按下记录交互起点、拖动写入并刷新、松开结束交互合并一条历史）。
 
 
+### 3.17 历史条目、标签与跳转（v0.1.1）
+
+- **纯逻辑**（`src/engine/history.rs`）：
+  - `#[derive(Debug, Clone, PartialEq)] pub struct HistoryEntry { pub label: String, pub params: EditParams, pub is_current: bool }`
+  - `pub fn describe_change(before: &EditParams, after: &EditParams) -> String`：按 §2.19 标签规则比较 9 个字段生成标签，按固定顺序（曝光、旋转、裁剪、色温、色调、滤镜、色阶、曲线、细节）用「、」连接，无变化返回空串。比较直接用 `EditParams` 派生 `PartialEq`（f32 精确相等）。
+  - `EditHistory::entries(&self, current: EditParams) -> Vec<HistoryEntry>`：状态序列 = `undo_stack` + `current` + `redo_stack` 逆序；最早条目 `label` 为「原始」（参数等于 `EditParams::default()`）或「更早状态」；其余 `label = describe_change(前一状态, 该状态)`；仅当前状态 `is_current = true`。
+  - 既有 `record`/`undo`/`redo`/`can_undo`/`can_redo`/`undo_len`/`redo_len`/`clear` 行为不变（标签不落盘、不单独存储，完全由导出视图时推导）。
+- **会话**（`src/engine/session.rs`）：
+  - `pub fn history_entries(&self) -> Vec<HistoryEntry>`（委托 `history.entries(self.params)`）。
+  - `pub fn history_index(&self) -> usize`（= `history.undo_len()`）。
+  - `pub fn jump_to(&mut self, index: usize) -> bool`：索引等于当前或 `index > undo_len + redo_len` 时返回 `false` 且不改状态；否则循环 `undo()`/`redo()` 到目标并返回 `true`；跳转不产生新历史记录。
+- **界面**（新增 `src/ui/history_panel.rs`）：
+  - 常量 `pub const HISTORY_PANEL_WIDTH: f32 = 380.0;`、`pub const HISTORY_PANEL_MAX_HEIGHT: f32 = 460.0;`、`pub const HISTORY_PANEL_TITLE: &str = "编辑历史";`；`pub fn entry_id(index: usize) -> String`（`"history-entry-{index}"`）。
+  - `pub fn render(entries: &[HistoryEntry], palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement + use<>`：居中遮罩 + 弹窗，标题 + 关闭按钮（id `history-close`，调用 `App::close_history`），列表按条目顺序渲染按钮（id `entry_id(i)`，点击调用 `App::jump_to_history(i, cx)`），当前条目高亮（`accent` 文字与边框）；空列表显示「暂无编辑记录」；底部提示「点击条目可跳转到该状态」。
+- **App 集成**（`src/app.rs`）：
+  - 字段 `history_open: bool`（默认 false）。
+  - `pub(crate) fn toggle_history(&mut self, cx: &mut Context<Self>)`、`pub(crate) fn close_history(&mut self, cx: &mut Context<Self>)`、`pub(crate) fn jump_to_history(&mut self, index: usize, cx: &mut Context<Self>)`：`jump_to_history` 在 `chat.is_busy` 时忽略；锁会话取 `history_entries()` 取得目标标签、`jump_to(index)` 成功则 `render()` 并 `finish_history_step(rendered, format!("已跳转到「{label}」").as_str(), cx)`。
+  - `render`：从会话读取 `history_entries()` 用于渲染面板；当 `history_open` 且设置弹窗未打开时叠加渲染 `history_panel::render`；`on_key_down` 的 Esc 处理顺序：设置弹窗 → 历史面板 → 裁剪模式。
+  - `on_key_down` 以外不改动既有快捷键行为；对话生成中 `jump_to_history`/`toggle_history` 里的跳转仍遵循 `is_busy` 忽略跳转（但允许打开/关闭面板）。
+- **工具栏**（`src/ui/toolbar.rs`）：`render` 普通模式（`ToolbarMode::Normal`）在 `redo-button` 之后新增按钮 `history-button`（文案「历史」，样式复用 `toolbar_button`，回调 `|this, cx| this.toggle_history(cx)`）；裁剪模式不显示。
+
+### 4.14 历史面板交互（v0.1.1）
+
+- 打开：点击工具条「历史」按钮 → `history_open = true`。
+- 面板内容：标题「编辑历史」、关闭按钮 `history-close`、按从旧到新排列的历史条目按钮 `history-entry-0`、`history-entry-1`…，当前条目高亮。
+- 点击条目：调用 `jump_to_history(index)`，成功后预览与控件同步刷新，状态栏显示「已跳转到「{label}」」；点击当前条目无变化；历史面板保持打开以便继续切换。
+- 关闭：点击 `history-close` 或按 Esc（设置弹窗打开时 Esc 优先关闭设置弹窗）。
+
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -711,6 +740,10 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 色阶与滤镜的渲染顺序 | 旋转→裁剪→曝光→白平衡→色阶→滤镜 | 色阶属于基础影调调整，滤镜为末段风格化效果 |
 | 自动色阶取原图统计 | `Levels::auto_from(&original)` 取 RGB 通道 min/max | 与自动白平衡一致（都基于原图），结果确定可复现；范围固定、可撤销 |
 | 色阶页签两行布局 | 色阶页签时调整栏高度为 84px，其余页签 48px | 三滑块+两按钮单行会超出最小窗口 644px 预览列宽，两行满足宽度预算 |
+| 历史标签由前后参数推导 | `describe_change(before, after)` 不存储标签，`EditHistory::entries` 导出时现算 | 不改变 `record` 签名与既有测试；撤销/重做/跳转后标签天然稳定 |
+| 历史跳转方式 | `EditSession::jump_to` 循环调用 `undo`/`redo` 到目标下标 | 与撤销/重做严格共用同一历史栈，不新增第二条状态来源 |
+| 历史面板样式 | 居中弹窗（与设置弹窗一致的遮罩），宽 380、最大高 460，列表滚动 | 复用现有弹窗交互习惯；条目数多时可滚动，不挤压主界面 |
+| Esc 关闭优先级 | 设置弹窗 → 历史面板 → 裁剪模式 | 当前最上层弹窗先响应，避免误触裁剪逻辑 |
 
 ---
 

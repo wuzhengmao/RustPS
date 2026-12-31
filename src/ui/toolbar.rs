@@ -339,6 +339,13 @@ pub fn render(
                     |this, cx| this.redo(cx),
                 ))
                 .child(toolbar_button(
+                    "history-button",
+                    "历史",
+                    palette,
+                    cx,
+                    |this, cx| this.toggle_history(cx),
+                ))
+                .child(toolbar_button(
                     "toolbar-crop",
                     "裁剪",
                     palette,
