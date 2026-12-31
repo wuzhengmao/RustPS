@@ -117,6 +117,43 @@ fn toolbar_button(
         .child(label)
 }
 
+/// 撤销/重做按钮：可用时正常样式并绑定点击，不可用时降低不透明度且不绑定点击。
+fn history_button(
+    id: &'static str,
+    label: &'static str,
+    enabled: bool,
+    palette: &'static Theme,
+    cx: &mut Context<App>,
+    on_click: impl Fn(&mut App, &mut Context<App>) + 'static,
+) -> impl IntoElement {
+    let mut button = div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .h(px(28.0))
+        .px_2()
+        .rounded_md()
+        .border_1()
+        .border_color(palette.border)
+        .bg(palette.surface)
+        .text_sm()
+        .text_color(palette.text)
+        .child(label);
+    if enabled {
+        button = button
+            .cursor_pointer()
+            .hover(move |style| style.border_color(palette.accent).bg(palette.panel))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                on_click(this, cx);
+            }));
+    } else {
+        button = button.opacity(0.4);
+    }
+    button
+}
+
 fn ratio_button_id(ratio: CropRatio) -> &'static str {
     match ratio {
         CropRatio::Free => "toolbar-ratio-free",
@@ -191,6 +228,8 @@ fn confirm_button(palette: &'static Theme, cx: &mut Context<App>) -> impl IntoEl
 pub fn render(
     mode: ToolbarMode,
     palette: &'static Theme,
+    can_undo: bool,
+    can_redo: bool,
     angle_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     cx: &mut Context<App>,
 ) -> impl IntoElement {
@@ -283,6 +322,22 @@ pub fn render(
                 .text_color(palette.text)
                 .child(format_angle(rotation_degrees));
             toolbar
+                .child(history_button(
+                    "undo-button",
+                    "撤销",
+                    can_undo,
+                    palette,
+                    cx,
+                    |this, cx| this.undo(cx),
+                ))
+                .child(history_button(
+                    "redo-button",
+                    "重做",
+                    can_redo,
+                    palette,
+                    cx,
+                    |this, cx| this.redo(cx),
+                ))
                 .child(toolbar_button(
                     "toolbar-crop",
                     "裁剪",
@@ -322,7 +377,23 @@ pub fn render(
                 .child(value)
         }
         ToolbarMode::Crop { ratio } => {
-            let mut row = toolbar;
+            let mut row = toolbar
+                .child(history_button(
+                    "undo-button",
+                    "撤销",
+                    can_undo,
+                    palette,
+                    cx,
+                    |this, cx| this.undo(cx),
+                ))
+                .child(history_button(
+                    "redo-button",
+                    "重做",
+                    can_redo,
+                    palette,
+                    cx,
+                    |this, cx| this.redo(cx),
+                ));
             for option in CropRatio::ALL {
                 row = row.child(ratio_button(option, option == ratio, palette, cx));
             }

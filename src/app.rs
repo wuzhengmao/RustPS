@@ -34,7 +34,7 @@ use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
 use crate::ui::{adjust_bar, preview, status_bar, title_bar, toolbar, white_balance_bar};
 
-actions!(rustps, [OpenImage]);
+actions!(rustps, [OpenImage, Undo, Redo]);
 
 const APP_NAME: &str = "RustPS";
 #[cfg(target_os = "linux")]
@@ -652,6 +652,116 @@ impl App {
         self.lock_session().as_ref().is_some()
     }
 
+    /// 通知会话开始交互（滑块拖拽），期间参数变化合并为一条历史。
+    fn begin_session_interaction(&self) {
+        let mut guard = self.lock_session();
+        if let Some(session) = guard.as_mut() {
+            session.begin_interaction();
+        }
+    }
+
+    /// 通知会话结束交互，参数有变化时记录一条历史。
+    fn end_session_interaction(&self) {
+        let mut guard = self.lock_session();
+        if let Some(session) = guard.as_mut() {
+            session.end_interaction();
+        }
+    }
+
+    /// 当前焦点是否落在任一文本输入框内（用于保护输入框内的撤销/重做）。
+    fn input_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        let Some(focused) = window.focused(cx) else {
+            return false;
+        };
+        [
+            &self.chat_input,
+            &self.session_name_input,
+            &self.ai_profile_name_input,
+            &self.ai_base_url_input,
+            &self.ai_model_input,
+            &self.ai_api_key_input,
+            &self.ai_memory_input,
+        ]
+        .into_iter()
+        .any(|input| input.read(cx).handle() == focused)
+    }
+
+    /// 撤销/重做成功后的公共收尾：替换共享文档、递增修订号、尺寸变化时重置视图并退出裁剪。
+    fn finish_history_step(
+        &mut self,
+        rendered: ImageDocument,
+        message: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let rendered_size = rendered.dimensions();
+        let size_changed = {
+            let mut guard = self
+                .image
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let changed = guard.as_ref().map(ImageDocument::dimensions) != Some(rendered_size);
+            *guard = Some(rendered);
+            changed
+        };
+        self.document_revision = self.document_revision.wrapping_add(1);
+        if size_changed {
+            self.preview.reset_view();
+            self.exit_crop_mode();
+        }
+        self.status_message = Some(message.to_string());
+        cx.notify();
+    }
+
+    /// 撤销上一步参数修改并刷新预览；对话生成中忽略。
+    pub(crate) fn undo(&mut self, cx: &mut Context<Self>) {
+        if self.chat.is_busy {
+            return;
+        }
+        let rendered = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if !session.undo() {
+                return;
+            }
+            session.render()
+        };
+        self.finish_history_step(rendered, "已撤销", cx);
+    }
+
+    /// 重做上一步被撤销的参数修改并刷新预览；对话生成中忽略。
+    pub(crate) fn redo(&mut self, cx: &mut Context<Self>) {
+        if self.chat.is_busy {
+            return;
+        }
+        let rendered = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if !session.redo() {
+                return;
+            }
+            session.render()
+        };
+        self.finish_history_step(rendered, "已重做", cx);
+    }
+
+    fn on_undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.input_focused(window, cx) {
+            return;
+        }
+        self.undo(cx);
+    }
+
+    fn on_redo(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.input_focused(window, cx) {
+            return;
+        }
+        self.redo(cx);
+    }
+
     pub(crate) fn send_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.chat.is_busy {
             return;
@@ -1133,6 +1243,7 @@ impl App {
             return;
         }
         self.angle_dragging = true;
+        self.begin_session_interaction();
         let angle = toolbar::angle_at_position(self.angle_slider_bounds.get(), event.position.x);
         self.set_rotation_degrees(angle, cx);
     }
@@ -1148,6 +1259,7 @@ impl App {
         }
         if !event.dragging() {
             self.angle_dragging = false;
+            self.end_session_interaction();
             return;
         }
         let angle = toolbar::angle_at_position(self.angle_slider_bounds.get(), event.position.x);
@@ -1161,6 +1273,7 @@ impl App {
         _cx: &mut Context<Self>,
     ) {
         self.angle_dragging = false;
+        self.end_session_interaction();
     }
 
     pub(crate) fn enter_crop_mode(&mut self, cx: &mut Context<Self>) {
@@ -1267,6 +1380,7 @@ impl App {
             return;
         }
         self.exposure_dragging = true;
+        self.begin_session_interaction();
         let ev = adjust_bar::ev_at_position(self.exposure_slider_bounds.get(), event.position.x);
         self.set_exposure(ev, cx);
     }
@@ -1282,6 +1396,7 @@ impl App {
         }
         if !event.dragging() {
             self.exposure_dragging = false;
+            self.end_session_interaction();
             return;
         }
         let ev = adjust_bar::ev_at_position(self.exposure_slider_bounds.get(), event.position.x);
@@ -1295,6 +1410,7 @@ impl App {
         _cx: &mut Context<Self>,
     ) {
         self.exposure_dragging = false;
+        self.end_session_interaction();
     }
 
     /// 切换调整栏页签（不修改任何编辑参数）。
@@ -1392,6 +1508,7 @@ impl App {
             return;
         }
         self.wb_temperature_dragging = true;
+        self.begin_session_interaction();
         let temperature = white_balance_bar::temperature_at_position(
             self.wb_temperature_slider_bounds.get(),
             event.position.x,
@@ -1410,6 +1527,7 @@ impl App {
         }
         if !event.dragging() {
             self.wb_temperature_dragging = false;
+            self.end_session_interaction();
             return;
         }
         let Some(current) = self.session_params() else {
@@ -1429,6 +1547,7 @@ impl App {
         _cx: &mut Context<Self>,
     ) {
         self.wb_temperature_dragging = false;
+        self.end_session_interaction();
     }
 
     pub(crate) fn on_tint_slider_mouse_down(
@@ -1445,6 +1564,7 @@ impl App {
             return;
         }
         self.wb_tint_dragging = true;
+        self.begin_session_interaction();
         let tint = white_balance_bar::tint_at_position(
             self.wb_tint_slider_bounds.get(),
             event.position.x,
@@ -1463,6 +1583,7 @@ impl App {
         }
         if !event.dragging() {
             self.wb_tint_dragging = false;
+            self.end_session_interaction();
             return;
         }
         let Some(current) = self.session_params() else {
@@ -1482,6 +1603,7 @@ impl App {
         _cx: &mut Context<Self>,
     ) {
         self.wb_tint_dragging = false;
+        self.end_session_interaction();
     }
 
     fn on_canvas_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -1668,6 +1790,13 @@ impl App {
 
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (can_undo, can_redo) = {
+            let guard = self.lock_session();
+            match guard.as_ref() {
+                Some(session) => (session.can_undo(), session.can_redo()),
+                None => (false, false),
+            }
+        };
         let document_guard = self
             .image
             .lock()
@@ -1826,6 +1955,8 @@ impl Render for App {
             .bg(palette.background)
             .text_color(palette.text)
             .on_action(cx.listener(Self::open_image))
+            .on_action(cx.listener(Self::on_undo))
+            .on_action(cx.listener(Self::on_redo))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
             .on_mouse_move(cx.listener(Self::on_exposure_mouse_move))
@@ -1851,6 +1982,8 @@ impl Render for App {
             root = root.child(toolbar::render(
                 toolbar_mode,
                 palette,
+                can_undo,
+                can_redo,
                 self.angle_slider_bounds.clone(),
                 cx,
             ));

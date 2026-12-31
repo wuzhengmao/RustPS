@@ -4,6 +4,7 @@ use anyhow::Result;
 
 use super::crop::{Crop, Rotation, normalize_rotation, rotated_dimensions, validate_crop};
 use super::exposure::{Exposure, validate_ev};
+use super::history::EditHistory;
 use super::image::ImageDocument;
 use super::white_balance::{WhiteBalance, validate_white_balance};
 use super::ImageOperation;
@@ -40,6 +41,9 @@ impl Default for EditParams {
 pub struct EditSession {
     original: ImageDocument,
     params: EditParams,
+    history: EditHistory,
+    /// 交互（滑块拖拽）开始前的参数快照；`Some` 表示正处于交互中。
+    interaction_before: Option<EditParams>,
 }
 
 impl EditSession {
@@ -47,6 +51,8 @@ impl EditSession {
         Self {
             original,
             params: EditParams::default(),
+            history: EditHistory::with_default_limit(),
+            interaction_before: None,
         }
     }
 
@@ -58,9 +64,70 @@ impl EditSession {
         self.params
     }
 
+    pub fn history(&self) -> &EditHistory {
+        &self.history
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
+    /// 开始一次交互（如滑块拖拽）：期间多次 setter 写入合并为一条历史。
+    pub fn begin_interaction(&mut self) {
+        if self.interaction_before.is_none() {
+            self.interaction_before = Some(self.params);
+        }
+    }
+
+    /// 结束交互：参数有变化时记录一条历史。
+    pub fn end_interaction(&mut self) {
+        if let Some(before) = self.interaction_before.take() {
+            if before != self.params {
+                self.history.record(before, self.params);
+            }
+        }
+    }
+
+    /// 不在交互中时记录一次参数变化；交互中由 `end_interaction` 统一记录。
+    fn record_change(&mut self, before: EditParams) {
+        if self.interaction_before.is_none() {
+            self.history.record(before, self.params);
+        }
+    }
+
+    /// 撤销上一步参数变化（不重新记录历史）。
+    pub fn undo(&mut self) -> bool {
+        match self.history.undo(self.params) {
+            Some(previous) => {
+                self.params = previous;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 重做被撤销的参数变化（不重新记录历史）。
+    pub fn redo(&mut self) -> bool {
+        match self.history.redo(self.params) {
+            Some(next) => {
+                self.params = next;
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn set_exposure(&mut self, ev: f32) -> Result<()> {
         validate_ev(ev)?;
+        let before = self.params;
         self.params.exposure_ev = ev;
+        if self.params != before {
+            self.record_change(before);
+        }
         Ok(())
     }
 
@@ -70,8 +137,10 @@ impl EditSession {
         if (normalized - self.params.rotation_degrees).abs() < 1e-6 {
             return Ok(());
         }
+        let before = self.params;
         self.params.rotation_degrees = normalized;
         self.params.crop = None;
+        self.record_change(before);
         Ok(())
     }
 
@@ -79,7 +148,11 @@ impl EditSession {
     pub fn set_crop(&mut self, crop: Option<Crop>) -> Result<()> {
         match crop {
             None => {
+                let before = self.params;
                 self.params.crop = None;
+                if self.params != before {
+                    self.record_change(before);
+                }
                 Ok(())
             }
             Some(crop) => {
@@ -87,7 +160,11 @@ impl EditSession {
                 let (rotated_width, rotated_height) =
                     rotated_dimensions(width, height, self.params.rotation_degrees);
                 validate_crop(crop, rotated_width, rotated_height)?;
+                let before = self.params;
                 self.params.crop = Some(crop);
+                if self.params != before {
+                    self.record_change(before);
+                }
                 Ok(())
             }
         }
@@ -99,8 +176,10 @@ impl EditSession {
         if self.params.temperature_k == temperature_k && self.params.tint == tint {
             return Ok(());
         }
+        let before = self.params;
         self.params.temperature_k = temperature_k;
         self.params.tint = tint;
+        self.record_change(before);
         Ok(())
     }
 

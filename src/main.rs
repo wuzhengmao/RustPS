@@ -4,7 +4,7 @@ use anyhow::Result;
 use gpui::{AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, px, size};
 use gpui_platform::application;
 
-use rustps::app::{App, OpenImage};
+use rustps::app::{App, OpenImage, Redo, Undo};
 use rustps::mcp::RustPsServer;
 use rustps::ui::theme;
 
@@ -28,6 +28,12 @@ fn run_gui() {
         cx.bind_keys([
             KeyBinding::new("ctrl-o", OpenImage, None),
             KeyBinding::new("cmd-o", OpenImage, None),
+            KeyBinding::new("ctrl-z", Undo, None),
+            KeyBinding::new("cmd-z", Undo, None),
+            KeyBinding::new("ctrl-shift-z", Redo, None),
+            KeyBinding::new("cmd-shift-z", Redo, None),
+            KeyBinding::new("ctrl-y", Redo, None),
+            KeyBinding::new("cmd-y", Redo, None),
         ]);
         cx.on_window_closed(|cx, _window_id| {
             if cx.windows().is_empty() {

@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.0.12 | 最后更新：2026-12-31
+> 版本：v0.0.13 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -484,6 +484,37 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 
 - AI 设置页在原有 Base URL / 模型 / API Key / 获取模型列表之后新增「长期记忆」标签与单行输入框（id `ai-memory-input`，placeholder「每行一条偏好，例如：喜欢明亮通透的风格」）；输入框内容在保存 AI 设置时 trim 后保存到 `memory.json` 并立即注入控制器系统提示。
 
+### 3.12 撤销与重做（v0.0.13）
+
+- **历史模块**（`src/engine/history.rs`，纯逻辑、无 GPUI 依赖）：
+  - `pub const DEFAULT_HISTORY_LIMIT: usize = 50`
+  - `pub struct EditHistory { undo_stack: Vec<EditParams>, redo_stack: Vec<EditParams>, limit: usize }`
+  - `EditHistory::new(limit: usize) -> Self`（limit 为 0 时按 1 处理）、`with_default_limit()`（= new(DEFAULT_HISTORY_LIMIT)）
+  - `record(&mut self, before: EditParams, after: EditParams) -> bool`：`before == after` 返回 false 不记录；否则把 `before` 压入撤销栈并清空重做栈，加有序后若 `undo_stack.len() > limit` 丢弃最旧（`remove(0)` 或 `drain`），返回 true
+  - `undo(&mut self, current: EditParams) -> Option<EditParams>`：弹出撤销栈顶 `prev`，把 `current` 压入重做栈，返回 `Some(prev)`；空栈返回 `None`
+  - `redo(&mut self, current: EditParams) -> Option<EditParams>`：对称
+  - `can_undo(&self) -> bool`、`can_redo(&self) -> bool`、`undo_len(&self) -> usize`、`redo_len(&self) -> usize`、`clear(&mut self)`
+- **会话集成**（`src/engine/session.rs`）：
+  - `EditSession` 新增 `history: EditHistory`、`interaction_before: Option<EditParams>`（交互前快照；`Option` 本身表示是否处于交互中）
+  - `pub fn begin_interaction(&mut self)`：若尚未在交互中，记录 `interaction_before = Some(self.params)`
+  - `pub fn end_interaction(&mut self)`：若在交互中，取出 `interaction_before`，与当前 `params` 不同则 `history.record(before, self.params)`
+  - 现有所有写入参数的 setter（`set_exposure`、`set_rotation`、`set_crop`、`set_white_balance`，以及经由 `set_white_balance` 的 `auto_white_balance`）在参数确实改变时：若不在交互中（`interaction_before.is_none()`）调用 `history.record(before, after)`（`before` 为写入前 `params` 克隆）；在交互中只更新参数不记录，由 `end_interaction` 统一记录
+  - `pub fn undo(&mut self) -> bool`：`history.undo(self.params)` 为 `Some(prev)` 时设置 `self.params = prev` 返回 true，否则 false；`redo` 同理
+  - `pub fn can_undo(&self) -> bool`、`pub fn can_redo(&self) -> bool`、`pub fn history(&self) -> &EditHistory`
+  - `set_rotation` 在角度变化时才清空 crop；角度未变不记录（既有行为保持）
+  - 新建 `EditSession`（打开新图片）历史为空；不跨图片保留
+- **界面集成**（`src/app.rs`）：
+  - 拖拽回调：`on_exposure_slider_mouse_down`、`on_angle_slider_mouse_down`、`on_temperature_slider_mouse_down`、`on_tint_slider_mouse_down` 在已有锁内调用 `session.begin_interaction()`；对应 `*_mouse_up` 回调在已有锁内调用 `session.end_interaction()`（结束交互后参数已确定，无需重新渲染）
+  - `pub(crate) fn undo(&mut self, cx: &mut Context<Self>)` / `pub(crate) fn redo(...)`：`self.chat.is_busy` 时直接返回；锁会话调用 `session.undo()`/`session.redo()`；false 时返回且不改状态；true 时 `session.render()`，写共享 `image`、`document_revision++`；若新渲染尺寸与旧文档尺寸不同则 `self.preview.reset_view()` 并 `self.exit_crop_mode()`；`status_message` 设为 `Some("已撤销")` / `Some("已重做")`；`cx.notify()`
+  - 渲染失败（理论上不会）时 `status_message = Some(format!("撤销失败：{error}"))` 即可，不修改图像
+  - 快捷键：`src/main.rs` 的 `cx.bind_keys` 增加 `KeyBinding::new("ctrl-z", Undo, None)`、`KeyBinding::new("cmd-z", Undo, None)`、`KeyBinding::new("ctrl-shift-z", Redo, None)`、`KeyBinding::new("cmd-shift-z", Redo, None)`、`KeyBinding::new("ctrl-y", Redo, None)`、`KeyBinding::new("cmd-y", Redo, None)`；`src/app.rs` 新增动作 `Undo`、`Redo`（`gpui::actions!` 同现有 `OpenImage` 的写法）并实现 `on_undo`/`on_redo` 处理器；`on_key_down` 中若 `self.chat_input` 获得焦点（文本框编辑中）不处理（既有 escape 逻辑保持不变，不拦截文本输入内的 Ctrl+Z）
+  - 若焦点在任一文本输入框（对话输入框、会话重命名、AI 设置输入框、记忆输入框）内，快捷键交给输入框自身处理：在 `on_undo`/`on_redo` 中先判断当前焦点窗口的 focused 是否为 `self.chat_input` 或设置相关输入框，若是则不执行撤销（返回且不 `stop_propagation`）；实现方式可用 `App` 记录 `focus_handle()` 所属输入框，或由各 `TextInput` 在 `on_undo` 等动作前捕获按键（推荐：在 `TextInput` 的 `on_key_down` 中处理 `ctrl-z`/`ctrl-y` 撤销重做自身文本并 `cx.stop_propagation()`，使全局 Undo/Redo 动作不触发；`TextInput` 已有按键处理逻辑，仅需补充 undo/redo 文本栈——若实现成本高，至少保证焦点在输入框时全局动作不执行：可在 App 的 action 处理里检查 `cx.focused()` 是否等于任一输入框的 focus handle）
+- **工具栏**（`src/ui/toolbar.rs`）：
+  - `render` 签名增加 `can_undo: bool, can_redo: bool`（或从 `App` 读取 `session.can_undo()`/`can_redo()`；由 `src/app.rs` 传入）
+  - 工具栏左侧新增 `undo-button`（文本「撤销」，点击调用 `App::undo`）与 `redo-button`（文本「重做」，点击调用 `App::redo`），在可撤销/可重做时正常显示，否则 `.opacity(0.4)` 且不绑定 `on_click`
+  - 工具栏与裁剪按钮间距保持不变，最小窗口 1024px 下不溢出（新增两个按钮约 90px；当前工具栏在最小窗口有 644px 可用，请核对布局）
+
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -540,10 +571,13 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 技能工具注入条件 | 仅当控制器有技能时在工具列表追加 `use_skill`，默认仍为 7 个 MCP 工具 | 既有工具数量断言与 MCP 协议保持不变；无技能时零开销 |
 | 记忆存储 | 配置目录 `memory.json` 的 `notes` 文本，按行拆条注入系统提示 | 纯文本文件便于用户直接编辑，与 settings/sessions 同目录；无需额外依赖 |
 | 设置页记忆保存 | 随「保存 AI 设置」一并保存记忆文本，并立即 `set_memory` | 与现有保存交互一致，不新增独立按钮与分类 |
-
-
-
-
+| 撤销历史存放位置 | `EditHistory` 放在 `EditSession` 内，随参数 setter 自动记录 | AI/MCP 与手动修改共用同一历史，撤销覆盖全部来源；引擎层纯逻辑可单测 |
+| 拖拽合并方式 | `begin_interaction`/`end_interaction` 交互区间，期间 setter 不单独记历史 | 一次拖动只产生一条记录，避免每帧一条淹没历史 |
+| 撤销参数比较 | 直接比较 `EditParams` 派生 `PartialEq`（f32 精确相等） | 参数按绝对校验值写入，不累加，精确相等可靠；无需 epsilon |
+| 撤销后新编辑 | `record` 清空重做栈 | 标准编辑语义；避免重做栈与新分支不一致 |
+| 撤销与 AI 忙碌 | `is_busy` 期间忽略撤销/重做 | 避免与后台生成中的 AI 修改交错，产生难以解释的状态 |
+| 输入框内快捷键 | 文本输入框自行处理撤销重做并阻止冒泡，全局动作不触发 | 不破坏用户输入体验 |
+| 撤销历史上限 | 50 条，超过丢弃最旧 | 参数快照很小，但避免无限增长 |
 
 ---
 

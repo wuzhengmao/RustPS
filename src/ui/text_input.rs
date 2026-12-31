@@ -11,11 +11,13 @@ use gpui::{
     point, px, relative,
 };
 
+use crate::app::{Redo, Undo};
 use crate::ui::ai_settings::mask_secret;
 use crate::ui::theme::Theme;
 
 const BULLET_LEN: usize = '•'.len_utf8();
 const LINE_HEIGHT: f32 = 20.0;
+const MAX_TEXT_UNDO: usize = 50;
 
 fn floor_char_boundary(text: &str, index: usize) -> usize {
     let mut index = index.min(text.len());
@@ -58,6 +60,8 @@ fn normalize_replace_range(text: &str, range: Range<usize>) -> Range<usize> {
 pub struct TextInputState {
     pub value: String,
     pub cursor: usize,
+    undo_stack: Vec<(String, usize)>,
+    redo_stack: Vec<(String, usize)>,
 }
 
 impl TextInputState {
@@ -72,10 +76,55 @@ impl TextInputState {
     pub fn set_value(&mut self, value: &str) {
         self.value = value.to_string();
         self.cursor = self.value.len();
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
+    fn snapshot(&self) -> (String, usize) {
+        (self.value.clone(), self.cursor)
+    }
+
+    fn push_undo(&mut self) {
+        if self.undo_stack.len() >= MAX_TEXT_UNDO {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(self.snapshot());
+        self.redo_stack.clear();
+    }
+
+    /// 文本撤销：恢复上一个快照，当前内容进入重做栈。
+    pub fn undo(&mut self) -> bool {
+        let Some((value, cursor)) = self.undo_stack.pop() else {
+            return false;
+        };
+        let current = self.snapshot();
+        self.redo_stack.push(current);
+        self.value = value;
+        self.cursor = floor_char_boundary(&self.value, cursor);
+        true
+    }
+
+    /// 文本重做：恢复被撤销的内容。
+    pub fn redo(&mut self) -> bool {
+        let Some((value, cursor)) = self.redo_stack.pop() else {
+            return false;
+        };
+        let current = self.snapshot();
+        if self.undo_stack.len() >= MAX_TEXT_UNDO {
+            self.undo_stack.remove(0);
+        }
+        self.undo_stack.push(current);
+        self.value = value;
+        self.cursor = floor_char_boundary(&self.value, cursor);
+        true
     }
 
     pub fn insert(&mut self, text: &str) {
         self.normalize_cursor();
+        if text.is_empty() {
+            return;
+        }
+        self.push_undo();
         let start = self.cursor;
         self.value.insert_str(start, text);
         self.cursor = start + text.len();
@@ -86,6 +135,7 @@ impl TextInputState {
         if self.cursor == 0 {
             return;
         }
+        self.push_undo();
         let previous = self.value[..self.cursor]
             .char_indices()
             .next_back()
@@ -100,6 +150,7 @@ impl TextInputState {
         let Some(character) = self.value[self.cursor..].chars().next() else {
             return;
         };
+        self.push_undo();
         let next = self.cursor + character.len_utf8();
         self.value.replace_range(self.cursor..next, "");
     }
@@ -132,6 +183,9 @@ impl TextInputState {
     }
 
     pub fn clear(&mut self) {
+        if !self.value.is_empty() {
+            self.push_undo();
+        }
         self.value.clear();
         self.cursor = 0;
     }
@@ -143,6 +197,7 @@ impl TextInputState {
     /// 替换指定范围；越界自动 clamp，非字符边界放宽到字符边界或按空范围处理，永不 panic。
     pub fn replace_range(&mut self, range: Range<usize>, text: &str) {
         let normalized = normalize_replace_range(&self.value, range);
+        self.push_undo();
         self.value.replace_range(normalized.clone(), text);
         self.cursor = (normalized.start + text.len()).min(self.value.len());
     }
@@ -342,6 +397,36 @@ impl TextInput {
         cx.notify();
     }
 
+    fn apply_text_undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.disabled && self.state.undo() {
+            self.marked_range = None;
+            self.last_layout = None;
+            self.notify_changed(window, cx);
+        }
+    }
+
+    fn apply_text_redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.disabled && self.state.redo() {
+            self.marked_range = None;
+            self.last_layout = None;
+            self.notify_changed(window, cx);
+        }
+    }
+
+    fn on_undo_action(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.disabled {
+            self.apply_text_undo(window, cx);
+        }
+        cx.stop_propagation();
+    }
+
+    fn on_redo_action(&mut self, _: &Redo, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.disabled {
+            self.apply_text_redo(window, cx);
+        }
+        cx.stop_propagation();
+    }
+
     fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -362,6 +447,27 @@ impl TextInput {
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.disabled {
             return;
+        }
+        let keystroke = &event.keystroke;
+        let primary_modifier = keystroke.modifiers.control || keystroke.modifiers.platform;
+        if primary_modifier && !keystroke.modifiers.alt {
+            match keystroke.key.as_str() {
+                "z" | "Z" => {
+                    if keystroke.modifiers.shift {
+                        self.apply_text_redo(window, cx);
+                    } else {
+                        self.apply_text_undo(window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                "y" | "Y" => {
+                    self.apply_text_redo(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => {}
+            }
         }
         match event.keystroke.key.as_str() {
             "enter" | "return" => {
@@ -790,6 +896,8 @@ impl Render for TextInput {
             .key_context("TextInput")
             .focus(move |style| style.border_color(palette.accent))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_action(cx.listener(Self::on_undo_action))
+            .on_action(cx.listener(Self::on_redo_action))
             .on_key_down(cx.listener(Self::on_key_down))
             .child(TextElement { input: cx.entity() });
         if let Some(group) = &self.group {
