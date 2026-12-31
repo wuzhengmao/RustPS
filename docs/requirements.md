@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.5 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.2.6 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -746,6 +746,49 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - **参数与工具**：`params` JSON 增加 `"face_shape": {"slim_face":…,"big_eyes":…,"slim_nose":…,"chin":…}`；新增 `adjust_face_shape` 工具（四个字段必填 f32），校验失败返回「脸型调整失败：{error}」，成功返回 `before`/`after`；未打开图片沿用既有 NO_IMAGE 错误；系统提示补充 `adjust_face_shape` 一句。
 - **界面**：调整栏新增页签「脸型」（id `adjust-tab-face`，位于「美颜」之后第 11 位）；所有页签按钮内边距由 2px 改为 0px（`px_0()`）：页签总宽 `10×30 + 44 + 10×4 = 384`，脸型页签内容 `2×(28 + 4 + 28 + 4 + 36) + 8 = 208`，总宽 `32 + 384 + 12 + 208 = 636 ≤ 644`。脸型页签三行布局（112px）：第 1 行瘦脸（`face-slim-slider`/`face-slim-value`）与大眼（`face-eyes-slider`/`face-eyes-value`）；第 2 行瘦鼻（`face-nose-slider`/`face-nose-value`）与下巴（`face-chin-slider`/`face-chin-value`）；第 3 行「重置」（`face-reset`）。滑块轨道 28px、数值宽 36px；步进 0.05；数值格式：瘦脸/大眼/瘦鼻为 `0.00`，下巴为 `0.00`/`+0.50`/`-0.25`；拖动与历史合并规则同其它滑块；重置归零并记一条历史，状态提示「已重置脸型」。最小窗口下页签与内容总宽不超过预览列宽。
 
+### 2.32 界面与交互梳理（v0.2.6）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-UI-01 | 显式保存 | 标题栏新增保存按钮（有图时显示），点击弹出另存为对话框；不自动保存；Ctrl/Cmd+S 触发 | P0 |
+| F-UI-02 | 标题栏整合 | 撤销/重做图标按钮移至标题栏左侧；移除顶部工具条与「历史」按钮及历史面板 | P0 |
+| F-UI-03 | 左侧分类栏 | 左侧图标分类栏（基础/调色/细节/人像/区域/修复/裁剪）+ 类别面板（宽 340），编辑控件全部迁入左侧栏 | P0 |
+| F-UI-04 | 模式与面板 | 裁剪/修复/区域类别进入对应画布模式，面板展示确认/取消与提示；普通类别面板内为子页签+控件 | P0 |
+| F-UI-05 | 视觉统一 | 标题栏与分类栏统一为图形按钮或图形+文字，统一样式与 hover，去掉重复按钮 | P1 |
+
+**界面与交互梳理（v0.2.6）**
+
+- **显式保存（F-UI-01）**：
+  - 不自动保存、不写原文件；用户预览满意后手动保存当前渲染结果。
+  - 纯函数（`src/ui/save.rs`）：`suggested_save_name(original_name: &str) -> String`：取文件名主干（去掉最后一个扩展名，空主干用 `image`），返回 `{stem}-edited.png`。示例：`photo.jpg` → `photo-edited.png`、`photo` → `photo-edited.png`、`a.b.png` → `a.b-edited.png`、`.hidden` → `.hidden-edited.png`。`save_dialog_defaults(original_path: Option<&Path>, fallback_dir: &Path) -> (PathBuf, String)`：目录 = 原图父目录（非空）否则 `fallback_dir`；名称 = `suggested_save_name(原图文件名或 "image")`。无原图路径时默认名 `image-edited.png`。
+  - 引擎（`src/engine/image.rs`）：新增 `pub fn save_rgba(image: &RgbaImage, path: &Path) -> Result<(), String>`：扩展名为 `jpg`/`jpeg`（忽略大小写）时以 RGB 保存（丢弃 alpha），其它扩展名按 RGBA 保存；失败消息「保存图片失败：{error}」。`src/mcp/executor.rs` 的 `save_rendered_image` 改为调用它（行为与既有测试一致）。失败消息「保存图片失败：{error}」。
+  - App：保存按钮 `titlebar-save`（无图时不显示）；无图不弹框；点击或 Ctrl/Cmd+S 调 `save_image_dialog(window, cx)`：通过 `cx.prompt_for_new_path(&dir, Some(&name))` 询问路径（取消静默）；选定后在后台线程 `session.render()` + `save_rgba`；成功状态栏「已保存到 {path}」，失败「保存失败：{error}」；不修改原图，不更改当前文档的 path/name。
+  - 快捷键：`src/main.rs` 的 `bind_keys` 增加 `ctrl-s` 与 `cmd-s` → `SaveImage` action；`App` 根元素绑定 `.on_action(cx.listener(Self::on_save_image))`。
+- **标题栏（F-UI-02）**：
+  - 左组：应用图标(18px)、标题（截断）、撤销 `titlebar-undo`、重做 `titlebar-redo`（32×32 图标按钮，内联 SVG 左/右弯箭头；不可用时 opacity 0.4 且不绑定点击）；中间拖拽区；右组：打开 `titlebar-open`（图标按钮）、保存 `titlebar-save`（图标按钮，仅 `has_image` 时显示）、设置 `titlebar-settings`（图标按钮）、窗口最小化/最大化/关闭（保持原样）。
+  - `title_bar::render(title: &str, palette: &'static Theme, is_maximized: bool, has_image: bool, can_undo: bool, can_redo: bool, cx: &mut Context<App>)`。
+  - 移除 `history-button` 按钮、`src/ui/history_panel.rs` 模块与 App 的 `history_open` 字段及 `toggle_history`/`close_history`/`jump_to_history` 渲染路径（引擎层 `EditSession::history_entries/history_index/jump_to` 保留，不删）。Esc 顺序：设置 → 裁剪 → 擦除 → 区域。
+  - 移除顶部工具条那一排按钮：App 不再渲染 `toolbar::render`；原工具条中的按钮与控件迁入左侧面板（见下）。
+- **左侧分类栏（F-UI-03）**：新增 `src/ui/sidebar.rs`：
+  - 常量：`pub const SIDEBAR_RAIL_WIDTH: f32 = 68.0`、`pub const SIDEBAR_PANEL_WIDTH: f32 = 340.0`。
+  - `pub enum SidebarCategory { Basic, Color, Detail, Portrait, Region, Repair, Crop }`（derive Debug, Clone, Copy, PartialEq, Eq）。
+  - `SidebarCategory::ALL: [SidebarCategory; 7]`，顺序 Basic, Color, Detail, Portrait, Region, Repair, Crop。
+  - `id()`：basic / color / detail / portrait / region / repair / crop；`label()`：基础 / 调色 / 细节 / 人像 / 区域 / 修复 / 裁剪。
+  - `tabs(self) -> &'static [AdjustTab]`：Basic → `[Exposure, WhiteBalance, Tone]`；Color → `[Filter, Levels, Curve]`；Detail → `[Detail]`；Portrait → `[Cutout, Beauty, Face]`；Region/Repair/Crop → 空。`default_tab(self) -> Option<AdjustTab>`：`tabs().first().copied()`。
+  - `pub fn category_for_tab(tab: AdjustTab) -> SidebarCategory`：Exposure/WhiteBalance/Tone → Basic；Filter/Levels/Curve → Color；Detail → Detail；Cutout/Beauty/Face → Portrait；Region → Region。
+  - `pub fn category_button_id(category: SidebarCategory) -> String`：`sidebar-cat-{id}`。
+  - `pub fn render_rail(active: SidebarCategory, palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement`：垂直 7 个类别按钮（宽 68、高 60，内联 SVG 图标 20px + 文字 `text_xs`），选中项背景 `surface`、图标与文字 `accent` 色并带左侧 2px 指示条；点击调用 `App::select_sidebar_category(category, cx)`。
+  - `pub fn panel(content: impl IntoElement, palette: &'static Theme) -> impl IntoElement`：宽 340、全高、`bg(palette.panel)`、右边框 `border_r_1`、`p_3`、`flex_col`、`gap_2`、`overflow_hidden`。
+  - App 状态：`sidebar_category: SidebarCategory`（默认 Basic）；`select_sidebar_category(category, cx)`：Crop → `enter_crop_mode`；Repair → `enter_erase_mode`；Region → `enter_region_mode`；其余退出三种模式，设置 `sidebar_category`，把 `adjust_tab` 设为该类别默认页签（若当前页签不属于该类别）。进入模式时 `sidebar_category` 同步设为对应类别以高亮。
+  - 布局：body 行 = 左栏（rail + 面板，仅 `document.is_some()` 时显示）+ 预览列（画布，移除底部 adjust 栏）+ 聊天面板（380 宽）。最小窗口 1024 下 `1024 - 68 - 340 - 380 = 236px` 留给预览。
+- **面板内容（F-UI-04）**：
+  - 普通类别（Basic / Color / Detail / Portrait）：面板顶部为类别子页签按钮（沿用现有 id `adjust-tab-exposure`/`adjust-tab-white-balance`/`adjust-tab-filter`/`adjust-tab-levels`/`adjust-tab-curve`/`adjust-tab-detail`/`adjust-tab-cutout`/`adjust-tab-tone`/`adjust-tab-beauty`/`adjust-tab-face`，点击 `App::set_adjust_tab`），下方为对应控件（复用现有各 bar 的 `render`）；控件应在 340 宽面板内完整显示（曝光行按面板宽度调整轨道/数值宽度即可，不改 `EXPOSURE_MIN_EV/MAX_EV/STEP` 与纯函数）。
+  - 裁剪类别：旋转控件（`toolbar-rotate-ccw`「↺ 90°」、`toolbar-rotate-cw`「↻ 90°」、`toolbar-rotate-180`「180°」、角度滑块 `toolbar-angle-slider` 与角度数值）、裁剪比例按钮（id `toolbar-ratio-free`/`toolbar-ratio-square`/`toolbar-ratio-four-three`/`toolbar-ratio-sixteen-nine`/`toolbar-ratio-three-two`）、确认 `toolbar-crop-confirm`「确认裁剪」、取消 `toolbar-crop-cancel`「取消」、提示「在画布上拖拽选择裁剪区域」。按钮在 340 宽面板内自动换行或不溢出。
+  - 修复类别：提示「在画布上拖拽选择要擦除的区域」、确认 `toolbar-erase-confirm`「确认擦除」、取消 `toolbar-erase-cancel`。
+  - 区域类别：区域控件（`region_bar::render`）、提示「在画布上拖拽选择区域」、确认 `toolbar-region-confirm`「确认区域」、取消 `toolbar-region-cancel`。
+  - 原工具条按钮的 id 与行为保持不变（`enter_crop_mode`/`enter_erase_mode`/`enter_region_mode`/`set_crop_ratio`/旋转/角度滑块等）。
+- **视觉统一（F-UI-05）**：标题栏图标按钮 32×32、圆角 `rounded_md`、hover `surface`；分类栏选中高亮；面板子页签为圆角小按钮；去掉重复按钮（顶部工具条整排移除）；不新增第三方依赖；不联网。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -817,9 +860,10 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.2 | 人脸定位与美颜基础设施（本机 ONNX 推理、人脸检测/关键点、人像/皮肤蒙版、detect_faces 工具） | 已完成 |
 | v0.2.3 | 肤质美颜（磨皮、美白、肤色、祛斑祛痘、一键美颜） | 已完成 |
 | v0.2.4 | 修复：SSE 流式帧容错与服务端错误透传、Windows 任务栏图标资源 ID | 已完成 |
-| v0.2.5 | 脸型五官（基于关键点的液化变形、调整栏脸型页签、adjust_face_shape 工具） | 进行中 |
-| v0.2.6 | 美体（瘦身/瘦腰/瘦腿/长腿等） | |
-| v0.2.7 | 妆容与立体、背景虚化 | |
-| v0.2.8 | 美颜配方与一键套用 | |
+| v0.2.5 | 脸型五官（基于关键点的液化变形、调整栏脸型页签、adjust_face_shape 工具） | 已完成 |
+| v0.2.6 | 界面与交互梳理（显式保存、标题栏整合、左侧分类栏与图标化面板） | 已完成 |
+| v0.2.7 | 美体（瘦身/瘦腰/瘦腿/长腿等） | |
+| v0.2.8 | 妆容与立体、背景虚化 | |
+| v0.2.9 | 美颜配方与一键套用 | |
 | v0.3.0 | 批量操作与收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

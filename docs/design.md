@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.5 | 最后更新：2026-12-31
+> 版本：v0.2.6 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -954,6 +954,48 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **拖动**：四个滑块按下设置 dragging 并 `begin_session_interaction`，移动更新对应参数（`..current.face_shape` 保留其它字段）；松开或 `!event.dragging()` 时 `end_session_interaction`；历史合并规则同其它滑块。
 - **按钮**：重置归零并记一条历史，状态提示「已重置脸型」。
 
+### 3.30 界面与交互梳理（v0.2.6）
+
+- **保存辅助模块**（`src/ui/save.rs`，新文件，纯函数）：
+  - `pub fn suggested_save_name(original_name: &str) -> String`：按 §2.32 规则取主干并返回 `{stem}-edited.png`（`photo.jpg` → `photo-edited.png`、`photo` → `photo-edited.png`、`a.b.png` → `a.b-edited.png`、`.hidden` → `.hidden-edited.png`）
+  - `pub fn save_dialog_defaults(original_path: Option<&std::path::Path>, fallback_dir: &std::path::Path) -> (std::path::PathBuf, String)`：目录 = 原图父目录（非空）否则 `fallback_dir`；名称 = `suggested_save_name(原图文件名或 "image")`
+- **引擎保存函数**（`src/engine/image.rs`）：新增 `pub fn save_rgba(image: &image::RgbaImage, path: &std::path::Path) -> Result<(), String>`：扩展名 `jpg`/`jpeg`（忽略大小写）时转 `to_rgb8()` 保存，其它扩展名按 RGBA 保存；错误消息「保存图片失败：{error}」；`src/engine/mod.rs` 导出 `save_rgba`；`src/mcp/executor.rs` 的 `save_rendered_image` 改调 `crate::engine::save_rgba`（保持既有 MCP 保存行为与错误文案）。
+- **左侧分类栏模块**（`src/ui/sidebar.rs`，新文件）：
+  - 常量：`pub const SIDEBAR_RAIL_WIDTH: f32 = 68.0`、`pub const SIDEBAR_PANEL_WIDTH: f32 = 340.0`
+  - `pub enum SidebarCategory { Basic, Color, Detail, Portrait, Region, Repair, Crop }`（derive `Debug, Clone, Copy, PartialEq, Eq`）；`SidebarCategory::ALL: [SidebarCategory; 7]`
+  - `id(&self) -> &'static str`（basic/color/detail/portrait/region/repair/crop）、`label(&self) -> &'static str`（基础/调色/细节/人像/区域/修复/裁剪）、`tabs(self) -> &'static [AdjustTab]`（Basic → `[AdjustTab::Exposure, AdjustTab::WhiteBalance, AdjustTab::Tone]`；Color → `[Filter, Levels, Curve]`；Detail → `[Detail]`；Portrait → `[Cutout, Beauty, Face]`；Region/Repair/Crop → `&[]`）、`default_tab(self) -> Option<AdjustTab>`
+  - `pub fn category_for_tab(tab: AdjustTab) -> SidebarCategory`（Exposure/WhiteBalance/Tone→Basic；Filter/Levels/Curve→Color；Detail→Detail；Cutout/Beauty/Face→Portrait；Region→Region）
+  - `pub fn category_button_id(category: SidebarCategory) -> String`：`sidebar-cat-{id}`
+  - `pub fn render_rail(active: SidebarCategory, palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement`：垂直 7 个类别按钮（宽 68、高 60、图标 20px 内联 SVG + 文字 `text_xs`），选中项 `surface` 背景、`accent` 图标/文字与左侧 2px 指示条；点击调 `App::select_sidebar_category(category, cx)`
+  - `pub fn panel(content: impl IntoElement, palette: &'static Theme) -> impl IntoElement`：宽 340、全高、`bg(palette.panel)`、`border_r_1`、`p_3`、`flex_col`、`gap_2`、`overflow_hidden`
+- **标题栏**（`src/ui/title_bar.rs`）：`pub fn render(title: &str, palette: &'static Theme, is_maximized: bool, has_image: bool, can_undo: bool, can_redo: bool, cx: &mut Context<App>) -> impl IntoElement`；左组 = `app_icon::render(18)` + 标题（`min_w(0)` 截断）+ `titlebar-undo`（历史按钮样式 32×32 图标按钮，内联 SVG 左弯箭头，`can_undo=false` 时 opacity 0.4 不绑点击）+ `titlebar-redo`（右弯箭头，`can_redo` 同理）；中间 drag 区；右组 = `titlebar-open`（图标按钮）、`titlebar-save`（图标按钮，仅 `has_image` 时渲染，点击 `App::save_image_dialog(cx)`）、`titlebar-settings`（图标按钮）、窗口三按钮保持不变（`window-minimize`/`window-maximize`/`window-close`）。按钮 32×32、`rounded_md`、hover `surface`（或 `accent`）。
+- **App 状态与行为**（`src/app.rs`）：
+  - 删除 `history_open` 字段与 `toggle_history`/`close_history`/`jump_to_history`、history 面板渲染与 Esc 里的 history 分支；删除顶部 `toolbar::render` 调用与 `history_panel` 导入；`src/ui/history_panel.rs` 删除（`src/ui/mod.rs` 移除 `pub mod history_panel;`）；引擎 `EditSession::history_entries/history_index/jump_to` 保留。
+  - 新增字段 `sidebar_category: SidebarCategory`（默认 `SidebarCategory::Basic`）；方法 `select_sidebar_category(category, cx)`：`Crop` → `enter_crop_mode`（并把 `sidebar_category = Crop`）；`Repair` → `enter_erase_mode`；`Region` → `enter_region_mode`；其它 → 退出三种模式（`exit_crop_mode`/`cancel_erase`/`exit_region_mode`）并设置 `sidebar_category = category`，若当前 `adjust_tab` 不在 `category.tabs()` 则设为 `category.default_tab()`（若有）。
+  - 退出裁剪/擦除/区域模式时把 `sidebar_category` 复位到 `Basic`（或保持上次普通类别；约束：退出模式后左栏不得停留在 Crop/Repair/Region 高亮且面板有内容——复位到 `Basic` 最简单，且 `adjust_tab` 保持/设为该类别默认）。进入模式时 `sidebar_category` 同步为对应类别。
+  - `save_image_dialog(cx)` 与 `on_save_image(cx)`：无图置状态「尚未打开图片」并返回（不弹框）；有图调用 `save_dialog_defaults` 得到 (dir, name)，`window.prompt_for_new_path(&dir, Some(&name))`，取消静默；后台线程 `session.render()` + `save_rgba`；成功状态栏「已保存到 {path}」，失败「保存失败：{error}」；不改变原图与文档 path/name；完成后 `cx.notify()`。
+  - `src/main.rs`：`bind_keys` 增加 `KeyBinding::new("ctrl-s", SaveImage, None)` 与 `KeyBinding::new("cmd-s", SaveImage, None)`；`actions!(rustps, [OpenImage, SaveImage, Undo, Redo])`；根元素 `.on_action(cx.listener(Self::on_save_image))`。
+  - 布局（render）：`root = div().flex().flex_col().child(title_bar)`（若 document 有图 → body 行：`sidebar::render_rail` + `sidebar::panel(panel_content, palette)` + 预览列（画布；不再渲染 adjust_bar）+ 聊天面板）→ status_bar →（覆盖层 settings）；无图时 body 仅预览列占位 + 聊天面板（无左栏）。
+- **面板内容**（`src/ui/adjust_bar.rs` 复用 + `src/ui/toolbar.rs` 改造）：
+  - `adjust_bar`：保留 `AdjustTab` 与全部纯函数/常量、各页签控件；`render` 改为供左栏面板使用的竖向布局函数（例如 `pub fn render_panel(category: SidebarCategory, tab: AdjustTab, …同现有参数…, palette, 各 bounds, cx) -> impl IntoElement`）：顶部渲染 `category.tabs()` 中的子页签按钮（沿用 id `adjust-tab-*`、点击 `App::set_adjust_tab`），下方渲染 `tab` 对应控件；控件在 340 宽内完整显示（曝光行 `SLIDER_WIDTH`/`TRACK_WIDTH` 可缩小到适配面板，如滑块宽 180、数值宽 60）。`ADJUST_BAR_HEIGHT`/`LEVELS_BAR_HEIGHT` 等常量保持不变（既有测试依赖）。
+  - `toolbar`：保留 `angle_from_fraction`/`fraction_from_angle`/`format_angle` 三个纯函数（既有 `tests/ui_toolbar_test.rs`）；`ToolbarMode` 合并为 `pub enum ToolbarMode { Normal, Crop { ratio: CropRatio }, Erase, Region }` 或等价；新增/改造出 `pub fn render_panel(mode: ToolbarMode, rotation_degrees: f32, palette: &'static Theme, angle_slider_bounds: Rc<Cell<Bounds<Pixels>>>, cx: &mut Context<App>) -> impl IntoElement`（或拆为 crop_panel/erase_panel/region_panel）在左栏面板内渲染：裁剪 = 旋转按钮+角度滑块+数值+比例按钮+确认/取消+提示；Erase = 提示+确认擦除+取消；Region = 提示+确认区域+取消；按钮 ids 与行为保持不变（`toolbar-rotate-ccw/cw/180`、`toolbar-angle-slider`、`toolbar-ratio-*`、`toolbar-crop-confirm`、`toolbar-crop-cancel`、`toolbar-erase-confirm`、`toolbar-erase-cancel`、`toolbar-region-confirm`、`toolbar-region-cancel`）。App 在左栏面板按 `crop_mode/erase_mode/region_mode` 分支调用；普通类别时调用 `adjust_bar::render_panel`。
+  - 区域类别面板：`region_bar::render(layer, index, palette, exposure_bounds, feather_bounds, cx)` + 提示 + 确认区域/取消 + （切换图层等原有控件）；当 `region_mode` 为 false 但 `sidebar_category == Region` 时也必须正常显示（进入 Region 类别即进入区域模式，因此两者一致）。
+- **测试**：新增 `tests/ui_sidebar_test.rs`（5 个）与 `tests/save_helpers_test.rs`（3 个）；lead 预删 `tests/ui_history_panel_test.rs`（2 个，历史面板移除）。CC 不得修改其它既有测试。
+
+### 4.22 左侧分类栏与面板交互（v0.2.6）
+
+- **总体布局**：窗口自上而下 = 标题栏（40px）→ body 行（左栏 + 预览列 + 聊天面板 380px）→ 状态栏；不再有顶部工具条与底部调整栏。左栏 = 图标轨道（68px）+ 类别面板（340px），仅打开图片后显示；最小窗口 1024 下预览列 `1024 - 68 - 340 - 380 = 236px`。
+- **标题栏**：左组：应用图标（18px）、标题、撤销图标按钮（`titlebar-undo`）、重做图标按钮（`titlebar-redo`）；右组：打开（`titlebar-open`）、保存（`titlebar-save`，有图时）、设置（`titlebar-settings`）、窗口控制三按钮；按钮 32×32、圆角、hover 高亮；不可用的撤销/重做灰显（opacity 0.4）且不响应点击。
+- **分类栏轨道**：7 个类别自上而下 = 基础 / 调色 / 细节 / 人像 / 区域 / 修复 / 裁剪，每项 68×60，内联 SVG 图标 20px + 中文标签 `text_xs`，选中项 accent 高亮 + 左侧指示条；点击类型进入对应面板（裁剪/修复/区域同时进入画布模式，其它类别退出模式）。
+- **类别面板**：
+  - 基础：子页签 曝光 / 白平衡 / 影调（默认曝光）；调色：滤镜 / 色阶 / 曲线（默认滤镜）；细节：细节（无子页签）；人像：抠图 / 美颜 / 脸型（默认抠图）。子页签保留原 id `adjust-tab-*`。
+  - 裁剪：旋转区间（↺ 90°、↻ 90°、180°）、角度滑块与数值、5 个比例按钮（自由/1:1/4:3/16:9/3:2）、确认裁剪/取消、提示「在画布上拖拽选择裁剪区域」。
+  - 修复：提示「在画布上拖拽选择要擦除的区域」、确认擦除/取消。
+  - 区域：区域图层/形状/曝光/羽化控件、提示「在画布上拖拽选择区域」、确认区域/取消。
+  - 控件允许在面板宽度内换行/紧凑排布，但不得溢出 340px；面板内部可滚动或恰好容纳（推荐恰好容纳）。
+- **保存**：标题栏保存按钮或 Ctrl/Cmd+S → 另存为对话框（默认目录 = 原图目录、默认名 `{原名主干}-edited.png`）；取消不提示；保存成功状态栏「已保存到 {path}」，失败「保存失败：{error}」；不自动保存、不覆盖原图除非用户选择原路径。
+- **撤销/重做**：标题栏撤销/重做图标按钮可点击，不可用时灰显无响应；Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z、Ctrl/Cmd+Y 保持；历史面板与历史按钮移除，Esc 顺序为 设置 → 裁剪 → 擦除 → 区域。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -1086,6 +1128,12 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | SSE 控制帧忽略而非报错 | `choices` 为空数组或 `null` 的帧直接跳过 | OpenAI 兼容网关普遍在流尾发 usage-only 帧；按错误处理会中断本已成功的流 |
 | 流式 `error` 载荷透传 | 载荷含 `error` 时报「LLM 流式响应错误：{摘要}」（截断 200 字符） | 服务端以 200 + 错误帧返回时（如不支持图片输入）用户能看到真实原因而不是解析错误 |
 | 图片失败提示只做文案追加 | `vision::failure_hint` 纯函数 + `app.rs` 对错误 `map_err` | 不改动控制流与历史、可离线单测；网络类错误不误导为视觉问题 |
+| 显式保存而非自动保存 | 标题栏保存按钮 + Ctrl/Cmd+S 弹另存为对话框，默认名 `{stem}-edited.png`，不写原图 | 用户预览满意后再保存，避免误覆盖原图；与主流修图软件一致 |
+| 保存实现复用 | 新增 `engine::save_rgba`，MCP 保存与界面保存共用 | 保存行为与 JPEG 转换规则一致，避免两处漂移 |
+| 编辑控件迁入左侧栏 | 左侧图标轨道（68px）+ 类别面板（340px），类别 = 基础/调色/细节/人像/区域/修复/裁剪 | 按钮分组精简、与醒图/美图秀秀等修图软件一致；去除顶部工具条与底部调整栏的分散布局 |
+| 撤销/重做放入标题栏、移除历史面板 | 标题栏图标按钮 `titlebar-undo`/`titlebar-redo`；移除 `history_panel` 与 `history_open` | 用户明确要求 undo/redo 放最上面、历史不需要；引擎历史数据保留供后续扩展 |
+| 模式操作进入类别面板 | 裁剪/修复/区域类别同时进入对应画布模式，确认/取消与提示在面板内 | 左侧类别与画布模式状态一致，避免顶部工具条再单独占一行 |
+| 保存路径选择 API | 使用 GPUI 内置 `prompt_for_new_path`，不引入 rfd 等依赖 | 无新增依赖、跨平台行为与打开对话框一致 |
 
 ---
 
@@ -1098,3 +1146,4 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - 命名规范：Rust 标准 snake_case，类型 PascalCase
 - 测试不得访问外网；涉及 HTTP 的测试一律使用 `127.0.0.1` 上的假服务
 - API Key 不写入日志、不打印到终端或测试输出
+- 开发/测试构建使用 `[profile.dev] debug = 0`（见 `Cargo.toml`）：每个集成测试会链接 gpui/tract 等依赖，debug=2 时单个测试二进制约 540MB，全量测试会占用数十 GB 磁盘；版本号变化会让测试二进制 hash 失效，验收后可清理 `target/debug/build/rustps` 旧产物

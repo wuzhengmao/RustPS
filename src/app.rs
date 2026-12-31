@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
@@ -7,9 +8,10 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use gpui::prelude::*;
 use gpui::{
-    Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
-    MouseExitEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Point, Pixels, Render,
-    RenderImage, ScrollDelta, ScrollEvent, Subscription, WeakEntity, Window, actions, div, px,
+    AnyElement, Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Point,
+    Pixels, Render, RenderImage, ScrollDelta, ScrollEvent, Subscription, WeakEntity, Window,
+    actions, div, px,
 };
 
 use crate::chat_sessions::{
@@ -31,16 +33,18 @@ use crate::settings::{
 use crate::ui::ai_settings::AiSettingsDraft;
 use crate::ui::chat::{self, ChatState};
 use crate::ui::crop_tool::{self, CropRatio};
+use crate::ui::save as save_helpers;
 use crate::ui::settings as settings_ui;
 pub use crate::ui::settings::SettingsCategory;
+use crate::ui::sidebar::{self, SidebarCategory};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
 use crate::ui::{
-    adjust_bar, beauty_bar, curve_bar, cutout_bar, detail_bar, face_shape_bar, history_panel,
-    levels_bar, preview, region_bar, status_bar, title_bar, tone_bar, toolbar, white_balance_bar,
+    adjust_bar, beauty_bar, curve_bar, cutout_bar, detail_bar, face_shape_bar, levels_bar,
+    preview, region_bar, status_bar, title_bar, tone_bar, toolbar, white_balance_bar,
 };
 
-actions!(rustps, [OpenImage, Undo, Redo]);
+actions!(rustps, [OpenImage, SaveImage, Undo, Redo]);
 
 const APP_NAME: &str = "RustPS";
 #[cfg(target_os = "linux")]
@@ -176,7 +180,7 @@ pub struct App {
     settings: Settings,
     system_dark: bool,
     settings_open: bool,
-    history_open: bool,
+    sidebar_category: SidebarCategory,
     titlebar_drag_origin: Option<Point<Pixels>>,
     _appearance_subscription: Option<Subscription>,
 }
@@ -414,7 +418,7 @@ impl App {
             settings,
             system_dark,
             settings_open: false,
-            history_open: false,
+            sidebar_category: SidebarCategory::Basic,
             titlebar_drag_origin: None,
             _appearance_subscription: None,
         }
@@ -473,18 +477,6 @@ impl App {
 
     pub(crate) fn close_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = false;
-        cx.notify();
-    }
-
-    /// 切换历史面板的开关；不因对话忙碌而拒绝。
-    pub(crate) fn toggle_history(&mut self, cx: &mut Context<Self>) {
-        self.history_open = !self.history_open;
-        cx.notify();
-    }
-
-    /// 关闭历史面板。
-    pub(crate) fn close_history(&mut self, cx: &mut Context<Self>) {
-        self.history_open = false;
         cx.notify();
     }
 
@@ -865,28 +857,6 @@ impl App {
         self.finish_history_step(rendered, "已重做", cx);
     }
 
-    /// 跳转到指定历史条目并刷新预览；对话生成中忽略。
-    pub(crate) fn jump_to_history(&mut self, index: usize, cx: &mut Context<Self>) {
-        if self.chat.is_busy {
-            return;
-        }
-        let (rendered, label) = {
-            let mut guard = self.lock_session();
-            let Some(session) = guard.as_mut() else {
-                return;
-            };
-            let entries = session.history_entries();
-            let Some(label) = entries.get(index).map(|entry| entry.label.clone()) else {
-                return;
-            };
-            if !session.jump_to(index) {
-                return;
-            }
-            (session.render(), label)
-        };
-        self.finish_history_step(rendered, &format!("已跳转到「{label}」"), cx);
-    }
-
     fn on_undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         if self.input_focused(window, cx) {
             return;
@@ -899,6 +869,68 @@ impl App {
             return;
         }
         self.redo(cx);
+    }
+
+    fn on_save_image(&mut self, _: &SaveImage, window: &mut Window, cx: &mut Context<Self>) {
+        self.save_image_dialog(window, cx);
+    }
+
+    /// 显式另存为：无图时只提示不弹框；有图时询问路径并在后台渲染、保存当前结果。
+    pub(crate) fn save_image_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_session() {
+            self.status_message = Some("尚未打开图片".to_string());
+            cx.notify();
+            return;
+        }
+        let original_path = self
+            .lock_session()
+            .as_ref()
+            .and_then(|session| session.original().path.clone());
+        let fallback_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let (dir, name) = save_helpers::save_dialog_defaults(original_path.as_deref(), &fallback_dir);
+        let prompt = cx.prompt_for_new_path(&dir, Some(&name));
+        let session = Arc::clone(&self.session);
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match prompt.await {
+                Ok(Ok(Some(path))) => path,
+                Ok(Ok(None)) | Err(_) => return,
+                Ok(Err(error)) => {
+                    let message = format!("保存失败：{error:#}");
+                    this.update_in(cx, |app, _window, cx| {
+                        app.status_message = Some(message);
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            let save_path = path.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let rendered = {
+                        let guard = session
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        let Some(session) = guard.as_ref() else {
+                            return Err("尚未打开图片".to_string());
+                        };
+                        session.render()
+                    };
+                    crate::engine::save_rgba(&rendered.pixels, &save_path)
+                })
+                .await;
+            let message = match result {
+                Ok(()) => format!("已保存到 {}", path.display()),
+                Err(error) => format!("保存失败：{error}"),
+            };
+            this.update_in(cx, |app, _window, cx| {
+                app.status_message = Some(message);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub(crate) fn send_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1101,6 +1133,60 @@ impl App {
         self.face_eyes_dragging = false;
         self.face_nose_dragging = false;
         self.face_chin_dragging = false;
+        self.reset_sidebar_after_mode_exit();
+    }
+
+    /// 退出裁剪/修复/区域模式后，若左栏仍停留在模式类别则复位到「基础」。
+    fn reset_sidebar_after_mode_exit(&mut self) {
+        if matches!(
+            self.sidebar_category,
+            SidebarCategory::Crop | SidebarCategory::Repair | SidebarCategory::Region
+        ) {
+            self.sidebar_category = SidebarCategory::Basic;
+            if let Some(tab) = SidebarCategory::Basic.default_tab() {
+                self.adjust_tab = tab;
+            }
+        }
+    }
+
+    /// 选择左侧栏分类：模式类别进入对应画布模式，其它类别退出模式并切换子页签。
+    pub(crate) fn select_sidebar_category(
+        &mut self,
+        category: SidebarCategory,
+        cx: &mut Context<Self>,
+    ) {
+        match category {
+            SidebarCategory::Crop => {
+                self.enter_crop_mode(cx);
+                if self.crop_mode {
+                    self.sidebar_category = SidebarCategory::Crop;
+                }
+            }
+            SidebarCategory::Repair => {
+                self.enter_erase_mode(cx);
+                if self.erase_mode {
+                    self.sidebar_category = SidebarCategory::Repair;
+                }
+            }
+            SidebarCategory::Region => {
+                self.enter_region_mode(cx);
+                if self.region_mode {
+                    self.sidebar_category = SidebarCategory::Region;
+                }
+            }
+            _ => {
+                self.exit_crop_mode();
+                self.cancel_erase(cx);
+                self.exit_region_mode();
+                self.sidebar_category = category;
+                if !category.tabs().contains(&self.adjust_tab)
+                    && let Some(tab) = category.default_tab()
+                {
+                    self.adjust_tab = tab;
+                }
+                cx.notify();
+            }
+        }
     }
 
     fn sync_preview_from_session(&mut self) {
@@ -1401,6 +1487,7 @@ impl App {
         self.exit_region_mode();
         self.angle_dragging = false;
         self.preview.end_drag();
+        self.sidebar_category = SidebarCategory::Crop;
         cx.notify();
     }
 
@@ -1419,6 +1506,7 @@ impl App {
         self.erase_dragging = false;
         self.angle_dragging = false;
         self.preview.end_drag();
+        self.sidebar_category = SidebarCategory::Repair;
         cx.notify();
     }
 
@@ -1430,6 +1518,7 @@ impl App {
         self.erase_selection = None;
         self.erase_anchor = None;
         self.erase_dragging = false;
+        self.reset_sidebar_after_mode_exit();
         cx.notify();
     }
 
@@ -1470,6 +1559,7 @@ impl App {
                 self.erase_anchor = None;
                 self.erase_dragging = false;
                 self.status_message = Some("擦除修复已应用".to_string());
+                self.reset_sidebar_after_mode_exit();
             }
             Err(message) => {
                 self.status_message = Some(message);
@@ -1497,6 +1587,7 @@ impl App {
         self.region_dragging = false;
         self.angle_dragging = false;
         self.preview.end_drag();
+        self.sidebar_category = SidebarCategory::Region;
         cx.notify();
     }
 
@@ -1510,10 +1601,14 @@ impl App {
 
     /// 退出区域选区模式：清模式标志、选区与拖动，保留当前图层索引。
     pub(crate) fn exit_region_mode(&mut self) {
+        let was_active = self.region_mode;
         self.region_mode = false;
         self.region_selection = None;
         self.region_anchor = None;
         self.region_dragging = false;
+        if was_active {
+            self.reset_sidebar_after_mode_exit();
+        }
     }
 
     pub(crate) fn confirm_region(&mut self, cx: &mut Context<Self>) {
@@ -1676,6 +1771,7 @@ impl App {
         self.crop_selection = None;
         self.crop_anchor = None;
         self.crop_dragging = false;
+        self.reset_sidebar_after_mode_exit();
         cx.notify();
     }
 
@@ -1733,6 +1829,7 @@ impl App {
                 self.region_anchor = None;
                 self.region_dragging = false;
                 self.status_message = Some("裁剪已应用".to_string());
+                self.reset_sidebar_after_mode_exit();
                 cx.notify();
             }
             Err(message) => {
@@ -4204,9 +4301,6 @@ impl App {
             self.settings_open = false;
             cx.stop_propagation();
             cx.notify();
-        } else if self.history_open {
-            cx.stop_propagation();
-            self.close_history(cx);
         } else if self.crop_mode {
             cx.stop_propagation();
             self.cancel_crop(cx);
@@ -4222,15 +4316,11 @@ impl App {
 
 impl Render for App {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (can_undo, can_redo, history_entries) = {
+        let (can_undo, can_redo) = {
             let guard = self.lock_session();
             match guard.as_ref() {
-                Some(session) => (
-                    session.can_undo(),
-                    session.can_redo(),
-                    session.history_entries(),
-                ),
-                None => (false, false, Vec::new()),
+                Some(session) => (session.can_undo(), session.can_redo()),
+                None => (false, false),
             }
         };
         let document_guard = self
@@ -4361,7 +4451,114 @@ impl Render for App {
         );
         let status = status_bar::render(document, zoom, self.status_message.as_deref(), palette);
 
-        let mut preview_column = div()
+        let active_category = if self.crop_mode {
+            SidebarCategory::Crop
+        } else if self.erase_mode {
+            SidebarCategory::Repair
+        } else if self.region_mode {
+            SidebarCategory::Region
+        } else {
+            self.sidebar_category
+        };
+
+        let panel_content: Option<AnyElement> = if document.is_some() {
+            let content: AnyElement = if self.crop_mode {
+                toolbar::render_panel(
+                    toolbar::ToolbarMode::Crop {
+                        ratio: self.crop_ratio,
+                    },
+                    params.rotation_degrees,
+                    palette,
+                    self.angle_slider_bounds.clone(),
+                    cx,
+                )
+                .into_any_element()
+            } else if self.erase_mode {
+                toolbar::render_panel(
+                    toolbar::ToolbarMode::Erase,
+                    params.rotation_degrees,
+                    palette,
+                    self.angle_slider_bounds.clone(),
+                    cx,
+                )
+                .into_any_element()
+            } else if self.region_mode {
+                let safe_index = self.region_index.min(MAX_REGION_LAYERS - 1);
+                div()
+                    .id("region-panel")
+                    .flex()
+                    .flex_col()
+                    .w_full()
+                    .gap_2()
+                    .child(region_bar::render(
+                        params.regions[safe_index],
+                        safe_index,
+                        palette,
+                        self.region_exposure_slider_bounds.clone(),
+                        self.region_feather_slider_bounds.clone(),
+                        cx,
+                    ))
+                    .child(toolbar::render_panel(
+                        toolbar::ToolbarMode::Region,
+                        params.rotation_degrees,
+                        palette,
+                        self.angle_slider_bounds.clone(),
+                        cx,
+                    ))
+                    .into_any_element()
+            } else {
+                adjust_bar::render_panel(
+                    self.sidebar_category,
+                    self.adjust_tab,
+                    params.exposure_ev,
+                    params.temperature_k,
+                    params.tint,
+                    params.filter,
+                    params.levels,
+                    params.curve,
+                    params.detail,
+                    params.cutout,
+                    params.tone,
+                    params.regions,
+                    self.region_index,
+                    params.beauty,
+                    self.beauty_smooth_slider_bounds.clone(),
+                    self.beauty_whiten_slider_bounds.clone(),
+                    self.beauty_tone_slider_bounds.clone(),
+                    self.beauty_blemish_slider_bounds.clone(),
+                    params.face_shape,
+                    self.face_slim_slider_bounds.clone(),
+                    self.face_eyes_slider_bounds.clone(),
+                    self.face_nose_slider_bounds.clone(),
+                    self.face_chin_slider_bounds.clone(),
+                    palette,
+                    self.exposure_slider_bounds.clone(),
+                    self.wb_temperature_slider_bounds.clone(),
+                    self.wb_tint_slider_bounds.clone(),
+                    self.levels_black_slider_bounds.clone(),
+                    self.levels_white_slider_bounds.clone(),
+                    self.levels_gamma_slider_bounds.clone(),
+                    self.curve_shadows_slider_bounds.clone(),
+                    self.curve_midtones_slider_bounds.clone(),
+                    self.curve_highlights_slider_bounds.clone(),
+                    self.detail_sharpen_slider_bounds.clone(),
+                    self.detail_denoise_slider_bounds.clone(),
+                    self.cutout_tolerance_slider_bounds.clone(),
+                    self.cutout_feather_slider_bounds.clone(),
+                    self.tone_shadows_slider_bounds.clone(),
+                    self.tone_highlights_slider_bounds.clone(),
+                    self.region_exposure_slider_bounds.clone(),
+                    self.region_feather_slider_bounds.clone(),
+                    cx,
+                )
+                .into_any_element()
+            };
+            Some(sidebar::panel(content, palette).into_any_element())
+        } else {
+            None
+        };
+
+        let preview_column = div()
             .flex()
             .flex_col()
             .flex_1()
@@ -4369,53 +4566,8 @@ impl Render for App {
             .h_full()
             .overflow_hidden()
             .child(canvas);
-        if document.is_some() {
-            preview_column = preview_column.child(adjust_bar::render(
-                params.exposure_ev,
-                self.adjust_tab,
-                params.temperature_k,
-                params.tint,
-                params.filter,
-                params.levels,
-                params.curve,
-                params.detail,
-                params.cutout,
-                params.tone,
-                params.regions,
-                self.region_index,
-                params.beauty,
-                self.beauty_smooth_slider_bounds.clone(),
-                self.beauty_whiten_slider_bounds.clone(),
-                self.beauty_tone_slider_bounds.clone(),
-                self.beauty_blemish_slider_bounds.clone(),
-                params.face_shape,
-                self.face_slim_slider_bounds.clone(),
-                self.face_eyes_slider_bounds.clone(),
-                self.face_nose_slider_bounds.clone(),
-                self.face_chin_slider_bounds.clone(),
-                palette,
-                self.exposure_slider_bounds.clone(),
-                self.wb_temperature_slider_bounds.clone(),
-                self.wb_tint_slider_bounds.clone(),
-                self.levels_black_slider_bounds.clone(),
-                self.levels_white_slider_bounds.clone(),
-                self.levels_gamma_slider_bounds.clone(),
-                self.curve_shadows_slider_bounds.clone(),
-                self.curve_midtones_slider_bounds.clone(),
-                self.curve_highlights_slider_bounds.clone(),
-                self.detail_sharpen_slider_bounds.clone(),
-                self.detail_denoise_slider_bounds.clone(),
-                self.cutout_tolerance_slider_bounds.clone(),
-                self.cutout_feather_slider_bounds.clone(),
-                self.tone_shadows_slider_bounds.clone(),
-                self.tone_highlights_slider_bounds.clone(),
-                self.region_exposure_slider_bounds.clone(),
-                self.region_feather_slider_bounds.clone(),
-                cx,
-            ));
-        }
 
-        let mut root = div()
+        let root = div()
             .id("rustps-root")
             .key_context("RustPS")
             .track_focus(&self.focus_handle)
@@ -4426,6 +4578,7 @@ impl Render for App {
             .bg(palette.background)
             .text_color(palette.text)
             .on_action(cx.listener(Self::open_image))
+            .on_action(cx.listener(Self::on_save_image))
             .on_action(cx.listener(Self::on_undo))
             .on_action(cx.listener(Self::on_redo))
             .on_key_down(cx.listener(Self::on_key_down))
@@ -4483,42 +4636,29 @@ impl Render for App {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_face_eyes_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_face_nose_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_face_chin_mouse_up))
-            .child(title_bar::render(&title, palette, is_maximized, cx));
-        if document.is_some() {
-            let toolbar_mode = if self.crop_mode {
-                toolbar::ToolbarMode::Crop {
-                    ratio: self.crop_ratio,
-                }
-            } else if self.erase_mode {
-                toolbar::ToolbarMode::Erase
-            } else if self.region_mode {
-                toolbar::ToolbarMode::Region
-            } else {
-                toolbar::ToolbarMode::Normal {
-                    rotation_degrees: params.rotation_degrees,
-                }
-            };
-            root = root.child(toolbar::render(
-                toolbar_mode,
+            .child(title_bar::render(
+                &title,
                 palette,
+                is_maximized,
+                document.is_some(),
                 can_undo,
                 can_redo,
-                self.angle_slider_bounds.clone(),
                 cx,
             ));
+        let mut body = div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h(px(0.0))
+            .w_full()
+            .overflow_hidden();
+        if let Some(panel_content) = panel_content {
+            body = body
+                .child(sidebar::render_rail(active_category, palette, cx))
+                .child(panel_content);
         }
         let root = root
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .min_h(px(0.0))
-                    .w_full()
-                    .overflow_hidden()
-                    .child(preview_column)
-                    .child(chat_panel),
-            )
+            .child(body.child(preview_column).child(chat_panel))
             .child(status);
 
         if self.settings_open {
@@ -4539,8 +4679,6 @@ impl Render for App {
                 palette,
                 cx,
             ))
-        } else if self.history_open {
-            root.child(history_panel::render(&history_entries, palette, cx))
         } else {
             root
         }

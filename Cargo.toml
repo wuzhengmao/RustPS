@@ -1,6 +1,6 @@
 [package]
 name = "rustps"
-version = "0.2.5"
+version = "0.2.6"
 edition = "2024"
 description = "AI natural-language photo editor: chat with an AI that drives the editing engine over MCP, with a live GPUI preview."
 license = "Apache-2.0"
@@ -56,3 +56,8 @@ base64 = "0.22"
 
 # 本机 ONNX 推理（纯 Rust，无 C 依赖）：人脸检测与人像分割模型内嵌在 assets/models/
 tract-onnx = "0.22"
+
+# 开发/测试构建不生成调试信息：集成测试每个二进制会链接 gpui/tract 等依赖，
+# debug=2 时单个测试二进制约 540MB，全量 89 个测试文件会占用数十 GB 磁盘。
+[profile.dev]
+debug = 0

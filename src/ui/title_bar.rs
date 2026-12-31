@@ -13,7 +13,13 @@ pub const TITLE_BAR_HEIGHT: f32 = 40.0;
 
 const ICON_OPEN: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M1.5 3.2h4.6l1.4 1.6h7v7.9h-13z" fill="none" stroke="#000" stroke-width="1.3" stroke-linejoin="round"/></svg>"##;
 
+const ICON_SAVE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M2.5 2.5h8.3l2.7 2.7v8.3h-11z" fill="none" stroke="#000" stroke-width="1.3" stroke-linejoin="round"/><path d="M5.2 2.5v3.4h5.2V2.5" fill="none" stroke="#000" stroke-width="1.3" stroke-linejoin="round"/><rect x="4.8" y="8.6" width="6.4" height="4.9" rx="0.6" fill="none" stroke="#000" stroke-width="1.3"/></svg>"##;
+
 const ICON_SETTINGS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M1.8 4h12.4M1.8 8h12.4M1.8 12h12.4" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"/><circle cx="5" cy="4" r="1.9" fill="none" stroke="#000" stroke-width="1.3"/><circle cx="10.5" cy="8" r="1.9" fill="none" stroke="#000" stroke-width="1.3"/><circle cx="6.5" cy="12" r="1.9" fill="none" stroke="#000" stroke-width="1.3"/></svg>"##;
+
+const ICON_UNDO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M5.4 3.4L2.4 6.4l3 3" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.8 6.4h5.6a4 4 0 0 1 4 4v1.4" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round"/></svg>"##;
+
+const ICON_REDO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M10.6 3.4l3 3-3 3" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.2 6.4H7.6a4 4 0 0 0-4 4v1.4" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round"/></svg>"##;
 
 const ICON_MINIMIZE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M3 8h10" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"/></svg>"##;
 
@@ -58,11 +64,46 @@ fn control_button(
     button
 }
 
+/// 32×32 图标按钮；不可用时降低不透明度且不绑定点击。
+fn icon_button(
+    id: &'static str,
+    icon_data: &'static str,
+    palette: &'static Theme,
+    enabled: bool,
+    cx: &mut Context<App>,
+    on_click: impl Fn(&mut App, &mut Window, &mut Context<App>) + 'static,
+) -> impl IntoElement {
+    let mut button = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .w(px(32.0))
+        .h(px(32.0))
+        .rounded_md()
+        .child(icon(icon_data, 16.0, palette.text));
+    if enabled {
+        button = button
+            .cursor_pointer()
+            .hover(move |style| style.bg(palette.surface))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                on_click(this, window, cx);
+            }));
+    } else {
+        button = button.opacity(0.4);
+    }
+    button
+}
+
 /// Render the title bar for the main window.
 pub fn render(
     title: &str,
     palette: &'static Theme,
     is_maximized: bool,
+    has_image: bool,
+    can_undo: bool,
+    can_redo: bool,
     cx: &mut Context<App>,
 ) -> impl IntoElement {
     let left = div()
@@ -85,40 +126,22 @@ pub fn render(
                 .font_weight(FontWeight::MEDIUM)
                 .child(title.to_string()),
         )
-        .child(
-            div()
-                .id("titlebar-open")
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .w(px(32.0))
-                .h(px(32.0))
-                .rounded_md()
-                .cursor_pointer()
-                .hover(move |style| style.bg(palette.surface))
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.open_file_dialog(window, cx);
-                }))
-                .child(icon(ICON_OPEN, 16.0, palette.text)),
-        )
-        .child(
-            div()
-                .id("titlebar-settings")
-                .flex()
-                .items_center()
-                .justify_center()
-                .flex_shrink_0()
-                .w(px(32.0))
-                .h(px(32.0))
-                .rounded_md()
-                .cursor_pointer()
-                .hover(move |style| style.bg(palette.surface))
-                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                    this.open_settings(cx);
-                }))
-                .child(icon(ICON_SETTINGS, 16.0, palette.text)),
-        );
+        .child(icon_button(
+            "titlebar-undo",
+            ICON_UNDO,
+            palette,
+            can_undo,
+            cx,
+            |this, _window, cx| this.undo(cx),
+        ))
+        .child(icon_button(
+            "titlebar-redo",
+            ICON_REDO,
+            palette,
+            can_redo,
+            cx,
+            |this, _window, cx| this.redo(cx),
+        ));
 
     let drag = div()
         .id("titlebar-drag-region")
@@ -143,6 +166,39 @@ pub fn render(
             }),
         );
 
+    let mut actions = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .h_full()
+        .flex_shrink_0()
+        .child(icon_button(
+            "titlebar-open",
+            ICON_OPEN,
+            palette,
+            true,
+            cx,
+            |this, window, cx| this.open_file_dialog(window, cx),
+        ));
+    if has_image {
+        actions = actions.child(icon_button(
+            "titlebar-save",
+            ICON_SAVE,
+            palette,
+            true,
+            cx,
+            |this, window, cx| this.save_image_dialog(window, cx),
+        ));
+    }
+    actions = actions.child(icon_button(
+        "titlebar-settings",
+        ICON_SETTINGS,
+        palette,
+        true,
+        cx,
+        |this, _window, cx| this.open_settings(cx),
+    ));
+
     let maximize_icon = if is_maximized {
         ICON_RESTORE
     } else {
@@ -163,6 +219,7 @@ pub fn render(
         .text_color(palette.text)
         .child(left)
         .child(drag)
+        .child(actions)
         .child(control_button(
             "window-minimize",
             ICON_MINIMIZE,

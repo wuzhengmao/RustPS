@@ -60,3 +60,23 @@ impl ImageDocument {
         (self.width(), self.height())
     }
 }
+
+/// 把 RGBA8 像素写出到 `path`；JPEG 扩展名（忽略大小写）转为 RGB 保存以丢弃 alpha。
+pub fn save_rgba(image: &image::RgbaImage, path: &std::path::Path) -> Result<(), String> {
+    let is_jpeg = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("jpg") || extension.eq_ignore_ascii_case("jpeg")
+        });
+    if is_jpeg {
+        image::DynamicImage::ImageRgba8(image.clone())
+            .to_rgb8()
+            .save(path)
+            .map_err(|error| format!("保存图片失败：{error}"))
+    } else {
+        image
+            .save(path)
+            .map_err(|error| format!("保存图片失败：{error}"))
+    }
+}

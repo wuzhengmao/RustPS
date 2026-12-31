@@ -1,4 +1,4 @@
-//! 顶部工具条：普通模式显示裁剪与旋转控件，裁剪模式显示比例与确认/取消控件。
+//! 左侧面板中的裁剪/修复/区域模式控件（保留角度纯函数供测试与 App 使用）。
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -14,7 +14,7 @@ use crate::app::App;
 use crate::ui::crop_tool::CropRatio;
 use crate::ui::theme::Theme;
 
-/// 工具条高度（px）。
+/// 工具条高度（px），保留常量兼容旧引用。
 pub const TOOLBAR_HEIGHT: f32 = 40.0;
 
 const ANGLE_TRACK_WIDTH: f32 = 140.0;
@@ -81,10 +81,9 @@ fn bounds_probe(slot: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
     .size_full()
 }
 
-/// 工具条当前显示模式。
+/// 左侧面板中显示的模式。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ToolbarMode {
-    Normal { rotation_degrees: f32 },
     Crop { ratio: CropRatio },
     Erase,
     Region,
@@ -119,43 +118,6 @@ fn toolbar_button(
         .child(label)
 }
 
-/// 撤销/重做按钮：可用时正常样式并绑定点击，不可用时降低不透明度且不绑定点击。
-fn history_button(
-    id: &'static str,
-    label: &'static str,
-    enabled: bool,
-    palette: &'static Theme,
-    cx: &mut Context<App>,
-    on_click: impl Fn(&mut App, &mut Context<App>) + 'static,
-) -> impl IntoElement {
-    let mut button = div()
-        .id(id)
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .h(px(28.0))
-        .px_2()
-        .rounded_md()
-        .border_1()
-        .border_color(palette.border)
-        .bg(palette.surface)
-        .text_sm()
-        .text_color(palette.text)
-        .child(label);
-    if enabled {
-        button = button
-            .cursor_pointer()
-            .hover(move |style| style.border_color(palette.accent).bg(palette.panel))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                on_click(this, cx);
-            }));
-    } else {
-        button = button.opacity(0.4);
-    }
-    button
-}
-
 fn ratio_button_id(ratio: CropRatio) -> &'static str {
     match ratio {
         CropRatio::Free => "toolbar-ratio-free",
@@ -179,7 +141,7 @@ fn ratio_button(
         .items_center()
         .justify_center()
         .h(px(28.0))
-        .px_3()
+        .px_2()
         .rounded_md()
         .border_1()
         .text_sm()
@@ -203,100 +165,69 @@ fn ratio_button(
         .child(ratio.label())
 }
 
-fn confirm_button(palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement {
-    div()
-        .id("toolbar-crop-confirm")
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .h(px(28.0))
-        .px_3()
-        .rounded_md()
-        .border_1()
-        .border_color(palette.accent)
-        .bg(palette.accent)
-        .text_sm()
-        .text_color(palette.background)
-        .cursor_pointer()
-        .hover(move |style| style.border_color(palette.text))
-        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.confirm_crop(cx);
-        }))
-        .child("确认裁剪")
-}
-
-fn confirm_erase_button(palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement {
-    div()
-        .id("toolbar-erase-confirm")
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .h(px(28.0))
-        .px_3()
-        .rounded_md()
-        .border_1()
-        .border_color(palette.accent)
-        .bg(palette.accent)
-        .text_sm()
-        .text_color(palette.background)
-        .cursor_pointer()
-        .hover(move |style| style.border_color(palette.text))
-        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.confirm_erase(cx);
-        }))
-        .child("确认擦除")
-}
-
-fn confirm_region_button(palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement {
-    div()
-        .id("toolbar-region-confirm")
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .h(px(28.0))
-        .px_3()
-        .rounded_md()
-        .border_1()
-        .border_color(palette.accent)
-        .bg(palette.accent)
-        .text_sm()
-        .text_color(palette.background)
-        .cursor_pointer()
-        .hover(move |style| style.border_color(palette.text))
-        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-            this.confirm_region(cx);
-        }))
-        .child("确认区域")
-}
-
-/// 渲染工具条：普通模式（裁剪/旋转）或裁剪模式（比例/确认/取消）。
-pub fn render(
-    mode: ToolbarMode,
+fn confirm_button(
+    id: &'static str,
+    label: &'static str,
     palette: &'static Theme,
-    can_undo: bool,
-    can_redo: bool,
+    cx: &mut Context<App>,
+    on_click: impl Fn(&mut App, &mut Context<App>) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .h(px(28.0))
+        .px_3()
+        .rounded_md()
+        .border_1()
+        .border_color(palette.accent)
+        .bg(palette.accent)
+        .text_sm()
+        .text_color(palette.background)
+        .cursor_pointer()
+        .hover(move |style| style.border_color(palette.text))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            on_click(this, cx);
+        }))
+        .child(label)
+}
+
+fn hint(text: &'static str, palette: &'static Theme) -> impl IntoElement {
+    div()
+        .w_full()
+        .text_sm()
+        .text_color(palette.text_muted)
+        .child(text)
+}
+
+fn action_row(children: Vec<gpui::AnyElement>) -> impl IntoElement {
+    let mut row = div().flex().flex_row().flex_wrap().items_center().gap_2();
+    for child in children {
+        row = row.child(child);
+    }
+    row
+}
+
+/// 渲染左侧面板中的模式控件：裁剪（旋转/角度/比例/确认取消/提示）、修复、区域。
+pub fn render_panel(
+    mode: ToolbarMode,
+    rotation_degrees: f32,
+    palette: &'static Theme,
     angle_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     cx: &mut Context<App>,
 ) -> impl IntoElement {
-    let toolbar = div()
-        .id("toolbar")
+    let panel = div()
+        .id("toolbar-panel")
         .flex()
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
+        .flex_col()
         .w_full()
-        .h(px(TOOLBAR_HEIGHT))
-        .px_4()
         .gap_2()
-        .bg(palette.panel)
-        .border_b_1()
-        .border_color(palette.border)
         .text_color(palette.text);
+
     match mode {
-        ToolbarMode::Normal { rotation_degrees } => {
+        ToolbarMode::Crop { ratio } => {
             let fraction = fraction_from_angle(rotation_degrees);
             let filled_width = ANGLE_TRACK_WIDTH * fraction;
             let handle_left = ANGLE_TRACK_WIDTH * fraction - HANDLE_SIZE / 2.0;
@@ -363,57 +294,34 @@ pub fn render(
             let tabular_numbers = FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]));
             let value = div()
                 .flex_shrink_0()
-                .w(px(48.0))
+                .w(px(44.0))
                 .text_sm()
                 .font_features(tabular_numbers)
                 .whitespace_nowrap()
                 .text_color(palette.text)
                 .child(format_angle(rotation_degrees));
-            toolbar
-                .child(history_button(
-                    "undo-button",
-                    "撤销",
-                    can_undo,
-                    palette,
-                    cx,
-                    |this, cx| this.undo(cx),
-                ))
-                .child(history_button(
-                    "redo-button",
-                    "重做",
-                    can_redo,
-                    palette,
-                    cx,
-                    |this, cx| this.redo(cx),
-                ))
-                .child(toolbar_button(
-                    "history-button",
-                    "历史",
-                    palette,
-                    cx,
-                    |this, cx| this.toggle_history(cx),
-                ))
-                .child(toolbar_button(
-                    "toolbar-crop",
-                    "裁剪",
-                    palette,
-                    cx,
-                    |this, cx| this.enter_crop_mode(cx),
-                ))
-                .child(toolbar_button(
-                    "toolbar-erase",
-                    "修复",
-                    palette,
-                    cx,
-                    |this, cx| this.enter_erase_mode(cx),
-                ))
-                .child(toolbar_button(
-                    "toolbar-region",
-                    "区域",
-                    palette,
-                    cx,
-                    |this, cx| this.enter_region_mode(cx),
-                ))
+            let angle_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_sm()
+                        .text_color(palette.text_muted)
+                        .child("角度"),
+                )
+                .child(slider)
+                .child(value);
+
+            let rotation_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_1()
                 .child(toolbar_button(
                     "toolbar-rotate-ccw",
                     "↺ 90°",
@@ -434,117 +342,76 @@ pub fn render(
                     palette,
                     cx,
                     |this, cx| this.rotate_by(180.0, cx),
-                ))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_sm()
-                        .text_color(palette.text_muted)
-                        .child("角度"),
-                )
-                .child(slider)
-                .child(value)
-        }
-        ToolbarMode::Crop { ratio } => {
-            let mut row = toolbar
-                .child(history_button(
-                    "undo-button",
-                    "撤销",
-                    can_undo,
-                    palette,
-                    cx,
-                    |this, cx| this.undo(cx),
-                ))
-                .child(history_button(
-                    "redo-button",
-                    "重做",
-                    can_redo,
-                    palette,
-                    cx,
-                    |this, cx| this.redo(cx),
                 ));
+
+            let mut ratio_row = div().flex().flex_row().flex_wrap().items_center().gap_1();
             for option in CropRatio::ALL {
-                row = row.child(ratio_button(option, option == ratio, palette, cx));
+                ratio_row = ratio_row.child(ratio_button(option, option == ratio, palette, cx));
             }
-            row.child(confirm_button(palette, cx))
-                .child(toolbar_button(
-                    "toolbar-crop-cancel",
+
+            panel
+                .child(rotation_row)
+                .child(angle_row)
+                .child(ratio_row)
+                .child(action_row(vec![
+                    confirm_button(
+                        "toolbar-crop-confirm",
+                        "确认裁剪",
+                        palette,
+                        cx,
+                        |this, cx| this.confirm_crop(cx),
+                    )
+                    .into_any_element(),
+                    toolbar_button(
+                        "toolbar-crop-cancel",
+                        "取消",
+                        palette,
+                        cx,
+                        |this, cx| this.cancel_crop(cx),
+                    )
+                    .into_any_element(),
+                ]))
+                .child(hint("在画布上拖拽选择裁剪区域", palette))
+        }
+        ToolbarMode::Erase => panel
+            .child(hint("在画布上拖拽选择要擦除的区域", palette))
+            .child(action_row(vec![
+                confirm_button(
+                    "toolbar-erase-confirm",
+                    "确认擦除",
+                    palette,
+                    cx,
+                    |this, cx| this.confirm_erase(cx),
+                )
+                .into_any_element(),
+                toolbar_button(
+                    "toolbar-erase-cancel",
                     "取消",
                     palette,
                     cx,
-                    |this, cx| this.cancel_crop(cx),
-                ))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_sm()
-                        .text_color(palette.text_muted)
-                        .child("在画布上拖拽选择裁剪区域"),
+                    |this, cx| this.cancel_erase(cx),
                 )
-        }
-        ToolbarMode::Erase => toolbar
-            .child(history_button(
-                "undo-button",
-                "撤销",
-                can_undo,
-                palette,
-                cx,
-                |this, cx| this.undo(cx),
-            ))
-            .child(history_button(
-                "redo-button",
-                "重做",
-                can_redo,
-                palette,
-                cx,
-                |this, cx| this.redo(cx),
-            ))
-            .child(confirm_erase_button(palette, cx))
-            .child(toolbar_button(
-                "toolbar-erase-cancel",
-                "取消",
-                palette,
-                cx,
-                |this, cx| this.cancel_erase(cx),
-            ))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_sm()
-                    .text_color(palette.text_muted)
-                    .child("在画布上拖拽选择要擦除的区域"),
-            ),
-        ToolbarMode::Region => toolbar
-            .child(history_button(
-                "undo-button",
-                "撤销",
-                can_undo,
-                palette,
-                cx,
-                |this, cx| this.undo(cx),
-            ))
-            .child(history_button(
-                "redo-button",
-                "重做",
-                can_redo,
-                palette,
-                cx,
-                |this, cx| this.redo(cx),
-            ))
-            .child(confirm_region_button(palette, cx))
-            .child(toolbar_button(
-                "toolbar-region-cancel",
-                "取消",
-                palette,
-                cx,
-                |this, cx| this.cancel_region(cx),
-            ))
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_sm()
-                    .text_color(palette.text_muted)
-                    .child("在画布上拖拽选择区域"),
-            ),
+                .into_any_element(),
+            ])),
+        ToolbarMode::Region => panel
+            .child(hint("在画布上拖拽选择区域", palette))
+            .child(action_row(vec![
+                confirm_button(
+                    "toolbar-region-confirm",
+                    "确认区域",
+                    palette,
+                    cx,
+                    |this, cx| this.confirm_region(cx),
+                )
+                .into_any_element(),
+                toolbar_button(
+                    "toolbar-region-cancel",
+                    "取消",
+                    palette,
+                    cx,
+                    |this, cx| this.cancel_region(cx),
+                )
+                .into_any_element(),
+            ])),
     }
 }

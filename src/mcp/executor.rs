@@ -201,21 +201,7 @@ fn execute_open_image(session: &SharedSession, arguments: &Value) -> Value {
 }
 
 fn save_rendered_image(rendered: &ImageDocument, path: &str) -> Result<(), String> {
-    let extension = Path::new(path)
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(str::to_ascii_lowercase);
-    let result = match extension.as_deref() {
-        // JPEG 不支持 RGBA，按 RGB 编码写出。
-        Some("jpg") | Some("jpeg") => image::DynamicImage::ImageRgba8(rendered.pixels.clone())
-            .to_rgb8()
-            .save(path)
-            .map_err(|error| format!("保存图片失败：{error}")),
-        _ => rendered
-            .save(path)
-            .map_err(|error| format!("保存图片失败：{error:#}")),
-    };
-    result
+    crate::engine::save_rgba(&rendered.pixels, Path::new(path))
 }
 
 fn execute_save_image(session: &SharedSession, arguments: &Value) -> Value {

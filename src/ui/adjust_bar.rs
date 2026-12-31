@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    Bounds, ClickEvent, Context, FontFeatures, Hsla, IntoElement, MouseButton, MouseDownEvent,
-    Pixels, canvas, div, px,
+    AnyElement, Bounds, ClickEvent, Context, FontFeatures, Hsla, IntoElement, MouseButton,
+    MouseDownEvent, Pixels, canvas, div, px,
 };
 
 use crate::app::App;
@@ -24,6 +24,7 @@ use crate::ui::face_shape_bar;
 use crate::ui::filter_bar;
 use crate::ui::levels_bar;
 use crate::ui::region_bar;
+use crate::ui::sidebar::{SidebarCategory, category_for_tab};
 use crate::ui::theme::Theme;
 use crate::ui::tone_bar;
 use crate::ui::white_balance_bar;
@@ -45,12 +46,13 @@ pub const TONE_BAR_HEIGHT: f32 = 84.0;
 /// 区域页签三行布局时的调整栏高度（px）。
 pub const REGION_BAR_HEIGHT: f32 = 112.0;
 
-const SLIDER_WIDTH: f32 = 240.0;
+const SLIDER_WIDTH: f32 = 144.0;
 const SLIDER_HEIGHT: f32 = 24.0;
-const TRACK_WIDTH: f32 = 220.0;
+const TRACK_WIDTH: f32 = 124.0;
 const TRACK_HEIGHT: f32 = 4.0;
 const HANDLE_SIZE: f32 = 12.0;
 const HANDLE_HOVER_SIZE: f32 = 14.0;
+const PANEL_VALUE_WIDTH: f32 = 60.0;
 
 /// 调整栏页签。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +126,7 @@ fn tab_button(
         .items_center()
         .justify_center()
         .h(px(28.0))
-        .px_0()
+        .px_2()
         .rounded_md()
         .border_1()
         .text_sm()
@@ -229,7 +231,7 @@ fn exposure_content(
     let tabular_numbers = FontFeatures(Arc::new(vec![("tnum".to_string(), 1)]));
     let value = div()
         .flex_shrink_0()
-        .w(px(72.0))
+        .w(px(PANEL_VALUE_WIDTH))
         .text_sm()
         .font_features(tabular_numbers)
         .whitespace_nowrap()
@@ -243,7 +245,7 @@ fn exposure_content(
         .items_center()
         .justify_center()
         .h(px(28.0))
-        .px_3()
+        .px_2()
         .rounded_md()
         .border_1()
         .border_color(palette.border)
@@ -262,14 +264,251 @@ fn exposure_content(
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .gap_4()
+        .gap_2()
         .child(label)
         .child(slider)
         .child(value)
         .child(reset)
 }
 
-/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜/色阶/曲线/细节/抠图/影调/区域/美颜/脸型）与当前页签内容。
+fn tab_id(tab: AdjustTab) -> &'static str {
+    match tab {
+        AdjustTab::Exposure => "adjust-tab-exposure",
+        AdjustTab::WhiteBalance => "adjust-tab-white-balance",
+        AdjustTab::Filter => "adjust-tab-filter",
+        AdjustTab::Levels => "adjust-tab-levels",
+        AdjustTab::Curve => "adjust-tab-curve",
+        AdjustTab::Detail => "adjust-tab-detail",
+        AdjustTab::Cutout => "adjust-tab-cutout",
+        AdjustTab::Tone => "adjust-tab-tone",
+        AdjustTab::Region => "adjust-tab-region",
+        AdjustTab::Beauty => "adjust-tab-beauty",
+        AdjustTab::Face => "adjust-tab-face",
+    }
+}
+
+fn tab_label(tab: AdjustTab) -> &'static str {
+    match tab {
+        AdjustTab::Exposure => "曝光",
+        AdjustTab::WhiteBalance => "白平衡",
+        AdjustTab::Filter => "滤镜",
+        AdjustTab::Levels => "色阶",
+        AdjustTab::Curve => "曲线",
+        AdjustTab::Detail => "细节",
+        AdjustTab::Cutout => "抠图",
+        AdjustTab::Tone => "影调",
+        AdjustTab::Region => "区域",
+        AdjustTab::Beauty => "美颜",
+        AdjustTab::Face => "脸型",
+    }
+}
+
+/// 把横向超宽的内容放进可横向滚动的容器，保证不溢出 340px 面板。
+fn scrollable_row(id: &'static str, content: impl IntoElement) -> impl IntoElement {
+    div()
+        .id(id)
+        .w_full()
+        .overflow_x_scroll()
+        .child(div().flex().flex_row().flex_shrink_0().child(content))
+}
+
+/// 渲染左侧面板的类别内容：顶部为类别子页签，下方为对应控件。
+#[allow(clippy::too_many_arguments)]
+pub fn render_panel(
+    category: SidebarCategory,
+    tab: AdjustTab,
+    ev: f32,
+    temperature_k: f32,
+    tint: f32,
+    filter: FilterPreset,
+    levels: Levels,
+    curve: Curve,
+    detail: Detail,
+    cutout: Cutout,
+    tone: ToneMapping,
+    regions: [RegionLayer; MAX_REGION_LAYERS],
+    region_index: usize,
+    beauty: SkinBeauty,
+    beauty_smooth_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    beauty_whiten_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    beauty_tone_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    beauty_blemish_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    face_shape: FaceShape,
+    face_slim_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    face_eyes_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    face_nose_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    face_chin_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    palette: &'static Theme,
+    slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    temperature_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    tint_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    levels_black_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    levels_white_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    levels_gamma_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    curve_shadows_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    curve_midtones_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    curve_highlights_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    detail_sharpen_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    detail_denoise_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    cutout_tolerance_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    cutout_feather_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    tone_shadows_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    tone_highlights_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    region_exposure_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    region_feather_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    cx: &mut Context<App>,
+) -> impl IntoElement {
+    let mut tabs = div()
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .flex_shrink_0()
+        .items_center()
+        .w_full()
+        .gap_1();
+    for &candidate in category.tabs() {
+        tabs = tabs.child(tab_button(
+            tab_id(candidate),
+            tab_label(candidate),
+            candidate == tab,
+            palette,
+            cx,
+            App::set_adjust_tab,
+            candidate,
+        ));
+    }
+
+    let content: AnyElement = match tab {
+        AdjustTab::Exposure => exposure_content(ev, palette, slider_bounds, cx).into_any_element(),
+        AdjustTab::WhiteBalance => scrollable_row(
+            "adjust-scroll-white-balance",
+            white_balance_bar::render(
+                temperature_k,
+                tint,
+                palette,
+                temperature_slider_bounds,
+                tint_slider_bounds,
+                cx,
+            ),
+        )
+        .into_any_element(),
+        AdjustTab::Filter => scrollable_row(
+            "adjust-scroll-filter",
+            filter_bar::render(filter, palette, cx),
+        )
+        .into_any_element(),
+        AdjustTab::Levels => scrollable_row(
+            "adjust-scroll-levels",
+            levels_bar::render(
+                levels,
+                palette,
+                levels_black_slider_bounds,
+                levels_white_slider_bounds,
+                levels_gamma_slider_bounds,
+                cx,
+            ),
+        )
+        .into_any_element(),
+        AdjustTab::Curve => scrollable_row(
+            "adjust-scroll-curve",
+            curve_bar::render(
+                curve,
+                palette,
+                curve_shadows_slider_bounds,
+                curve_midtones_slider_bounds,
+                curve_highlights_slider_bounds,
+                cx,
+            ),
+        )
+        .into_any_element(),
+        AdjustTab::Detail => scrollable_row(
+            "adjust-scroll-detail",
+            detail_bar::render(
+                detail,
+                palette,
+                detail_sharpen_slider_bounds,
+                detail_denoise_slider_bounds,
+                cx,
+            ),
+        )
+        .into_any_element(),
+        AdjustTab::Cutout => scrollable_row(
+            "adjust-scroll-cutout",
+            cutout_bar::render(
+                cutout,
+                palette,
+                cutout_tolerance_slider_bounds,
+                cutout_feather_slider_bounds,
+                cx,
+            ),
+        )
+        .into_any_element(),
+        AdjustTab::Tone => scrollable_row(
+            "adjust-scroll-tone",
+            tone_bar::render(
+                tone,
+                palette,
+                tone_shadows_slider_bounds,
+                tone_highlights_slider_bounds,
+                cx,
+            ),
+        )
+        .into_any_element(),
+        AdjustTab::Region => {
+            let safe_index = region_index.min(MAX_REGION_LAYERS - 1);
+            scrollable_row(
+                "adjust-scroll-region",
+                region_bar::render(
+                    regions[safe_index],
+                    safe_index,
+                    palette,
+                    region_exposure_slider_bounds,
+                    region_feather_slider_bounds,
+                    cx,
+                ),
+            )
+            .into_any_element()
+        }
+        AdjustTab::Beauty => scrollable_row(
+            "adjust-scroll-beauty",
+            beauty_bar::render(
+                beauty,
+                palette,
+                beauty_smooth_slider_bounds,
+                beauty_whiten_slider_bounds,
+                beauty_tone_slider_bounds,
+                beauty_blemish_slider_bounds,
+                cx,
+            ),
+        )
+        .into_any_element(),
+        AdjustTab::Face => scrollable_row(
+            "adjust-scroll-face",
+            face_shape_bar::render(
+                face_shape,
+                palette,
+                face_slim_slider_bounds,
+                face_eyes_slider_bounds,
+                face_nose_slider_bounds,
+                face_chin_slider_bounds,
+                cx,
+            ),
+        )
+        .into_any_element(),
+    };
+
+    div()
+        .id("adjust-panel")
+        .flex()
+        .flex_col()
+        .w_full()
+        .gap_2()
+        .child(tabs)
+        .child(content)
+}
+
+/// 兼容旧调用：等价于按页签所属分类渲染面板。
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     ev: f32,
     tab: AdjustTab,
@@ -313,210 +552,48 @@ pub fn render(
     region_feather_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     cx: &mut Context<App>,
 ) -> impl IntoElement {
-    let tabs = div()
-        .flex()
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
-        .gap_1()
-        .child(tab_button(
-            "adjust-tab-exposure",
-            "曝光",
-            tab == AdjustTab::Exposure,
-            palette,
-            cx,
-            App::set_adjust_tab,
-            AdjustTab::Exposure,
-        ))
-        .child(tab_button(
-            "adjust-tab-white-balance",
-            "白平衡",
-            tab == AdjustTab::WhiteBalance,
-            palette,
-            cx,
-            App::set_adjust_tab,
-            AdjustTab::WhiteBalance,
-        ))
-        .child(tab_button(
-            "adjust-tab-filter",
-            "滤镜",
-            tab == AdjustTab::Filter,
-            palette,
-            cx,
-            App::set_adjust_tab,
-            AdjustTab::Filter,
-        ))
-        .child(tab_button(
-            "adjust-tab-levels",
-            "色阶",
-            tab == AdjustTab::Levels,
-            palette,
-            cx,
-            App::set_adjust_tab,
-            AdjustTab::Levels,
-        ))
-        .child(tab_button(
-            "adjust-tab-curve",
-            "曲线",
-            tab == AdjustTab::Curve,
-            palette,
-            cx,
-            App::set_adjust_tab,
-            AdjustTab::Curve,
-        ))
-        .child(tab_button(
-            "adjust-tab-detail",
-            "细节",
-            tab == AdjustTab::Detail,
-            palette,
-            cx,
-            App::set_adjust_tab,
-            AdjustTab::Detail,
-        ))
-        .child(tab_button(
-            "adjust-tab-cutout",
-            "抠图",
-            tab == AdjustTab::Cutout,
-            palette,
-            cx,
-            App::set_adjust_tab,
-            AdjustTab::Cutout,
-        ))
-        .child(tab_button(
-            "adjust-tab-tone",
-            "影调",
-            tab == AdjustTab::Tone,
-            palette,
-            cx,
-            App::set_adjust_tab,
-            AdjustTab::Tone,
-        ))
-        .child(tab_button(
-            "adjust-tab-region",
-            "区域",
-            tab == AdjustTab::Region,
-            palette,
-            cx,
-            App::set_adjust_tab,
-            AdjustTab::Region,
-        ))
-        .child(tab_button(
-            "adjust-tab-beauty",
-            "美颜",
-            tab == AdjustTab::Beauty,
-            palette,
-            cx,
-            App::set_adjust_tab,
-            AdjustTab::Beauty,
-        ))
-        .child(tab_button(
-            "adjust-tab-face",
-            "脸型",
-            tab == AdjustTab::Face,
-            palette,
-            cx,
-            App::set_adjust_tab,
-            AdjustTab::Face,
-        ));
-
-    let bar_height = match tab {
-        AdjustTab::Levels | AdjustTab::Curve | AdjustTab::Cutout | AdjustTab::Tone => 84.0,
-        AdjustTab::Region => REGION_BAR_HEIGHT,
-        AdjustTab::Beauty => beauty_bar::BEAUTY_BAR_HEIGHT,
-        AdjustTab::Face => face_shape_bar::FACE_BAR_HEIGHT,
-        _ => ADJUST_BAR_HEIGHT,
-    };
-
-    let bar = div()
-        .id("adjust-bar")
-        .flex()
-        .flex_row()
-        .flex_shrink_0()
-        .items_center()
-        .w_full()
-        .h(px(bar_height))
-        .px_4()
-        .gap_3()
-        .bg(palette.panel)
-        .border_t_1()
-        .border_color(palette.border)
-        .child(tabs);
-    match tab {
-        AdjustTab::Exposure => bar.child(exposure_content(ev, palette, slider_bounds, cx)),
-        AdjustTab::WhiteBalance => bar.child(white_balance_bar::render(
-            temperature_k,
-            tint,
-            palette,
-            temperature_slider_bounds,
-            tint_slider_bounds,
-            cx,
-        )),
-        AdjustTab::Filter => bar.child(filter_bar::render(filter, palette, cx)),
-        AdjustTab::Levels => bar.child(levels_bar::render(
-            levels,
-            palette,
-            levels_black_slider_bounds,
-            levels_white_slider_bounds,
-            levels_gamma_slider_bounds,
-            cx,
-        )),
-        AdjustTab::Curve => bar.child(curve_bar::render(
-            curve,
-            palette,
-            curve_shadows_slider_bounds,
-            curve_midtones_slider_bounds,
-            curve_highlights_slider_bounds,
-            cx,
-        )),
-        AdjustTab::Detail => bar.child(detail_bar::render(
-            detail,
-            palette,
-            detail_sharpen_slider_bounds,
-            detail_denoise_slider_bounds,
-            cx,
-        )),
-        AdjustTab::Cutout => bar.child(cutout_bar::render(
-            cutout,
-            palette,
-            cutout_tolerance_slider_bounds,
-            cutout_feather_slider_bounds,
-            cx,
-        )),
-        AdjustTab::Tone => bar.child(tone_bar::render(
-            tone,
-            palette,
-            tone_shadows_slider_bounds,
-            tone_highlights_slider_bounds,
-            cx,
-        )),
-        AdjustTab::Region => {
-            let safe_index = region_index.min(MAX_REGION_LAYERS - 1);
-            bar.child(region_bar::render(
-                regions[safe_index],
-                safe_index,
-                palette,
-                region_exposure_slider_bounds,
-                region_feather_slider_bounds,
-                cx,
-            ))
-        }
-        AdjustTab::Beauty => bar.child(beauty_bar::render(
-            beauty,
-            palette,
-            beauty_smooth_slider_bounds,
-            beauty_whiten_slider_bounds,
-            beauty_tone_slider_bounds,
-            beauty_blemish_slider_bounds,
-            cx,
-        )),
-        AdjustTab::Face => bar.child(face_shape_bar::render(
-            face_shape,
-            palette,
-            face_slim_slider_bounds,
-            face_eyes_slider_bounds,
-            face_nose_slider_bounds,
-            face_chin_slider_bounds,
-            cx,
-        )),
-    }
+    render_panel(
+        category_for_tab(tab),
+        tab,
+        ev,
+        temperature_k,
+        tint,
+        filter,
+        levels,
+        curve,
+        detail,
+        cutout,
+        tone,
+        regions,
+        region_index,
+        beauty,
+        beauty_smooth_slider_bounds,
+        beauty_whiten_slider_bounds,
+        beauty_tone_slider_bounds,
+        beauty_blemish_slider_bounds,
+        face_shape,
+        face_slim_slider_bounds,
+        face_eyes_slider_bounds,
+        face_nose_slider_bounds,
+        face_chin_slider_bounds,
+        palette,
+        slider_bounds,
+        temperature_slider_bounds,
+        tint_slider_bounds,
+        levels_black_slider_bounds,
+        levels_white_slider_bounds,
+        levels_gamma_slider_bounds,
+        curve_shadows_slider_bounds,
+        curve_midtones_slider_bounds,
+        curve_highlights_slider_bounds,
+        detail_sharpen_slider_bounds,
+        detail_denoise_slider_bounds,
+        cutout_tolerance_slider_bounds,
+        cutout_feather_slider_bounds,
+        tone_shadows_slider_bounds,
+        tone_highlights_slider_bounds,
+        region_exposure_slider_bounds,
+        region_feather_slider_bounds,
+        cx,
+    )
 }

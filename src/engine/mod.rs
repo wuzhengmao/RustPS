@@ -38,7 +38,7 @@ pub use face::{
 pub use face_shape::{FaceShape, apply_face_shape, validate_face_shape};
 pub use filter::{FilterPreset, apply_filter};
 pub use history::{DEFAULT_HISTORY_LIMIT, EditHistory, HistoryEntry, describe_change};
-pub use image::ImageDocument;
+pub use image::{ImageDocument, save_rgba};
 pub use levels::{Levels, apply_levels, validate_levels};
 pub use portrait::{person_mask, person_mask_coverage, skin_mask, upsample_mask};
 pub use region::{
