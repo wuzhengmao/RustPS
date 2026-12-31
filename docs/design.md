@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.4 | 最后更新：2026-12-31
+> 版本：v0.2.5 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -928,6 +928,32 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
   在 `src/llm/mod.rs` 的 `pub use vision::{…}` 列表里导出该函数。`src/app.rs` 在后台任务里记录 `let sent_image = image_url.is_some();`，对 `send_stream_with_image` 的 `Err(error)` 做 `map_err`：提示存在时返回 `format!("{error}{hint}")`，否则原样返回（`finish_chat` 与 UI 不改语义）。
 - **测试更新（由 lead 完成）**：`tests/llm_stream_test.rs::sse_accumulator_reports_malformed_chunk` 中 `data: {"choices":[]}` 的 `expect_err("空 choices 应报错")` 改为断言该帧被忽略（`expect` 成功、回调未收到增量、随后 `finish()` 仍报「流式响应为空」）；其余断言不变。CC 不得修改既有测试文件。
 
+### 3.29 脸型五官（v0.2.5）
+
+- **引擎模块**（`src/engine/face_shape.rs`，纯函数、无 GPUI 依赖）：
+  - 常量（可选，命名可自定）：`pub const MAX_FACE_SHAPE: f32 = 1.0`
+  - `pub struct FaceShape { pub slim_face: f32, pub big_eyes: f32, pub slim_nose: f32, pub chin: f32 }`（derive `Debug, Clone, Copy, PartialEq, Default`），`FaceShape::is_identity(&self) -> bool`（四参数均为 0.0）
+  - `pub fn validate_face_shape(shape: &FaceShape) -> Result<(), String>`：非有限 →「脸型参数必须是有限数值」；`slim_face`/`big_eyes`/`slim_nose` 不在 [0, 1] →「瘦脸强度/大眼强度/瘦鼻强度 {v} 超出允许范围 [0, 1]」；`chin` 不在 [-1, 1] →「下巴 {v} 超出允许范围 [-1, 1]」
+  - `pub fn apply_face_shape(image: &RgbaImage, shape: &FaceShape, faces: &[Face]) -> RgbaImage`：按 §2.31 位移场公式实现（可拆私有辅助函数）；恒等、无人脸、零尺寸时返回 `image.clone()`；RGBA 四通道双线性重采样、坐标钳制、四舍五入回 u8；尺寸不变
+  - `src/engine/mod.rs` 注册 `pub mod face_shape;` 并 `pub use face_shape::{FaceShape, apply_face_shape, validate_face_shape};`
+- **参数与会话**：`EditParams` 增加 `face_shape: FaceShape`（默认）；`EditSession::set_face_shape(&mut self, shape: FaceShape) -> Result<(), String>`（先 `validate_face_shape`，值相同返回 `Ok(())` 不记历史，变化时 `record_change` 后写入）；`render()` 在 `apply_beauty` 之后、`apply_cutout` 之前：若 `!self.params.face_shape.is_identity()`，调用 `crate::engine::face::detect_faces(&rendered.pixels)`，成功且 `faces` 非空时 `rendered.pixels = apply_face_shape(&rendered.pixels, &self.params.face_shape, &faces)`；检测返回 `Err` 或空列表时保持原样（不报错）；`history::describe_change` 在「美颜」之后增加 `if before.face_shape != after.face_shape { parts.push("脸型".to_string()); }`。
+- **MCP 工具**：`src/mcp/tools.rs` 增加 `TOOL_ADJUST_FACE_SHAPE = "adjust_face_shape"` 与 `AdjustFaceShapeParams { slim_face: f32, big_eyes: f32, slim_nose: f32, chin: f32 }`（四字段必填），`TOOL_NAMES` 扩为 19 个（追加在末尾，即 `adjust_beauty` 之后）；`tool_definitions` 增加 `adjust_face_shape` 中文描述（瘦脸/大眼/瘦鼻 0–1、下巴 -1–1）；`src/mcp/executor.rs`：`execute_tool` 分发 `TOOL_ADJUST_FACE_SHAPE => execute_adjust_face_shape`（`parse_params(TOOL_ADJUST_FACE_SHAPE, …)` → 未打开图片返回 NO_IMAGE_ERROR → `set_face_shape` 失败返回 `error_result(format!("脸型调整失败：{error}"))` → 成功返回 `before_after(before, after)`）；`params_json` 增加 `"face_shape": {"slim_face":…,"big_eyes":…,"slim_nose":…,"chin":…}`。
+- **系统提示**：`src/llm/controller.rs` 的 `SYSTEM_PROMPT` 在 `adjust_beauty` 一句之后追加 `adjust_face_shape` 一句（瘦脸/大眼/瘦鼻 0–1、下巴 -1–1）。
+- **界面**（`src/ui/face_shape_bar.rs`，新文件）：
+  - 常量：`pub const FACE_TRACK_WIDTH: f32 = 28.0`、`pub const FACE_VALUE_WIDTH: f32 = 36.0`、`pub const FACE_BAR_HEIGHT: f32 = 112.0`；私有 `GROUP_LABEL_WIDTH = 28.0`、滑块几何同上。
+  - 纯函数：`fraction_from_unit(f32) -> f32`（clamp 0..1）、`unit_from_fraction(f32) -> f32`（`(clamp*20).round()/20`）、`fraction_from_chin(f32) -> f32`（`((v+1)/2).clamp`）、`chin_from_fraction(f32) -> f32`（`((clamp*2-1)*20).round()/20`）、`format_unit(f32) -> String`（`{:.2}`）、`format_chin(f32) -> String`（`0.00` / `{:+.2}`，`abs < 0.005` 视为 0.00）、`unit_at_position(Bounds<Pixels>, Pixels) -> f32`、`chin_at_position(Bounds<Pixels>, Pixels) -> f32`。
+  - `pub fn render(shape: FaceShape, palette: &'static Theme, slim_bounds: Rc<Cell<Bounds<Pixels>>>, eyes_bounds: Rc<Cell<Bounds<Pixels>>>, nose_bounds: Rc<Cell<Bounds<Pixels>>>, chin_bounds: Rc<Cell<Bounds<Pixels>>>, cx: &mut Context<App>) -> impl IntoElement + use<>`：三行（第 1 行瘦脸/大眼，第 2 行瘦鼻/下巴，第 3 行重置），ids `face-slim-slider`/`face-slim-value`、`face-eyes-slider`/`face-eyes-value`、`face-nose-slider`/`face-nose-value`、`face-chin-slider`/`face-chin-value`、`face-reset`；滑块只注册 `on_mouse_down`（`App::on_face_slim_slider_mouse_down` 等），点击语义 `cx.listener` 与美颜栏一致。
+- **调整栏**（`src/ui/adjust_bar.rs`）：`AdjustTab` 增加 `Face`；页签在第 10 个「美颜」后追加 `tab_button("adjust-tab-face", "脸型", …)`；`tab_button` 内边距由 `px_0p5()` 改为 `px_0()`；`bar_height` 匹配 `AdjustTab::Face => face_shape_bar::FACE_BAR_HEIGHT`；`render` 签名追加 `face_shape: FaceShape` 与 `face_slim_slider_bounds`、`face_eyes_slider_bounds`、`face_nose_slider_bounds`、`face_chin_slider_bounds` 四个 `Rc<Cell<Bounds<Pixels>>>`（放在 `beauty` 参数组之后、`palette` 之前，须与 `app.rs` 调用顺序一致）；`AdjustTab::Face` 分支调用 `face_shape_bar::render`。
+- **App**（`src/app.rs`）：字段 `face_slim_slider_bounds`/`face_slim_dragging`、`face_eyes_slider_bounds`/`face_eyes_dragging`、`face_nose_slider_bounds`/`face_nose_dragging`、`face_chin_slider_bounds`/`face_chin_dragging`；初始化 `Rc::new(Cell::new(Bounds::default()))` 与 `false`；`finish_open` 与另一处重置 dragging 的代码块中复位这四个 dragging；方法 `set_face_shape(FaceShape, cx)`（锁会话→值相同 return→`set_face_shape`→render 写共享 image、`document_revision+1`、`cx.notify`；失败 status「脸型设置失败：{error}」）、`reset_face_shape(cx)`（四滑块 dragging 置 false；参数非默认时 `set_face_shape(FaceShape::default())`；成功 status「已重置脸型」）、`on_face_{slim,eyes,nose,chin}_slider_mouse_down/mouse_move/mouse_up`（参考 `on_beauty_*`：按下置 dragging 与 `begin_session_interaction`，移动 `!event.dragging()` 时置 false 并 `end_session_interaction`，松开同理；更新参数时 `..current.face_shape` 保留其它字段）；根元素注册这四个 mouse_move 与 mouse_up；`adjust_bar::render` 调用追加 `params.face_shape` 与四个 bounds。
+- **测试更新（由 lead 完成）**：`tests/mcp_tools_test.rs` 的 `EXPECTED_TOOLS` 扩为 19 个并在末尾加 `"adjust_face_shape"`；`tests/mcp_preview_test.rs` 两处 `18` 改为 `19` 并加 `assert!(TOOL_NAMES.contains(&"adjust_face_shape"))`；`tests/mcp_erase_test.rs:85`、`tests/mcp_tone_test.rs:89`、`tests/mcp_region_test.rs:90` 的 `TOOL_NAMES.len(), 18` 改为 `19`；`tests/mcp_face_test.rs:72` 的 `18` 改为 `19`、`:73` 的 `TOOL_NAMES.len() - 2` 改为 `TOOL_NAMES.len() - 3`；`tests/mcp_beauty_test.rs:89-91` 改为 `len 19`、`len()-1 == "adjust_face_shape"`、`len()-2 == "adjust_beauty"`、`len()-3 == "detect_faces"`；CC 不得修改既有测试文件。
+
+### 4.21 脸型页签交互（v0.2.5）
+
+- **页签**：位于第 11 位（id `adjust-tab-face`，文案「脸型」），所有页签按钮内边距 `px_0()`（0px）；最小窗口宽度预算：页签 `10×30 + 44 + 10×4 = 384`，内容 `2×(28 + 4 + 28 + 4 + 36) + 8 = 208`，总宽 `32 + 384 + 12 + 208 = 636 ≤ 644`。
+- **三行布局（112px）**：第 1 行瘦脸与大眼；第 2 行瘦鼻与下巴；第 3 行「重置」按钮（`face-reset`，文案「重置」）。每组「标签 + 滑块 + 数值」宽 100px，两列间距 8px；滑块轨道 28px、数值宽 36px。
+- **拖动**：四个滑块按下设置 dragging 并 `begin_session_interaction`，移动更新对应参数（`..current.face_shape` 保留其它字段）；松开或 `!event.dragging()` 时 `end_session_interaction`；历史合并规则同其它滑块。
+- **按钮**：重置归零并记一条历史，状态提示「已重置脸型」。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -1052,6 +1078,10 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 美颜在流水线中的位置 | 细节之后、抠图之前 | 肤质修整在全局色调与锐化降噪之后、背景透明化之前 |
 | 页签内边距收紧 | `tab_button` 内边距 4px→2px（`px_0p5()`），10 个页签总宽 390px | 容纳第 10 个「美颜」页签后仍满足 644px 最小窗口宽度预算（总计 642px） |
 | 美颜页签布局 | 三行 112px 两列：磨皮/美白、肤色/祛斑、一键美颜/重置；轨道 28px 数值 36px | 与区域页签同高保持调整栏稳定；一屏展示全部四个参数与预设入口 |
+| 脸型变形算法 | 位移场累加 + 整图双线性重采样：脸颊控制点定向位移、双眼径向放大、鼻尖水平挤压、下巴纵向拉伸 | 纯函数离线可测、无外部依赖、结果确定；一次重采样避免多次插值模糊 |
+| 脸型参数模型 | `EditParams.face_shape: FaceShape`（Copy），渲染时对当前像素实时检测人脸后变形 | 绝对参数语义、保持 `EditParams` 为 Copy；不持久化中间人脸数据 |
+| 脸型与美颜的渲染顺序 | 美颜之后、抠图之前 | 先磨皮后液化符合美颜流程；抠图在最终脸型结果上做边框判定 |
+| 11 个页签的宽度预算 | 所有页签按钮内边距 2px→0（`px_0()`），页签总宽 384、内容 208、总宽 636 ≤ 644 | 增加第 11 个「脸型」页签后仍满足 1024 最小窗口的 644px 宽度预算 |
 | 图标组资源用数字 ID 1 | `assets/app.rc` 写 `1 ICON "icon.ico"` | GPUI Windows 平台用 `MAKEINTRESOURCE(1)` 加载图标并写入窗口类 `hIcon`，命名资源取不到，任务栏会回退默认图标 |
 | SSE 控制帧忽略而非报错 | `choices` 为空数组或 `null` 的帧直接跳过 | OpenAI 兼容网关普遍在流尾发 usage-only 帧；按错误处理会中断本已成功的流 |
 | 流式 `error` 载荷透传 | 载荷含 `error` 时报「LLM 流式响应错误：{摘要}」（截断 200 字符） | 服务端以 200 + 错误帧返回时（如不支持图片输入）用户能看到真实原因而不是解析错误 |

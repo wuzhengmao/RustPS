@@ -9,6 +9,8 @@ use super::cutout::{Cutout, apply_cutout, validate_cutout};
 use super::detail::{Detail, apply_detail, validate_detail};
 use super::erase::{EraseRegion, erase_region, validate_erase_region};
 use super::exposure::{Exposure, validate_ev};
+use super::face::detect_faces;
+use super::face_shape::{FaceShape, apply_face_shape, validate_face_shape};
 use super::filter::{FilterPreset, apply_filter};
 use super::history::{EditHistory, HistoryEntry};
 use super::image::ImageDocument;
@@ -51,6 +53,8 @@ pub struct EditParams {
     pub regions: [RegionLayer; MAX_REGION_LAYERS],
     /// 肤质美颜参数，默认全 0（恒等）。
     pub beauty: SkinBeauty,
+    /// 脸型五官参数，默认全 0（恒等）。
+    pub face_shape: FaceShape,
 }
 
 impl Default for EditParams {
@@ -70,6 +74,7 @@ impl Default for EditParams {
             tone: ToneMapping::default(),
             regions: [RegionLayer::default(); MAX_REGION_LAYERS],
             beauty: SkinBeauty::default(),
+            face_shape: FaceShape::default(),
         }
     }
 }
@@ -409,6 +414,18 @@ impl EditSession {
         Ok(())
     }
 
+    /// 设置脸型五官参数：先校验，非法时返回错误且不改状态不记历史；值相同不记历史。
+    pub fn set_face_shape(&mut self, shape: FaceShape) -> std::result::Result<(), String> {
+        validate_face_shape(&shape)?;
+        if self.params.face_shape == shape {
+            return Ok(());
+        }
+        let before = self.params;
+        self.params.face_shape = shape;
+        self.record_change(before);
+        Ok(())
+    }
+
     /// 清空全部区域图层；全默认时不记历史。
     pub fn clear_regions(&mut self) {
         if self.params.regions == [RegionLayer::default(); MAX_REGION_LAYERS] {
@@ -457,6 +474,18 @@ impl EditSession {
         }
         if !self.params.beauty.is_identity() {
             rendered.pixels = apply_beauty(&rendered.pixels, &self.params.beauty);
+        }
+        if !self.params.face_shape.is_identity() {
+            // 人脸检测失败或未检测到人脸时跳过变形，不报错。
+            if let Ok(faces) = detect_faces(&rendered.pixels) {
+                if !faces.is_empty() {
+                    rendered.pixels = apply_face_shape(
+                        &rendered.pixels,
+                        &self.params.face_shape,
+                        &faces,
+                    );
+                }
+            }
         }
         if !self.params.cutout.is_identity() {
             rendered.pixels = apply_cutout(&rendered.pixels, &self.params.cutout);

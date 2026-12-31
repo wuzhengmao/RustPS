@@ -63,6 +63,9 @@ pub fn describe_change(before: &EditParams, after: &EditParams) -> String {
     if before.beauty != after.beauty {
         parts.push("美颜".to_string());
     }
+    if before.face_shape != after.face_shape {
+        parts.push("脸型".to_string());
+    }
     if before.cutout != after.cutout {
         if after.cutout.enabled {
             parts.push("抠图".to_string());

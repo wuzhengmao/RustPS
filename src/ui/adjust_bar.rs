@@ -13,12 +13,14 @@ use gpui::{
 use crate::app::App;
 use crate::engine::levels::Levels;
 use crate::engine::{
-    Curve, Cutout, Detail, FilterPreset, MAX_REGION_LAYERS, RegionLayer, SkinBeauty, ToneMapping,
+    Curve, Cutout, Detail, FaceShape, FilterPreset, MAX_REGION_LAYERS, RegionLayer, SkinBeauty,
+    ToneMapping,
 };
 use crate::ui::beauty_bar;
 use crate::ui::curve_bar;
 use crate::ui::cutout_bar;
 use crate::ui::detail_bar;
+use crate::ui::face_shape_bar;
 use crate::ui::filter_bar;
 use crate::ui::levels_bar;
 use crate::ui::region_bar;
@@ -63,6 +65,7 @@ pub enum AdjustTab {
     Tone,
     Region,
     Beauty,
+    Face,
 }
 
 /// 把 EV 映射到滑块位置比例（0.0..=1.0）。
@@ -121,7 +124,7 @@ fn tab_button(
         .items_center()
         .justify_center()
         .h(px(28.0))
-        .px_0p5()
+        .px_0()
         .rounded_md()
         .border_1()
         .text_sm()
@@ -266,7 +269,7 @@ fn exposure_content(
         .child(reset)
 }
 
-/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜/色阶/曲线/细节/抠图/影调/区域/美颜）与当前页签内容。
+/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜/色阶/曲线/细节/抠图/影调/区域/美颜/脸型）与当前页签内容。
 pub fn render(
     ev: f32,
     tab: AdjustTab,
@@ -285,6 +288,11 @@ pub fn render(
     beauty_whiten_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     beauty_tone_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     beauty_blemish_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    face_shape: FaceShape,
+    face_slim_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    face_eyes_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    face_nose_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    face_chin_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     palette: &'static Theme,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     temperature_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -400,12 +408,22 @@ pub fn render(
             cx,
             App::set_adjust_tab,
             AdjustTab::Beauty,
+        ))
+        .child(tab_button(
+            "adjust-tab-face",
+            "脸型",
+            tab == AdjustTab::Face,
+            palette,
+            cx,
+            App::set_adjust_tab,
+            AdjustTab::Face,
         ));
 
     let bar_height = match tab {
         AdjustTab::Levels | AdjustTab::Curve | AdjustTab::Cutout | AdjustTab::Tone => 84.0,
         AdjustTab::Region => REGION_BAR_HEIGHT,
         AdjustTab::Beauty => beauty_bar::BEAUTY_BAR_HEIGHT,
+        AdjustTab::Face => face_shape_bar::FACE_BAR_HEIGHT,
         _ => ADJUST_BAR_HEIGHT,
     };
 
@@ -489,6 +507,15 @@ pub fn render(
             beauty_whiten_slider_bounds,
             beauty_tone_slider_bounds,
             beauty_blemish_slider_bounds,
+            cx,
+        )),
+        AdjustTab::Face => bar.child(face_shape_bar::render(
+            face_shape,
+            palette,
+            face_slim_slider_bounds,
+            face_eyes_slider_bounds,
+            face_nose_slider_bounds,
+            face_chin_slider_bounds,
             cx,
         )),
     }

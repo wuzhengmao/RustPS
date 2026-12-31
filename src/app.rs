@@ -17,8 +17,8 @@ use crate::chat_sessions::{
     session_messages_from_chat,
 };
 use crate::engine::{
-    Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion, FilterPreset, ImageDocument,
-    Levels, MAX_REGION_LAYERS, RegionLayer, RegionShape, SkinBeauty, ToneMapping,
+    Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion, FaceShape, FilterPreset,
+    ImageDocument, Levels, MAX_REGION_LAYERS, RegionLayer, RegionShape, SkinBeauty, ToneMapping,
 };
 use crate::llm::{
     ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models, load_memory,
@@ -36,8 +36,8 @@ pub use crate::ui::settings::SettingsCategory;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
 use crate::ui::{
-    adjust_bar, beauty_bar, curve_bar, cutout_bar, detail_bar, history_panel, levels_bar, preview,
-    region_bar, status_bar, title_bar, tone_bar, toolbar, white_balance_bar,
+    adjust_bar, beauty_bar, curve_bar, cutout_bar, detail_bar, face_shape_bar, history_panel,
+    levels_bar, preview, region_bar, status_bar, title_bar, tone_bar, toolbar, white_balance_bar,
 };
 
 actions!(rustps, [OpenImage, Undo, Redo]);
@@ -162,6 +162,14 @@ pub struct App {
     beauty_tone_dragging: bool,
     beauty_blemish_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     beauty_blemish_dragging: bool,
+    face_slim_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    face_slim_dragging: bool,
+    face_eyes_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    face_eyes_dragging: bool,
+    face_nose_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    face_nose_dragging: bool,
+    face_chin_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    face_chin_dragging: bool,
     document_revision: u64,
     status_message: Option<String>,
     window_title: String,
@@ -392,6 +400,14 @@ impl App {
             beauty_tone_dragging: false,
             beauty_blemish_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             beauty_blemish_dragging: false,
+            face_slim_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            face_slim_dragging: false,
+            face_eyes_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            face_eyes_dragging: false,
+            face_nose_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            face_nose_dragging: false,
+            face_chin_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            face_chin_dragging: false,
             document_revision: 0,
             status_message: None,
             window_title: APP_NAME.to_string(),
@@ -1081,6 +1097,10 @@ impl App {
         self.beauty_whiten_dragging = false;
         self.beauty_tone_dragging = false;
         self.beauty_blemish_dragging = false;
+        self.face_slim_dragging = false;
+        self.face_eyes_dragging = false;
+        self.face_nose_dragging = false;
+        self.face_chin_dragging = false;
     }
 
     fn sync_preview_from_session(&mut self) {
@@ -1207,6 +1227,10 @@ impl App {
                 self.beauty_whiten_dragging = false;
                 self.beauty_tone_dragging = false;
                 self.beauty_blemish_dragging = false;
+                self.face_slim_dragging = false;
+                self.face_eyes_dragging = false;
+                self.face_nose_dragging = false;
+                self.face_chin_dragging = false;
                 self.crop_mode = false;
                 self.crop_selection = None;
                 self.crop_anchor = None;
@@ -3338,6 +3362,332 @@ impl App {
         self.end_session_interaction();
     }
 
+    /// 把脸型参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
+    pub(crate) fn set_face_shape(&mut self, shape: FaceShape, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if session.params().face_shape == shape {
+                return;
+            }
+            match session.set_face_shape(shape) {
+                Ok(()) => Ok(session.render()),
+                Err(error) => Err(format!("脸型设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 重置脸型参数为默认值并刷新预览；无变化时也刷新界面。
+    pub(crate) fn reset_face_shape(&mut self, cx: &mut Context<Self>) {
+        self.face_slim_dragging = false;
+        self.face_eyes_dragging = false;
+        self.face_nose_dragging = false;
+        self.face_chin_dragging = false;
+        let outcome: std::result::Result<Option<ImageDocument>, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let changed = session.params().face_shape != FaceShape::default();
+            match session.set_face_shape(FaceShape::default()) {
+                Ok(()) if changed => Ok(Some(session.render())),
+                Ok(()) => Ok(None),
+                Err(error) => Err(format!("脸型设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(Some(rendered)) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.status_message = Some("已重置脸型".to_string());
+                cx.notify();
+            }
+            Ok(None) => {
+                self.status_message = Some("已重置脸型".to_string());
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn on_face_slim_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.face_slim_dragging = true;
+        self.begin_session_interaction();
+        let slim_face = face_shape_bar::unit_at_position(
+            self.face_slim_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_face_shape(
+            FaceShape {
+                slim_face,
+                ..current.face_shape
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_face_slim_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.face_slim_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.face_slim_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let slim_face = face_shape_bar::unit_at_position(
+            self.face_slim_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_face_shape(
+            FaceShape {
+                slim_face,
+                ..current.face_shape
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_face_slim_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.face_slim_dragging = false;
+        self.end_session_interaction();
+    }
+
+    pub(crate) fn on_face_eyes_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.face_eyes_dragging = true;
+        self.begin_session_interaction();
+        let big_eyes = face_shape_bar::unit_at_position(
+            self.face_eyes_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_face_shape(
+            FaceShape {
+                big_eyes,
+                ..current.face_shape
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_face_eyes_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.face_eyes_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.face_eyes_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let big_eyes = face_shape_bar::unit_at_position(
+            self.face_eyes_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_face_shape(
+            FaceShape {
+                big_eyes,
+                ..current.face_shape
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_face_eyes_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.face_eyes_dragging = false;
+        self.end_session_interaction();
+    }
+
+    pub(crate) fn on_face_nose_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.face_nose_dragging = true;
+        self.begin_session_interaction();
+        let slim_nose = face_shape_bar::unit_at_position(
+            self.face_nose_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_face_shape(
+            FaceShape {
+                slim_nose,
+                ..current.face_shape
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_face_nose_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.face_nose_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.face_nose_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let slim_nose = face_shape_bar::unit_at_position(
+            self.face_nose_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_face_shape(
+            FaceShape {
+                slim_nose,
+                ..current.face_shape
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_face_nose_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.face_nose_dragging = false;
+        self.end_session_interaction();
+    }
+
+    pub(crate) fn on_face_chin_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.face_chin_dragging = true;
+        self.begin_session_interaction();
+        let chin = face_shape_bar::chin_at_position(
+            self.face_chin_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_face_shape(
+            FaceShape {
+                chin,
+                ..current.face_shape
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_face_chin_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.face_chin_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.face_chin_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let chin = face_shape_bar::chin_at_position(
+            self.face_chin_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_face_shape(
+            FaceShape {
+                chin,
+                ..current.face_shape
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_face_chin_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.face_chin_dragging = false;
+        self.end_session_interaction();
+    }
+
     /// 把曲线参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
     pub(crate) fn set_curve(&mut self, curve: Curve, cx: &mut Context<Self>) {
         let outcome: std::result::Result<ImageDocument, String> = {
@@ -4038,6 +4388,11 @@ impl Render for App {
                 self.beauty_whiten_slider_bounds.clone(),
                 self.beauty_tone_slider_bounds.clone(),
                 self.beauty_blemish_slider_bounds.clone(),
+                params.face_shape,
+                self.face_slim_slider_bounds.clone(),
+                self.face_eyes_slider_bounds.clone(),
+                self.face_nose_slider_bounds.clone(),
+                self.face_chin_slider_bounds.clone(),
                 palette,
                 self.exposure_slider_bounds.clone(),
                 self.wb_temperature_slider_bounds.clone(),
@@ -4097,6 +4452,10 @@ impl Render for App {
             .on_mouse_move(cx.listener(Self::on_beauty_whiten_mouse_move))
             .on_mouse_move(cx.listener(Self::on_beauty_tone_mouse_move))
             .on_mouse_move(cx.listener(Self::on_beauty_blemish_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_face_slim_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_face_eyes_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_face_nose_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_face_chin_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_titlebar_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_exposure_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_angle_mouse_up))
@@ -4120,6 +4479,10 @@ impl Render for App {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_beauty_whiten_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_beauty_tone_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_beauty_blemish_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_face_slim_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_face_eyes_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_face_nose_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_face_chin_mouse_up))
             .child(title_bar::render(&title, palette, is_maximized, cx));
         if document.is_some() {
             let toolbar_mode = if self.crop_mode {

@@ -69,8 +69,8 @@ fn undo_len(session: &SharedSession) -> usize {
 #[test]
 fn detect_faces_tool_is_registered() {
     assert!(TOOL_NAMES.contains(&"detect_faces"));
-    assert_eq!(TOOL_NAMES.len(), 18);
-    assert_eq!(TOOL_NAMES[TOOL_NAMES.len() - 2], "detect_faces");
+    assert_eq!(TOOL_NAMES.len(), 19);
+    assert_eq!(TOOL_NAMES[TOOL_NAMES.len() - 3], "detect_faces");
     assert_eq!(tool_definitions().len(), TOOL_NAMES.len());
     assert_eq!(llm_tools().len(), TOOL_NAMES.len());
 

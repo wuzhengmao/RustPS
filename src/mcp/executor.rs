@@ -10,19 +10,19 @@ use serde_json::{json, Value};
 
 use crate::engine::crop::rotated_dimensions;
 use crate::engine::{
-    Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion, FilterPreset, ImageDocument,
-    Levels, RegionLayer, RegionShape, SkinBeauty, ToneMapping,
+    Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion, FaceShape, FilterPreset,
+    ImageDocument, Levels, RegionLayer, RegionShape, SkinBeauty, ToneMapping,
 };
 use crate::llm::vision::{PREVIEW_MEDIA_TYPE, preview_base64};
 use crate::mcp::tools::{
     AdjustBeautyParams, AdjustCurveParams, AdjustCutoutParams, AdjustDetailParams,
-    AdjustLevelsParams, AdjustRegionParams, AdjustToneMappingParams, ApplyFilterParams, CropParams,
-    EraseRegionParams, ExposureParams, OpenImageParams, RotateParams, SaveImageParams,
-    WhiteBalanceParams, TOOL_ADJUST_BEAUTY, TOOL_ADJUST_CURVE, TOOL_ADJUST_CUTOUT,
-    TOOL_ADJUST_DETAIL, TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_LEVELS, TOOL_ADJUST_REGION,
-    TOOL_ADJUST_TONE_MAPPING, TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER, TOOL_CROP,
-    TOOL_DETECT_FACES, TOOL_ERASE_REGION, TOOL_GET_IMAGE_PREVIEW, TOOL_GET_IMAGE_STATE,
-    TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
+    AdjustFaceShapeParams, AdjustLevelsParams, AdjustRegionParams, AdjustToneMappingParams,
+    ApplyFilterParams, CropParams, EraseRegionParams, ExposureParams, OpenImageParams,
+    RotateParams, SaveImageParams, WhiteBalanceParams, TOOL_ADJUST_BEAUTY, TOOL_ADJUST_CURVE,
+    TOOL_ADJUST_CUTOUT, TOOL_ADJUST_DETAIL, TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_FACE_SHAPE,
+    TOOL_ADJUST_LEVELS, TOOL_ADJUST_REGION, TOOL_ADJUST_TONE_MAPPING,
+    TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER, TOOL_CROP, TOOL_DETECT_FACES, TOOL_ERASE_REGION,
+    TOOL_GET_IMAGE_PREVIEW, TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
 };
 
 /// MCP 服务与对话控制器共享的非破坏性编辑会话句柄。
@@ -110,6 +110,12 @@ fn params_json(params: EditParams) -> Value {
             "tone": params.beauty.tone,
             "blemish": params.beauty.blemish,
         },
+        "face_shape": {
+            "slim_face": params.face_shape.slim_face,
+            "big_eyes": params.face_shape.big_eyes,
+            "slim_nose": params.face_shape.slim_nose,
+            "chin": params.face_shape.chin,
+        },
     })
 }
 
@@ -164,6 +170,7 @@ pub fn execute_tool(session: &SharedSession, name: &str, arguments: &Value) -> V
         TOOL_ADJUST_REGION => execute_adjust_region(session, arguments),
         TOOL_DETECT_FACES => execute_detect_faces(session, arguments),
         TOOL_ADJUST_BEAUTY => execute_adjust_beauty(session, arguments),
+        TOOL_ADJUST_FACE_SHAPE => execute_adjust_face_shape(session, arguments),
         TOOL_GET_IMAGE_PREVIEW => execute_get_image_preview(session),
         other => error_result(format!("未知工具：{other}")),
     }
@@ -615,6 +622,29 @@ fn execute_adjust_beauty(session: &SharedSession, arguments: &Value) -> Value {
     let before = params_json(edit_session.params());
     if let Err(error) = edit_session.set_beauty(beauty) {
         return error_result(format!("美颜调整失败：{error}"));
+    }
+    let after = params_json(edit_session.params());
+    before_after(before, after)
+}
+
+fn execute_adjust_face_shape(session: &SharedSession, arguments: &Value) -> Value {
+    let params: AdjustFaceShapeParams = match parse_params(TOOL_ADJUST_FACE_SHAPE, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let shape = FaceShape {
+        slim_face: params.slim_face,
+        big_eyes: params.big_eyes,
+        slim_nose: params.slim_nose,
+        chin: params.chin,
+    };
+    let before = params_json(edit_session.params());
+    if let Err(error) = edit_session.set_face_shape(shape) {
+        return error_result(format!("脸型调整失败：{error}"));
     }
     let after = params_json(edit_session.params());
     before_after(before, after)

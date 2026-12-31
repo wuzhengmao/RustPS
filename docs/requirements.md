@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.4 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.2.5 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -128,7 +128,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 **MCP 工具与 LLM 对接（v0.0.6）**
 
-- **工具清单（固定名称，MCP 服务与应用内对话共用）**：`open_image(path)`、`save_image(path)`、`get_image_state()`、`adjust_exposure(ev)`、`rotate(degrees)`、`crop(x, y, width, height)`、`adjust_white_balance(temperature_k, tint?)`，共 7 个（v0.0.14 起新增 `apply_filter(preset)`，v0.0.15 起新增 `adjust_levels(black_point, white_point, gamma)`，共 9 个；v0.0.16 起新增 `adjust_detail(sharpen_amount, denoise_strength)`，共 10 个；v0.0.17 起新增 `adjust_curve(shadows, midtones, highlights)`，共 11 个；v0.1.2 起新增 `get_image_preview()`；v0.1.4 起新增 `adjust_cutout(enabled, tolerance, feather)`；v0.1.5 起新增 `erase_region(x, y, width, height)`；v0.2.0 起新增 `adjust_tone_mapping(shadows, highlights)`；v0.2.1 起新增 `adjust_region(...)`；v0.2.2 起新增 `detect_faces()`，共 17 个）。
+- **工具清单（固定名称，MCP 服务与应用内对话共用）**：`open_image(path)`、`save_image(path)`、`get_image_state()`、`adjust_exposure(ev)`、`rotate(degrees)`、`crop(x, y, width, height)`、`adjust_white_balance(temperature_k, tint?)`，共 7 个（v0.0.14 起新增 `apply_filter(preset)`，v0.0.15 起新增 `adjust_levels(black_point, white_point, gamma)`，共 9 个；v0.0.16 起新增 `adjust_detail(sharpen_amount, denoise_strength)`，共 10 个；v0.0.17 起新增 `adjust_curve(shadows, midtones, highlights)`，共 11 个；v0.1.2 起新增 `get_image_preview()`；v0.1.4 起新增 `adjust_cutout(enabled, tolerance, feather)`；v0.1.5 起新增 `erase_region(x, y, width, height)`；v0.2.0 起新增 `adjust_tone_mapping(shadows, highlights)`；v0.2.1 起新增 `adjust_region(...)`；v0.2.2 起新增 `detect_faces()`；v0.2.3 起新增 `adjust_beauty(smooth, whiten, tone, blemish)`；v0.2.5 起新增 `adjust_face_shape(slim_face, big_eyes, slim_nose, chin)`，共 19 个）。
 - **绝对参数语义**：`adjust_exposure(ev)` 把曝光设为 `ev`（范围 -5..5，非有限或越界返回失败且不改参数）；`rotate(degrees)` 把旋转设为给定角度（规范化到 [0°,360°)，角度变化时清空裁剪，与界面一致）；`crop(x,y,width,height)` 在**当前显示图像**（旋转后、已有裁剪之后）的像素坐标中裁剪并叠加到已有裁剪之上（与界面「确认裁剪」等价）；`adjust_white_balance(temperature_k, tint)` 设为给定色温/色调（2000–50000K、-1..1，`tint` 缺省为 0）。任一调整失败都不修改当前参数。
 - **结果 JSON**：成功为 `{"ok": true, ...}`；失败为 `{"ok": false, "error": "可读中文原因"}` 且 MCP 层标记 `isError: true`。
   - 调整类：`{"ok": true, "before": <params>, "after": <params>}`
@@ -719,6 +719,33 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - **任务栏图标**：GPUI 的 Windows 平台创建窗口时用 `LoadImageW(模块, MAKEINTRESOURCE(1), IMAGE_ICON, …)` 读取可执行文件资源里的图标，并写入窗口类 `hIcon`（任务栏与标题栏图标来源），因此图标组资源**必须以数字 ID 1 命名**。修复方式：`assets/app.rc` 由 `IDI_APP_ICON ICON "icon.ico"` 改为 `1 ICON "icon.ico"`；`build.rs`、`assets/icon.ico`、`src/ui/app_icon.rs` 与 `WindowOptions.icon` 设置均保持不变。
 - **验收**：Windows 交叉编译产物用 `x86_64-w64-mingw32-objdump -p rustps.exe` 查看 `.rsrc` 资源目录，类型 14（RT_GROUP_ICON）下应出现 `Entry: ID: 0x000001`（而不是仅有字符串名 `IDI_APP_ICON`）；用真实模型对话不再出现「SSE 响应缺少 choices[0]」，若服务端返回错误则显示服务端错误摘要。
 
+### 2.31 脸型五官（v0.2.5）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-SHAPE-01 | 关键点液化变形 | 基于人脸检测的 5 个关键点，对瘦脸、大眼、瘦鼻、下巴四个参数做位移场变形，保持尺寸与 alpha | P0 |
+| F-SHAPE-02 | 调整栏页签 | 调整栏新增「脸型」页签（第 11 位），两行两列滑块与重置按钮，拖动实时预览 | P0 |
+| F-SHAPE-03 | 状态与撤销 | 脸型参数属于编辑参数：可撤销/重做、随渲染结果保存，AI 可见可改 | P0 |
+| F-SHAPE-04 | MCP 工具 | 新增 `adjust_face_shape` 工具（`slim_face`、`big_eyes`、`slim_nose`、`chin`），返回 `before`/`after` | P0 |
+
+**脸型五官（v0.2.5）**
+
+- **参数与校验**：`FaceShape { slim_face: f32, big_eyes: f32, slim_nose: f32, chin: f32 }`，`slim_face`/`big_eyes`/`slim_nose` ∈ [0, 1]，`chin` ∈ [-1, 1]，默认全 0；`EditParams.face_shape: FaceShape`。非有限数返回「脸型参数必须是有限数值」；越界返回「瘦脸强度 {v} 超出允许范围 [0, 1]」「大眼强度 {v} 超出允许范围 [0, 1]」「瘦鼻强度 {v} 超出允许范围 [0, 1]」「下巴 {v} 超出允许范围 [-1, 1]」。校验失败不改动参数、不记历史。
+- **变形算法（位移场 + 整图双线性重采样）**：
+  - 输入为当前渲染像素与 `detect_faces` 得到的人脸列表（每张脸含框 `x, y, w, h` 与 5 个关键点：右眼、左眼、鼻尖、右嘴角、左嘴角）。
+  - 衰减函数：`falloff(d, r) = (1 − (d/r)²)²`（`d < r` 时），否则 0。
+  - 位移场 D 对每个像素初始化为 (0, 0)，对人脸列表中的每张脸的每个控制累加：
+    - 瘦脸：左脸颊控制点 `(x + 0.05w, y + 0.60h)` 位移 `(+0.10w · slim_face, 0)`，右脸颊控制点 `(x + 0.95w, y + 0.60h)` 位移 `(−0.10w · slim_face, 0)`，半径均为 `0.40w`。
+    - 大眼：对左右眼关键点 c，半径 `0.16w`，位移 `(p − c) · 0.30 · big_eyes · falloff`（p 为当前像素坐标）。
+    - 瘦鼻：对鼻尖关键点 c，半径 `0.12w`，水平位移 `sign(c.x − p.x) · 0.07w · slim_nose · falloff`，垂直位移 0。
+    - 下巴：控制点 `(x + 0.5w, y + 0.95h)` 位移 `(0, chin · 0.08h · falloff)`，半径 `0.25h`。
+  - 输出像素 `(px, py)` 取源坐标 `(px − D.x, py − D.y)`，四通道（RGBA）双线性插值并四舍五入回 u8，采样坐标钳制到 `[0, w−1] × [0, h−1]`。
+  - 四个参数全为 0（恒等）、无人脸或检测失败时输出逐字节不变；尺寸不变；不新增外部依赖。
+- **渲染顺序**：旋转 → 裁剪 → 擦除 → 曝光 → 白平衡 → 影调 → 色阶 → 曲线 → 滤镜 → 区域 → 细节 → 美颜 → 脸型 → 抠图。渲染时对当前像素调用 `detect_faces`（失败或无人脸则跳过变形，不报错）。
+- **会话与历史**：`EditSession::set_face_shape(FaceShape) -> Result<(), String>`：值相同直接返回且不记历史；变化时记录一条历史；`describe_change` 增加「脸型」标签。
+- **参数与工具**：`params` JSON 增加 `"face_shape": {"slim_face":…,"big_eyes":…,"slim_nose":…,"chin":…}`；新增 `adjust_face_shape` 工具（四个字段必填 f32），校验失败返回「脸型调整失败：{error}」，成功返回 `before`/`after`；未打开图片沿用既有 NO_IMAGE 错误；系统提示补充 `adjust_face_shape` 一句。
+- **界面**：调整栏新增页签「脸型」（id `adjust-tab-face`，位于「美颜」之后第 11 位）；所有页签按钮内边距由 2px 改为 0px（`px_0()`）：页签总宽 `10×30 + 44 + 10×4 = 384`，脸型页签内容 `2×(28 + 4 + 28 + 4 + 36) + 8 = 208`，总宽 `32 + 384 + 12 + 208 = 636 ≤ 644`。脸型页签三行布局（112px）：第 1 行瘦脸（`face-slim-slider`/`face-slim-value`）与大眼（`face-eyes-slider`/`face-eyes-value`）；第 2 行瘦鼻（`face-nose-slider`/`face-nose-value`）与下巴（`face-chin-slider`/`face-chin-value`）；第 3 行「重置」（`face-reset`）。滑块轨道 28px、数值宽 36px；步进 0.05；数值格式：瘦脸/大眼/瘦鼻为 `0.00`，下巴为 `0.00`/`+0.50`/`-0.25`；拖动与历史合并规则同其它滑块；重置归零并记一条历史，状态提示「已重置脸型」。最小窗口下页签与内容总宽不超过预览列宽。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -789,8 +816,8 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.1 | 语义分割/分层基础（区域蒙版图层、局部调整、工具条选区模式、adjust_region 工具） | 已完成 |
 | v0.2.2 | 人脸定位与美颜基础设施（本机 ONNX 推理、人脸检测/关键点、人像/皮肤蒙版、detect_faces 工具） | 已完成 |
 | v0.2.3 | 肤质美颜（磨皮、美白、肤色、祛斑祛痘、一键美颜） | 已完成 |
-| v0.2.4 | 修复：SSE 流式帧容错与服务端错误透传、Windows 任务栏图标资源 ID | 进行中 |
-| v0.2.5 | 脸型五官（液化变形与手动推拉笔） | |
+| v0.2.4 | 修复：SSE 流式帧容错与服务端错误透传、Windows 任务栏图标资源 ID | 已完成 |
+| v0.2.5 | 脸型五官（基于关键点的液化变形、调整栏脸型页签、adjust_face_shape 工具） | 进行中 |
 | v0.2.6 | 美体（瘦身/瘦腰/瘦腿/长腿等） | |
 | v0.2.7 | 妆容与立体、背景虚化 | |
 | v0.2.8 | 美颜配方与一键套用 | |

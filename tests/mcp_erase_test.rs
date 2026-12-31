@@ -82,7 +82,7 @@ fn state_params(session: &SharedSession) -> Value {
 #[test]
 fn erase_region_tool_in_tool_list() {
     assert!(TOOL_NAMES.contains(&"erase_region"));
-    assert_eq!(TOOL_NAMES.len(), 18);
+    assert_eq!(TOOL_NAMES.len(), 19);
     assert_eq!(tool_definitions().len(), TOOL_NAMES.len());
     assert_eq!(llm_tools().len(), TOOL_NAMES.len());
 

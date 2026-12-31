@@ -8,6 +8,7 @@ pub mod detail;
 pub mod erase;
 pub mod exposure;
 pub mod face;
+pub mod face_shape;
 pub mod filter;
 pub mod history;
 pub mod image;
@@ -34,6 +35,7 @@ pub use face::{
     FACE_NMS_THRESHOLD, FACE_SCORE_THRESHOLD, Face, YUNET_INPUT_SIZE, decode_yunet_stride,
     detect_faces, nms_faces, preprocess_yunet, scale_faces,
 };
+pub use face_shape::{FaceShape, apply_face_shape, validate_face_shape};
 pub use filter::{FilterPreset, apply_filter};
 pub use history::{DEFAULT_HISTORY_LIMIT, EditHistory, HistoryEntry, describe_change};
 pub use image::ImageDocument;
