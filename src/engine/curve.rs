@@ -1,6 +1,7 @@
 //! 曲线：三点锚点线性插值查找表的纯函数实现，不依赖 GPUI。
 
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
 
 /// 暗部锚点的默认输出值。
 pub const DEFAULT_SHADOWS: f32 = 64.0;
@@ -14,7 +15,8 @@ pub const MIN_CURVE_VALUE: f32 = 0.0;
 pub const MAX_CURVE_VALUE: f32 = 255.0;
 
 /// 曲线参数：暗部（输入 64）、中间调（输入 128）、高光（输入 192）的输出值。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Curve {
     pub shadows: f32,
     pub midtones: f32,

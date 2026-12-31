@@ -1,9 +1,10 @@
 //! 滤镜预设：纯函数逐像素处理 RGBA 图像，不依赖 GPUI。
 
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
 
 /// 滤镜预设。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum FilterPreset {
     /// 原图（不处理）。
     #[default]

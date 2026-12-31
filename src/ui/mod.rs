@@ -10,6 +10,7 @@ pub mod crop_tool;
 pub mod curve_bar;
 pub mod cutout_bar;
 pub mod detail_bar;
+pub mod drafts_ui;
 pub mod face_shape_bar;
 pub mod filter_bar;
 pub mod layout;

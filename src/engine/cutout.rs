@@ -3,6 +3,7 @@
 use std::collections::VecDeque;
 
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
 
 /// 默认容差。
 pub const DEFAULT_TOLERANCE: f32 = 30.0;
@@ -12,7 +13,8 @@ pub const MAX_TOLERANCE: f32 = 100.0;
 pub const MAX_FEATHER: f32 = 10.0;
 
 /// 抠图参数：是否启用、容差（0..=100）与羽化半径（0..=10）。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Cutout {
     pub enabled: bool,
     pub tolerance: f32,

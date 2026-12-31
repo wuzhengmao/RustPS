@@ -8,6 +8,38 @@ fn solid(width: u32, height: u32, pixel: [u8; 4]) -> RgbaImage {
     RgbaImage::from_pixel(width, height, Rgba(pixel))
 }
 
+fn luma(pixel: [u8; 4]) -> f32 {
+    0.299 * pixel[0] as f32 + 0.587 * pixel[1] as f32 + 0.114 * pixel[2] as f32
+}
+
+fn region_stddev_luma(image: &RgbaImage, x0: u32, x1: u32, y0: u32, y1: u32) -> f32 {
+    let mut sum = 0.0;
+    let mut sum_sq = 0.0;
+    let mut count = 0.0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let value = luma(image.get_pixel(x, y).0);
+            sum += value;
+            sum_sq += value * value;
+            count += 1.0;
+        }
+    }
+    let mean = sum / count;
+    (sum_sq / count - mean * mean).max(0.0).sqrt()
+}
+
+fn region_mean_luma(image: &RgbaImage, x0: u32, x1: u32, y0: u32, y1: u32) -> f32 {
+    let mut sum = 0.0;
+    let mut count = 0.0;
+    for y in y0..y1 {
+        for x in x0..x1 {
+            sum += luma(image.get_pixel(x, y).0);
+            count += 1.0;
+        }
+    }
+    sum / count
+}
+
 #[test]
 fn beauty_default_is_identity() {
     let default = SkinBeauty::default();
@@ -108,8 +140,22 @@ fn beauty_validate_rejects_out_of_range() {
 
 #[test]
 fn beauty_smoothing_blends_skin_toward_neighbors() {
-    let mut image = solid(3, 3, SKIN);
-    image.put_pixel(1, 1, Rgba([190, 140, 120, 255]));
+    // 场景一：皮肤区的细碎噪声应被平滑掉，非皮肤区域逐字节不变。
+    let mut image = RgbaImage::new(16, 16);
+    for y in 0..16 {
+        for x in 0..16 {
+            if x < 12 {
+                let pixel = if (x + y) % 2 == 0 {
+                    [200, 150, 130, 255]
+                } else {
+                    [192, 142, 122, 255]
+                };
+                image.put_pixel(x, y, Rgba(pixel));
+            } else {
+                image.put_pixel(x, y, Rgba([128, 128, 128, 128]));
+            }
+        }
+    }
     let output = apply_beauty(
         &image,
         &SkinBeauty {
@@ -117,15 +163,56 @@ fn beauty_smoothing_blends_skin_toward_neighbors() {
             ..SkinBeauty::default()
         },
     );
-    assert_eq!(output.dimensions(), (3, 3));
-    for pixel in output.pixels() {
-        assert_eq!(pixel.0, [208, 158, 138, 255]);
+    assert_eq!(output.dimensions(), (16, 16));
+    let before = region_stddev_luma(&image, 2, 10, 2, 14);
+    let after = region_stddev_luma(&output, 2, 10, 2, 14);
+    assert!(before > 3.0, "测试图应带噪声，before={before}");
+    assert!(
+        after < before * 0.6,
+        "磨皮应明显降低皮肤噪声：before={before} after={after}"
+    );
+    for y in 0..16 {
+        for x in 12..16 {
+            assert_eq!(
+                output.get_pixel(x, y).0,
+                [128, 128, 128, 128],
+                "非皮肤像素 ({x}, {y}) 应逐字节不变"
+            );
+        }
     }
+    for pixel in output.pixels() {
+        assert!(
+            pixel.0[3] == 255 || pixel.0[3] == 128,
+            "alpha 应保持不变：{:?}",
+            pixel.0
+        );
+    }
+
+    // 场景二：两种肤色之间的边界不应被糊掉（保留大部分明暗对比）。
+    let mut edge_image = solid(16, 16, [200, 150, 130, 255]);
+    for y in 0..16 {
+        for x in 8..16 {
+            edge_image.put_pixel(x, y, Rgba([130, 100, 85, 255]));
+        }
+    }
+    let edge_before = region_mean_luma(&edge_image, 1, 6, 0, 16) - region_mean_luma(&edge_image, 10, 15, 0, 16);
+    let edge_output = apply_beauty(
+        &edge_image,
+        &SkinBeauty {
+            smooth: 1.0,
+            ..SkinBeauty::default()
+        },
+    );
+    let edge_after = region_mean_luma(&edge_output, 1, 6, 0, 16) - region_mean_luma(&edge_output, 10, 15, 0, 16);
+    assert!(
+        edge_after > edge_before * 0.7,
+        "磨皮应保住肤色边界对比：before={edge_before} after={edge_after}"
+    );
 }
 
 #[test]
 fn beauty_whiten_lightens_skin_channels() {
-    let image = solid(3, 3, SKIN);
+    let image = solid(4, 4, [190, 140, 120, 200]);
     let output = apply_beauty(
         &image,
         &SkinBeauty {
@@ -133,14 +220,28 @@ fn beauty_whiten_lightens_skin_channels() {
             ..SkinBeauty::default()
         },
     );
+    let before = luma([190, 140, 120, 200]);
     for pixel in output.pixels() {
-        assert_eq!(pixel.0, [233, 208, 198, 255]);
+        assert_eq!(pixel.0[3], 200, "alpha 应保持不变");
+        let after = luma(pixel.0);
+        assert!(
+            after > before + 10.0,
+            "美白应提升亮度：before={before} after={after} pixel={:?}",
+            pixel.0
+        );
+        assert!(
+            pixel.0[0] >= pixel.0[1] && pixel.0[1] >= pixel.0[2],
+            "美白应保持暖色通道顺序、不泛灰：{:?}",
+            pixel.0
+        );
+        assert!(after < 250.0, "美白不应直接过曝到白色：{:?}", pixel.0);
     }
 }
 
 #[test]
 fn beauty_tone_warms_or_cools_skin() {
-    let image = solid(3, 3, SKIN);
+    let image = solid(4, 4, [190, 140, 120, 255]);
+    let base_warmth = 190 - 120;
     let warm = apply_beauty(
         &image,
         &SkinBeauty {
@@ -148,10 +249,6 @@ fn beauty_tone_warms_or_cools_skin() {
             ..SkinBeauty::default()
         },
     );
-    for pixel in warm.pixels() {
-        assert_eq!(pixel.0, [222, 164, 132, 255]);
-    }
-
     let cool = apply_beauty(
         &image,
         &SkinBeauty {
@@ -159,15 +256,29 @@ fn beauty_tone_warms_or_cools_skin() {
             ..SkinBeauty::default()
         },
     );
-    for pixel in cool.pixels() {
-        assert_eq!(pixel.0, [198, 156, 148, 255]);
+    let warm_pixel = warm.get_pixel(0, 0).0;
+    let cool_pixel = cool.get_pixel(0, 0).0;
+    assert!(
+        warm_pixel[0] as i32 - warm_pixel[2] as i32 > base_warmth + 4,
+        "肤色 +1 应更暖：{:?}",
+        warm_pixel
+    );
+    assert!(
+        (cool_pixel[0] as i32 - cool_pixel[2] as i32) < base_warmth - 4,
+        "肤色 -1 应更冷：{:?}",
+        cool_pixel
+    );
+    for pixel in warm.pixels().chain(cool.pixels()) {
+        assert_eq!(pixel.0[3], 255, "alpha 应保持不变");
     }
 }
 
 #[test]
 fn beauty_blemish_lightens_dark_skin_spots() {
-    let mut image = solid(7, 7, SKIN);
-    image.put_pixel(3, 3, Rgba([150, 110, 100, 255]));
+    let mut image = solid(16, 16, [200, 150, 130, 255]);
+    for (x, y) in [(7, 7), (8, 7), (7, 8), (8, 8)] {
+        image.put_pixel(x, y, Rgba([160, 118, 100, 255]));
+    }
     let output = apply_beauty(
         &image,
         &SkinBeauty {
@@ -175,13 +286,24 @@ fn beauty_blemish_lightens_dark_skin_spots() {
             ..SkinBeauty::default()
         },
     );
-    assert_eq!(output.get_pixel(3, 3).0, SKIN);
-    for (x, y, pixel) in output.enumerate_pixels() {
-        if x == 3 && y == 3 {
-            continue;
-        }
-        assert_eq!(pixel.0, SKIN, "像素 ({x}, {y}) 不应变化");
-    }
+    let before = luma([160, 118, 100, 255]);
+    let after = luma(output.get_pixel(7, 7).0);
+    assert!(
+        after > before + 5.0,
+        "祛斑应提亮暗斑：before={before} after={after} pixel={:?}",
+        output.get_pixel(7, 7).0
+    );
+    assert_eq!(output.get_pixel(7, 7).0[3], 255, "alpha 应保持不变");
+    assert_eq!(
+        output.get_pixel(0, 0).0,
+        [200, 150, 130, 255],
+        "远离暗斑的皮肤像素不应变化"
+    );
+    assert_eq!(
+        output.get_pixel(15, 15).0,
+        [200, 150, 130, 255],
+        "远离暗斑的皮肤像素不应变化"
+    );
 }
 
 #[test]
@@ -215,7 +337,13 @@ fn beauty_preserves_non_skin_pixels_and_alpha() {
             let pixel = output.get_pixel(x, y).0;
             if x < 2 {
                 assert_eq!(pixel[3], 200, "皮肤像素 alpha 应保持不变");
-                assert_eq!(pixel, [245, 212, 190, 200]);
+                if x == 0 {
+                    assert_ne!(
+                        pixel,
+                        [210, 160, 140, 200],
+                        "皮肤像素应被美颜处理"
+                    );
+                }
             } else {
                 assert_eq!(pixel, [128, 128, 128, 128], "非皮肤像素应逐字节不变");
             }

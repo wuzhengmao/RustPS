@@ -1,6 +1,7 @@
 //! 非破坏性编辑会话：保留原图与编辑参数，按需重新渲染显示用文档。
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 
 use super::ImageOperation;
 use super::beauty::{SkinBeauty, apply_beauty, validate_beauty};
@@ -21,7 +22,8 @@ use super::tone::{ToneMapping, apply_tone_mapping, validate_tone};
 use super::white_balance::{WhiteBalance, validate_white_balance};
 
 /// 当前生效的编辑参数（绝对参数，不累加）。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct EditParams {
     /// 相对原图的曝光补偿（EV），范围 -5.0..=5.0，默认 0.0。
     pub exposure_ev: f32,
@@ -133,6 +135,55 @@ impl EditSession {
         self.params = checkpoint.params;
         self.history = checkpoint.history;
         self.interaction_before = checkpoint.interaction_before;
+    }
+
+    /// 整体替换参数（用于打开草稿）：逐项校验，失败不改状态；成功后清空撤销/重做栈与交互状态。
+    pub fn restore_params(&mut self, params: EditParams) -> Result<(), String> {
+        validate_ev(params.exposure_ev).map_err(|error| error.to_string())?;
+        validate_white_balance(params.temperature_k, params.tint)
+            .map_err(|error| error.to_string())?;
+        validate_levels(
+            params.levels.black_point,
+            params.levels.white_point,
+            params.levels.gamma,
+        )?;
+        validate_curve(
+            params.curve.shadows,
+            params.curve.midtones,
+            params.curve.highlights,
+        )?;
+        validate_detail(
+            params.detail.sharpen_amount,
+            params.detail.denoise_strength,
+        )?;
+        validate_cutout(params.cutout.tolerance, params.cutout.feather)?;
+        validate_tone(params.tone.shadows, params.tone.highlights)?;
+        normalize_rotation(params.rotation_degrees).map_err(|error| error.to_string())?;
+
+        let (original_width, original_height) = self.original.dimensions();
+        let (rotated_width, rotated_height) =
+            rotated_dimensions(original_width, original_height, params.rotation_degrees);
+        if let Some(crop) = params.crop {
+            validate_crop(crop, rotated_width, rotated_height)
+                .map_err(|error| error.to_string())?;
+        }
+        let (width, height) = match params.crop {
+            Some(crop) => (crop.width, crop.height),
+            None => (rotated_width, rotated_height),
+        };
+        for layer in &params.regions {
+            validate_region_layer(*layer, width, height)?;
+        }
+        validate_beauty(&params.beauty)?;
+        validate_face_shape(&params.face_shape)?;
+        if let Some(erase) = params.erase {
+            validate_erase_region(erase, width, height)?;
+        }
+
+        self.params = params;
+        self.history.clear();
+        self.interaction_before = None;
+        Ok(())
     }
 
     pub fn can_undo(&self) -> bool {

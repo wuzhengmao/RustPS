@@ -707,8 +707,7 @@ impl TextInput {
         if line.text != self.display_text() {
             return None;
         }
-        let local = bounds.localize(&position)?;
-        let display_index = line.closest_index_for_x(local.x);
+        let display_index = line.closest_index_for_x(position.x - bounds.left());
         Some(self.state_offset_from_display(display_index))
     }
 
@@ -865,9 +864,12 @@ impl TextInput {
         &mut self,
         _event: &MouseUpEvent,
         _window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) {
-        self.dragging = false;
+        if self.dragging {
+            self.dragging = false;
+            cx.notify();
+        }
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1379,6 +1381,15 @@ impl Element for TextElement {
             cx,
         );
         let line = prepaint.line.take().expect("文本布局已完成");
+        let dragging = self.input.read(cx).dragging;
+        let _ = line.paint_background(
+            bounds.origin,
+            px(LINE_HEIGHT),
+            gpui::TextAlign::Left,
+            None,
+            window,
+            cx,
+        );
         let _ = line.paint(
             bounds.origin,
             px(LINE_HEIGHT),
@@ -1387,6 +1398,29 @@ impl Element for TextElement {
             window,
             cx,
         );
+        if dragging {
+            let input = self.input.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, _phase, _window, cx| {
+                input.update(cx, |input, cx| {
+                    if input.dragging {
+                        if let Some(offset) = input.index_for_point(event.position) {
+                            input.marked_range = None;
+                            input.state.extend_selection_to(offset);
+                            cx.notify();
+                        }
+                    }
+                });
+            });
+            let input = self.input.clone();
+            window.on_mouse_event(move |_event: &MouseUpEvent, _phase, _window, cx| {
+                input.update(cx, |input, cx| {
+                    if input.dragging {
+                        input.dragging = false;
+                        cx.notify();
+                    }
+                });
+            });
+        }
         if focused && !disabled {
             if let Some(cursor) = prepaint.cursor.take() {
                 window.paint_quad(cursor);
@@ -1432,6 +1466,7 @@ impl Render for TextInput {
             }))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_action(cx.listener(Self::on_undo_action))
             .on_action(cx.listener(Self::on_redo_action))
             .on_key_down(cx.listener(Self::on_key_down))

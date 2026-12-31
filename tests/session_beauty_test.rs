@@ -92,8 +92,14 @@ fn session_render_applies_beauty() {
     session.set_beauty(beauty).expect("设置肤色");
     let rendered = session.render();
     assert_eq!(rendered.dimensions(), (4, 4));
+    let base_warmth = 210 - 140;
     for pixel in rendered.pixels.pixels() {
-        assert_eq!(pixel.0, [222, 164, 132, 255]);
+        assert_eq!(pixel.0[3], 255, "alpha 应保持不变");
+        assert!(
+            pixel.0[0] as i32 - pixel.0[2] as i32 > base_warmth + 4,
+            "肤色 +1 应更暖：{:?}",
+            pixel.0
+        );
     }
 }
 

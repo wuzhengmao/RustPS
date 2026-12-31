@@ -65,6 +65,19 @@ pub fn clamp_chat_width(width: f32) -> f32 {
     width.max(CHAT_PANEL_MIN_WIDTH)
 }
 
+/// 主内容行列顺序：`sidebar → preview → chat`，收折的列不包含（`preview` 恒在）。
+pub fn body_columns(sidebar_collapsed: bool, chat_collapsed: bool) -> Vec<&'static str> {
+    let mut columns = Vec::new();
+    if !sidebar_collapsed {
+        columns.push("sidebar");
+    }
+    columns.push("preview");
+    if !chat_collapsed {
+        columns.push("chat");
+    }
+    columns
+}
+
 /// 收折按钮的 tooltip 文案：收折时为「展开{label}」，展开时为「收起{label}」。
 /// 英文开头的标签与动词之间补一个空格（如「收起 AI 助手」）。
 pub fn toggle_hint(collapsed: bool, label: &str) -> String {

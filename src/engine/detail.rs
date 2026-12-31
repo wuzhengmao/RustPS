@@ -1,6 +1,7 @@
 //! 细节（降噪与锐化）：3×3 邻域均值降噪与 USM 锐化的纯函数实现，不依赖 GPUI。
 
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
 
 /// 锐化强度允许的最大值。
 pub const MAX_SHARPEN_AMOUNT: f32 = 3.0;
@@ -8,7 +9,8 @@ pub const MAX_SHARPEN_AMOUNT: f32 = 3.0;
 pub const MAX_DENOISE_STRENGTH: f32 = 1.0;
 
 /// 细节参数：锐化强度（0..=3）与降噪强度（0..=1）。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Detail {
     pub sharpen_amount: f32,
     pub denoise_strength: f32,

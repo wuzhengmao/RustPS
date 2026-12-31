@@ -16,6 +16,9 @@ use crate::ui::tooltip::build_tooltip;
 /// 复制按钮的图标（两张重叠的纸）。
 const ICON_COPY: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 16 16"><rect x="5.2" y="5.2" width="8" height="8" rx="1.2" fill="none" stroke="#000" stroke-width="1.3"/><path d="M10.8 3.2H4.2a1 1 0 0 0-1 1v6.6" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"/></svg>"##;
 
+/// 撤回按钮的图标（逆时针回退箭头）。
+const ICON_RETRACT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 16 16"><path d="M5.4 3.4L2.4 6.4l3 3" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.8 6.4h5.6a4 4 0 0 1 4 4v1.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>"##;
+
 /// 对话消息的发送方角色。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChatRole {
@@ -224,6 +227,38 @@ fn small_button(
         .child(label)
 }
 
+fn icon_action_button(
+    id: String,
+    icon_data: &'static str,
+    tooltip: String,
+    palette: &'static Theme,
+    cx: &mut Context<App>,
+    on_click: impl Fn(&mut App, &mut Context<App>) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .w(px(20.0))
+        .h(px(20.0))
+        .rounded_md()
+        .text_color(palette.text_muted)
+        .cursor_pointer()
+        .hover(move |style| style.bg(palette.surface).text_color(palette.text))
+        .tooltip(build_tooltip(tooltip, palette))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            on_click(this, cx);
+        }))
+        .child(
+            svg()
+                .data(icon_data.as_bytes())
+                .size(px(12.0))
+                .text_color(palette.text_muted),
+        )
+}
+
 /// 渲染右侧 AI 助手对话面板。
 #[allow(clippy::too_many_arguments)]
 pub fn render(
@@ -278,9 +313,9 @@ pub fn render(
                                 move |this, cx| this.copy_message(index, cx),
                             ));
                     if !chat.is_busy {
-                        actions = actions.child(small_button(
+                        actions = actions.child(icon_action_button(
                             retract_button_id(index),
-                            "撤回",
+                            ICON_RETRACT,
                             "撤回该轮对话并回退期间的图片修改".to_string(),
                             palette,
                             cx,

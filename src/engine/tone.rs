@@ -1,6 +1,7 @@
 //! 色调映射（阴影/高光）：按亮度权重提亮/压暗阴影与高光，保持色相与 alpha，不依赖 GPUI。
 
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
 
 /// 影调参数允许的最小值。
 pub const TONE_MIN: f32 = -1.0;
@@ -10,7 +11,8 @@ pub const TONE_MAX: f32 = 1.0;
 pub const TONE_STEP: f32 = 0.05;
 
 /// 影调参数：阴影与高光权重，范围均为 -1.0..=1.0，默认 0.0。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ToneMapping {
     pub shadows: f32,
     pub highlights: f32,

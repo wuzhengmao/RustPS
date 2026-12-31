@@ -1,6 +1,7 @@
 //! 色阶：黑场/白场归一化与伽马幂变换的纯函数实现，不依赖 GPUI。
 
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
 
 use super::image::ImageDocument;
 
@@ -18,7 +19,8 @@ pub const MIN_GAMMA: f32 = 0.1;
 pub const MAX_GAMMA: f32 = 10.0;
 
 /// 色阶参数：黑场（0..=254）、白场（1..=255）与伽马（0.1..=10）。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Levels {
     pub black_point: f32,
     pub white_point: f32,

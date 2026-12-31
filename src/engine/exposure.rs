@@ -1,4 +1,5 @@
 use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
 
 use super::image::ImageDocument;
 use super::ImageOperation;
@@ -9,7 +10,8 @@ pub(crate) const MIN_EV: f32 = -5.0;
 pub(crate) const MAX_EV: f32 = 5.0;
 
 /// Exposure compensation in stops (EV): positive brightens, negative darkens.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Exposure {
     pub ev: f32,
 }

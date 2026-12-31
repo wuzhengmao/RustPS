@@ -1,6 +1,7 @@
 //! 脸型五官液化变形：按人脸关键点的位移场 + 整图 RGBA 双线性重采样。
 
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
 
 use super::face::Face;
 
@@ -8,7 +9,8 @@ use super::face::Face;
 pub const MAX_FACE_SHAPE: f32 = 1.0;
 
 /// 脸型五官参数（绝对参数，不累加）。
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct FaceShape {
     /// 瘦脸强度，范围 0.0..=1.0，默认 0.0。
     pub slim_face: f32,

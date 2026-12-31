@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.7 | 最后更新：2026-12-31
+> 版本：v0.2.8 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -1067,6 +1067,34 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - 设置窗口：左导航（固定）+ 右列（固定 52 标题行含关闭按钮 + 可滚动内容）；文本框支持单击定位、拖选、双击选词、三击全选、右键上下文菜单。
 - 最小窗口 1024×768 下：两侧都展开时画布宽 236（同 v0.2.6）；收起任一侧后画布相应扩大（收 AI 面板 → 616；收左栏 → 644；都收 → 1024）。收折列宽度归零，入口在标题栏两个切换按钮。
 
+### 3.32 交互修复、草稿与美颜算法（v0.2.8）
+
+- **主内容行列顺序（`src/ui/layout.rs` + `src/app.rs`）**：
+  - `pub fn body_columns(sidebar_collapsed: bool, chat_collapsed: bool) -> Vec<&'static str>`：顺序固定 `sidebar → preview → chat`，未收折的列才包含（`preview` 恒在）。
+  - `App::render`：`body`（`flex_row`）依次 `.child(sidebar::render_rail(...))` + `.child(panel_content)`（未收折时）、`.child(preview_column)`、`.child(chat_panel)`（未收折时）；`root.child(body)`；不得把 `chat_panel` 直接加到根（`flex_col`）上。
+- **撤回按钮图标（`src/ui/chat.rs`）**：新增内联 SVG `ICON_RETRACT`（12px、`stroke="currentColor"`、描边 1.3、逆时针回退箭头造型）；用户消息右侧按钮改为图标按钮（20×20、`rounded_md`、hover `surface`、`text_muted`、带 `.tooltip(build_tooltip(tooltip, palette))`），不再有文字「撤回」；`chat-retract-{index}` id、tooltip 文案与 `retract_turn` 回调不变。
+- **草稿（`src/drafts.rs`）**：
+  - 类型与方法见 §2.34 F-FIX-03；`drafts_path_for` 与 sessions 路径同规则（`$XDG_CONFIG_HOME/rustps/drafts.json` 或 `~/.config/rustps/drafts.json`；Windows `%APPDATA%/RustPS/drafts.json`）；`load_from` 反序列化失败回落 `DraftStore::default()`；`save_to` 写 pretty JSON 并创建父目录。
+  - 引擎 serde：`EditParams` 与全部子类型加 `#[derive(serde::Serialize, serde::Deserialize)]`（保持 `Copy`；结构体 `#[serde(default)]`；`EditParams` 的 `Default` 手写实现不变）。
+  - `EditSession::restore_params(&mut self, params: EditParams) -> Result<(), String>`：逐项校验（`validate_ev`、`validate_white_balance`、`validate_levels`、`validate_curve`、`validate_detail`、`validate_cutout`、`validate_tone`、`validate_region_layer` × 对应尺寸、`validate_beauty`、`validate_face_shape`、`validate_erase_region`；`crop` 校验在旋转后尺寸内），任一项失败原样返回错误字符串且不改状态；成功则 `self.params = params; self.history.clear(); self.interaction_before = None;`。
+- **App 草稿（`src/app.rs`）**：字段 `draft_store: DraftStore`、`active_draft_id: Option<String>`、`drafts_open: bool`、私有 `draft_snapshot: Option<(EditParams, usize)>`；方法 `autosave_draft`（触发点 `finish_history_step`、`sync_preview_from_session`、对话轮询 tick、`finish_chat`、`retract_turn`）、`open_draft`、`delete_draft`、`toggle_drafts`；`finish_open` 清空对话（不再读 sessions.json）、重置 `active_draft_id`/`draft_snapshot`；`render` 在 `settings_open` 同层末尾 `if self.drafts_open { root.child(drafts_ui::render(&self.draft_store, palette, cx)) }`。
+- **草稿面板（`src/ui/drafts_ui.rs`）**：常量 `DRAFTS_PANEL_WIDTH = 420.0`、`DRAFTS_PANEL_MAX_HEIGHT = 480.0`；纯函数 `draft_item_id`/`draft_delete_id`/`draft_summary`；`render(store, palette, cx)` 结构见 §2.34；标题栏 `titlebar-drafts` 按钮（位于 open 与 save 之间，tooltip「草稿」）。
+- **文本框选区（`src/ui/text_input.rs`）**：
+  - `TextElement::paint`：`line.paint(...)` 之前调用 `let _ = line.paint_background(bounds.origin, px(LINE_HEIGHT), gpui::TextAlign::Left, None, window, cx);`（gpui 的 `paint` 不画 `TextRun.background_color`，选区 run 的 `background_color = palette.accent.opacity(0.25)` 由 `build_text_runs` 提供）。
+  - `TextInput::index_for_point`：去掉 `bounds.localize(&position)?` 的纵坐标限制，改为 `line.closest_index_for_x(position.x - bounds.left())`（保留 `line.text != self.display_text()` 守卫与空值判断）。
+  - 拖选越界：`TextElement::paint` 中若 `input.dragging`，用 `window.on_mouse_event` 注册 `MouseMoveEvent`（`input.update(cx, |input, cx| { if input.dragging { if let Some(offset) = input.index_for_point(pos) { input.state.extend_selection_to(offset); cx.notify(); } } })`）与 `MouseUpEvent`（`input.dragging = false; cx.notify()`）监听；元素上补 `.on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))`。
+- **美颜算法（`src/engine/beauty.rs`）**：
+  - 内部函数：`fn soft_skin_weight(r, g, b) -> f32`（按 §2.34 阈值 + 边缘过渡）、`fn feather_mask(mask: &mut [f32], w: u32, h: u32)`（半径 2 盒式平滑）、`fn bilateral_luma(...)`（空间半径 2、值域 σ 18）、`fn ycbcr(r, g, b) -> (f32, f32, f32)`、`fn rgb_from_ycbcr(y, cb, cr) -> [u8; 3]`；`apply_smooth`/`apply_blemish`/`apply_whiten`/`apply_tone` 改为在 YCbCr 上按软蒙版权重混合；`apply_beauty` 顺序不变（smooth → blemish → whiten → tone）。
+  - 边界：`width == 0 || height == 0` 直接返回；单像素图不越界访问；`is_identity()` 原样返回原图克隆。
+- **测试契约**：新增 `tests/drafts_test.rs`（10 个：draft_store_upsert_and_get / draft_store_remove / draft_store_sorted_by_updated_desc / draft_next_id_increments / draft_store_save_and_load_roundtrip / draft_store_load_corrupt_returns_default / draft_title_uses_file_stem / draft_params_serde_roundtrip / session_restore_params_applies_and_clears_history / session_restore_params_rejects_invalid）、`tests/ui_drafts_test.rs`（4 个：draft_item_ids_format / draft_summary_formats_message_count / drafts_panel_constants_match_design / layout_body_columns_place_chat_after_preview）；`tests/beauty_engine_test.rs` 8 个与 `tests/session_beauty_test.rs` 已由 lead 预改为性质断言。
+
+### 4.24 草稿与面板位置交互（v0.2.8）
+
+- 主内容行（`flex_row`）：左栏（未收折）→ 预览画布（`flex_1`）→ AI 面板（未收折，380 宽）；切换收折只改变子元素有无，不改变顺序。
+- 标题栏动作组（从左到右）：`titlebar-open` → `titlebar-drafts` → `titlebar-save`（有图时）→ `titlebar-settings`。
+- 草稿面板：全屏遮罩 `drafts-overlay`（点击关闭）居中显示 `drafts-panel`（宽 420、最大高 480）；顶部标题行「草稿」+ `drafts-close`；列表 `drafts-list` 可滚动，每条一行 `drafts-item-{id}`（标题 + 消息数）与右侧 `drafts-item-delete-{id}` 删除按钮；空列表显示「暂无草稿」。
+- 文本框（设置页与对话输入框）：选区高亮可见（accent 25% 不透明度背景），拖选可超出输入框范围（越界按行内最近字符边界钳制），在输入框外松开鼠标也结束拖选。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -1216,6 +1244,12 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 推理内容显示 | 解析 `reasoning_content`/`reasoning`，新增带默认实现的 `complete_stream_with_reasoning` 与 `push_line_with_reasoning` | 不改动既有 trait 方法与测试 Fake 的签名，向后兼容 |
 | 模型请求上限 | `settings.json` 顶层 `max_model_requests` + 控制器实例字段（默认常量 8） | `Settings`/`LlmConfig` 被既有测试以字面量构造不可加字段；伴生函数模式保留其它键 |
 | 侧栏收折 | App 布尔状态 + `layout.rs` 纯函数计算列宽，不持久化 | 布局可预测且可单测；会话级状态无需落盘 |
+| AI 面板位置 | `chat_panel` 作为主内容行（`flex_row`）子元素放在预览列之后 | 根容器是 `flex_col`，直接挂到根上会落到画布下方并靠左；`body_columns` 纯函数固定列顺序并可单测 |
+| 草稿存储 | 新增 `src/drafts.rs` 与 `drafts.json`（参数快照 + 会话消息 + 时间戳），每步自动保存，独立草稿条目 | 对话跟随草稿而不是图片路径；直接打开图片得到空白对话；`SessionMessage` 不可加字段故直接复用其结构 |
+| 参数序列化 | 引擎参数类型补 serde 派生（保持 `Copy`），恢复走 `EditSession::restore_params` 统一校验 | 草稿需要完整参数快照；校验失败不改状态，避免坏数据污染会话 |
+| 文本框选区高亮 | 显式调用 `ShapedLine::paint_background`（gpui 的 `paint` 不绘制 `TextRun.background_color`） | 选区状态本就正确（Ctrl+C 可用），仅缺背景绘制；零依赖、几行修复 |
+| 拖选越界 | 拖拽期间用 `window.on_mouse_event` 监听移动/松开，行内索引仅按 x 计算并两端钳制 | 元素级 `on_mouse_move` 只在指针位于元素上时触发；窗口级监听是 gpui 官方示例的惯用做法 |
+| 美颜算法 | YCbCr 软皮肤蒙版 + 双边保边平滑 + 亮度/色度分离（美白改 Y、肤色改 Cb/Cr、祛斑仅限小幅暗斑） | 替代硬二值蒙版与盒式均值，保住五官与边界，避免把五官当斑点提亮导致「变形」 |
 
 ## 六、开发约定
 

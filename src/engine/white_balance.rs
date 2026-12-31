@@ -1,4 +1,5 @@
 use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
 
 use super::image::ImageDocument;
 use super::ImageOperation;
@@ -15,7 +16,8 @@ pub const TINT_MIN: f32 = -1.0;
 pub const TINT_MAX: f32 = 1.0;
 
 /// White balance: colour temperature in kelvin (6500 K is neutral) and green/magenta tint.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct WhiteBalance {
     pub temperature_k: f32,
     pub tint: f32,

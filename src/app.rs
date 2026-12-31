@@ -19,6 +19,7 @@ use crate::chat_sessions::{
     self, ChatSessions, chat_messages_from_session, llm_history_from_session,
     session_messages_from_chat,
 };
+use crate::drafts::{self, Draft, DraftStore};
 use crate::engine::{
     Crop, Curve, Cutout, Detail, EditCheckpoint, EditParams, EditSession, EraseRegion, FaceShape,
     FilterPreset, ImageDocument, Levels, MAX_REGION_LAYERS, RegionLayer, RegionShape, SkinBeauty,
@@ -43,8 +44,8 @@ use crate::ui::sidebar::{self, SidebarCategory};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
 use crate::ui::{
-    adjust_bar, beauty_bar, curve_bar, cutout_bar, detail_bar, face_shape_bar, levels_bar, preview,
-    region_bar, status_bar, title_bar, tone_bar, toolbar, white_balance_bar,
+    adjust_bar, beauty_bar, curve_bar, cutout_bar, detail_bar, drafts_ui, face_shape_bar,
+    levels_bar, preview, region_bar, status_bar, title_bar, tone_bar, toolbar, white_balance_bar,
 };
 
 actions!(rustps, [OpenImage, SaveImage, Undo, Redo]);
@@ -158,6 +159,12 @@ pub struct App {
     settings: Settings,
     system_dark: bool,
     settings_open: bool,
+    /// 草稿存储与当前草稿状态。
+    pub draft_store: DraftStore,
+    pub active_draft_id: Option<String>,
+    pub drafts_open: bool,
+    /// 上次自动保存的（参数, 消息数）快照。
+    draft_snapshot: Option<(EditParams, usize)>,
     sidebar_category: SidebarCategory,
     titlebar_drag_origin: Option<Point<Pixels>>,
     _appearance_subscription: Option<Subscription>,
@@ -229,6 +236,9 @@ impl App {
         let settings = settings::load();
         let palette = theme::resolve(settings.theme, system_dark);
         let app_weak = cx.weak_entity();
+        let draft_store = drafts::drafts_path()
+            .map(|path| drafts::load_from(&path))
+            .unwrap_or_default();
 
         let chat_weak = app_weak.clone();
         let chat_input = cx.new(|cx| {
@@ -385,6 +395,10 @@ impl App {
             settings,
             system_dark,
             settings_open: false,
+            draft_store,
+            active_draft_id: None,
+            drafts_open: false,
+            draft_snapshot: None,
             sidebar_category: SidebarCategory::Basic,
             titlebar_drag_origin: None,
             _appearance_subscription: None,
@@ -825,6 +839,7 @@ impl App {
             self.exit_crop_mode();
         }
         self.status_message = Some(message.to_string());
+        self.autosave_draft();
         cx.notify();
     }
 
@@ -1034,6 +1049,9 @@ impl App {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(30))
                     .await;
+                let _ = this.update_in(cx, |app, _window, _cx| {
+                    app.autosave_draft();
+                });
                 while let Ok(event) = rx.try_recv() {
                     match event {
                         ChatStreamEvent::Delta(delta) => {
@@ -1106,6 +1124,7 @@ impl App {
         self.write_chat_to_current_session();
         self.save_chat_sessions_best_effort();
         self.sync_preview_from_session();
+        self.autosave_draft();
         self.follow_chat_scroll();
         cx.notify();
     }
@@ -1172,6 +1191,7 @@ impl App {
             .set_history(history);
         self.sync_preview_from_session();
         self.status_message = Some("已撤回该轮对话与相关修改".to_string());
+        self.autosave_draft();
         cx.notify();
     }
 
@@ -1193,6 +1213,13 @@ impl App {
         cx.notify();
     }
 
+    /// 切换草稿面板的显示状态。
+    pub(crate) fn toggle_drafts(&mut self, cx: &mut Context<Self>) {
+        self.drafts_open = !self.drafts_open;
+        self.model_menu_open = false;
+        cx.notify();
+    }
+
     /// 把当前面板消息写回当前键对应的会话（消息为空且尚无会话记录时不创建空会话）。
     fn write_chat_to_current_session(&mut self) {
         let key = self.chat_session_key.clone();
@@ -1203,24 +1230,68 @@ impl App {
         self.chat_sessions.ensure_session(&key).messages = messages;
     }
 
-    /// 装载指定键的会话消息到面板并重建控制器历史。
-    fn load_session_into_chat(&mut self, key: &str) {
-        let (messages, history) = match self.chat_sessions.session_for(key) {
-            Some(active) => (
-                chat_messages_from_session(&active.messages),
-                llm_history_from_session(&active.messages),
-            ),
-            None => (Vec::new(), Vec::new()),
+    /// 自动保存当前草稿：参数与消息数均未变化时跳过；失败静默。
+    fn autosave_draft(&mut self) {
+        let image_path = {
+            let guard = self.lock_session();
+            let Some(session) = guard.as_ref() else {
+                return;
+            };
+            session
+                .original()
+                .path
+                .as_ref()
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default()
         };
-        self.chat.messages = messages;
-        self.chat.streaming.clear();
-        self.chat.streaming_reasoning.clear();
-        self.turn_checkpoints.clear();
-        self.chat_steps_open.clear();
-        self.chat_controller
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .set_history(history);
+        let Some(params) = self.session_params() else {
+            return;
+        };
+        let messages = session_messages_from_chat(&self.chat.messages);
+        let snapshot = (params, messages.len());
+        if self.draft_snapshot.as_ref() == Some(&snapshot) {
+            return;
+        }
+        let id = match &self.active_draft_id {
+            Some(id) => id.clone(),
+            None => self.draft_store.next_id(),
+        };
+        let updated_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        let draft = Draft {
+            id: id.clone(),
+            title: drafts::draft_title(&image_path),
+            image_path,
+            params,
+            messages,
+            updated_at,
+        };
+        self.draft_store.upsert(draft);
+        self.save_drafts_best_effort();
+        self.active_draft_id = Some(id);
+        self.draft_snapshot = Some(snapshot);
+    }
+
+    /// 保存草稿到默认配置文件；失败忽略，不阻塞修图。
+    fn save_drafts_best_effort(&self) {
+        if let Some(path) = drafts::drafts_path() {
+            let _ = drafts::save_to(&path, &self.draft_store);
+        }
+    }
+
+    /// 删除指定草稿；若为当前草稿则解除当前草稿绑定。
+    pub(crate) fn delete_draft(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.draft_store.remove(id) {
+            return;
+        }
+        if self.active_draft_id.as_deref() == Some(id) {
+            self.active_draft_id = None;
+            self.draft_snapshot = None;
+        }
+        self.save_drafts_best_effort();
+        cx.notify();
     }
 
     /// 保存会话到 sessions.json；失败忽略，不阻塞对话。
@@ -1345,6 +1416,7 @@ impl App {
                 self.exit_crop_mode();
             }
         }
+        self.autosave_draft();
     }
 
     fn open_image(&mut self, _: &OpenImage, window: &mut Window, cx: &mut Context<Self>) {
@@ -1398,8 +1470,6 @@ impl App {
                     .as_ref()
                     .map(|path| path.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                self.write_chat_to_current_session();
-                self.save_chat_sessions_best_effort();
                 self.status_message = None;
                 let session = EditSession::new(document);
                 let rendered = session.render();
@@ -1432,14 +1502,98 @@ impl App {
                 if let Some(old) = self.preview_texture.take() {
                     cx.drop_image(old.image, Some(window));
                 }
-                self.chat_session_key = key.clone();
-                self.load_session_into_chat(&key);
-                self.save_chat_sessions_best_effort();
+                // 对话跟随草稿：直接打开图片得到空白对话，不再按图片路径恢复 sessions.json。
+                self.chat_session_key = key;
+                self.chat.messages.clear();
+                self.chat.streaming.clear();
+                self.chat.streaming_reasoning.clear();
+                self.turn_checkpoints.clear();
+                self.chat_steps_open.clear();
+                self.chat_controller
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .set_history(Vec::new());
+                self.active_draft_id = None;
+                self.draft_snapshot = None;
             }
             Err(error) => {
                 self.status_message = Some(format!("Failed to open image: {error:#}"));
             }
         }
+        cx.notify();
+    }
+
+    /// 打开草稿：恢复图片、参数与原对话，并绑定当前草稿 id。
+    pub(crate) fn open_draft(
+        &mut self,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(draft) = self.draft_store.get(id).cloned() else {
+            self.status_message = Some("打开草稿失败：草稿不存在".to_string());
+            cx.notify();
+            return;
+        };
+        let document = match ImageDocument::open(&draft.image_path) {
+            Ok(document) => document,
+            Err(error) => {
+                self.status_message = Some(format!("打开草稿失败：{error}"));
+                cx.notify();
+                return;
+            }
+        };
+        let mut session = EditSession::new(document);
+        if let Err(error) = session.restore_params(draft.params) {
+            self.status_message = Some(format!("打开草稿失败：{error}"));
+            cx.notify();
+            return;
+        }
+        let rendered = session.render();
+        {
+            let mut guard = self.lock_session();
+            *guard = Some(session);
+        }
+        *self
+            .image
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+        self.angle_dragging = false;
+        self.adjust_tab = adjust_bar::AdjustTab::Exposure;
+        self.crop_mode = false;
+        self.crop_selection = None;
+        self.crop_anchor = None;
+        self.crop_dragging = false;
+        self.crop_ratio = CropRatio::Free;
+        self.erase_mode = false;
+        self.erase_selection = None;
+        self.erase_anchor = None;
+        self.erase_dragging = false;
+        self.region_mode = false;
+        self.region_selection = None;
+        self.region_anchor = None;
+        self.region_dragging = false;
+        self.region_index = 0;
+        self.document_revision = self.document_revision.wrapping_add(1);
+        self.preview.reset_view();
+        if let Some(old) = self.preview_texture.take() {
+            cx.drop_image(old.image, Some(window));
+        }
+        self.chat.messages = chat_messages_from_session(&draft.messages);
+        self.chat.streaming.clear();
+        self.chat.streaming_reasoning.clear();
+        self.turn_checkpoints.clear();
+        self.chat_steps_open.clear();
+        self.chat_session_key = draft.image_path.clone();
+        self.chat_controller
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .set_history(llm_history_from_session(&draft.messages));
+        self.active_draft_id = Some(draft.id.clone());
+        self.draft_snapshot = Some((draft.params, draft.messages.len()));
+        self.drafts_open = false;
+        self.model_menu_open = false;
+        self.status_message = Some(format!("已打开草稿 {}", draft.title));
         cx.notify();
     }
 
@@ -1463,6 +1617,7 @@ impl App {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
         self.document_revision = self.document_revision.wrapping_add(1);
+        self.autosave_draft();
         cx.notify();
     }
 
@@ -1506,6 +1661,7 @@ impl App {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
         self.document_revision = self.document_revision.wrapping_add(1);
+        self.autosave_draft();
         self.preview.reset_view();
         self.region_selection = None;
         self.region_anchor = None;
@@ -1641,6 +1797,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 self.erase_mode = false;
                 self.erase_selection = None;
                 self.erase_anchor = None;
@@ -1734,6 +1891,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 self.exit_region_mode();
                 self.status_message = Some("区域已应用".to_string());
             }
@@ -1776,6 +1934,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 cx.notify();
             }
             Err(message) => {
@@ -1841,6 +2000,7 @@ impl App {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
         self.document_revision = self.document_revision.wrapping_add(1);
+        self.autosave_draft();
         cx.notify();
     }
 
@@ -1907,6 +2067,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 self.crop_mode = false;
                 self.crop_selection = None;
                 self.crop_dragging = false;
@@ -2317,6 +2478,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 cx.notify();
             }
             Err(message) => {
@@ -2348,6 +2510,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 cx.notify();
             }
             Err(message) => {
@@ -2380,6 +2543,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 self.status_message = Some("已自动校正白平衡".to_string());
                 cx.notify();
             }
@@ -2412,6 +2576,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 cx.notify();
             }
             Err(message) => {
@@ -2442,6 +2607,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 cx.notify();
             }
             Ok(None) => cx.notify(),
@@ -2471,6 +2637,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 self.status_message = Some("已自动计算色阶".to_string());
                 cx.notify();
             }
@@ -2503,6 +2670,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 cx.notify();
             }
             Err(message) => {
@@ -2533,6 +2701,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 cx.notify();
             }
             Ok(None) => cx.notify(),
@@ -2565,6 +2734,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 cx.notify();
             }
             Err(message) => {
@@ -2609,6 +2779,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 cx.notify();
             }
             Ok(None) => cx.notify(),
@@ -2641,6 +2812,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 cx.notify();
             }
             Err(message) => {
@@ -2671,6 +2843,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 cx.notify();
             }
             Ok(None) => cx.notify(),
@@ -2703,6 +2876,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 cx.notify();
             }
             Err(message) => {
@@ -2733,6 +2907,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 self.status_message = Some("已重置美颜".to_string());
                 cx.notify();
             }
@@ -2769,6 +2944,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 self.status_message = Some("已套用一键美颜".to_string());
                 cx.notify();
             }
@@ -2805,6 +2981,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 cx.notify();
             }
             Err(message) => {
@@ -2835,6 +3012,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 self.status_message = Some("已重置脸型".to_string());
                 cx.notify();
             }
@@ -2871,6 +3049,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 cx.notify();
             }
             Err(message) => {
@@ -2901,6 +3080,7 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
                 cx.notify();
             }
             Ok(None) => cx.notify(),
@@ -3465,19 +3645,35 @@ impl Render for App {
             .min_h(px(0.0))
             .w_full()
             .overflow_hidden();
-        if let Some(panel_content) = panel_content {
-            body = body
-                .child(sidebar::render_rail(active_category, palette, cx))
-                .child(panel_content);
+        let mut panel_content = panel_content;
+        let mut chat_panel = chat_panel;
+        let mut preview_column = Some(preview_column);
+        for column in crate::ui::layout::body_columns(self.sidebar_collapsed, self.chat_collapsed) {
+            match column {
+                "sidebar" => {
+                    if let Some(panel) = panel_content.take() {
+                        body = body
+                            .child(sidebar::render_rail(active_category, palette, cx))
+                            .child(panel);
+                    }
+                }
+                "preview" => {
+                    if let Some(column) = preview_column.take() {
+                        body = body.child(column);
+                    }
+                }
+                "chat" => {
+                    if let Some(panel) = chat_panel.take() {
+                        body = body.child(panel);
+                    }
+                }
+                _ => {}
+            }
         }
-        let mut root = root.child(body.child(preview_column));
-        if let Some(chat_panel) = chat_panel {
-            root = root.child(chat_panel);
-        }
-        let root = root.child(status);
+        let mut root = root.child(body).child(status);
 
         if self.settings_open {
-            root.child(settings_ui::render(
+            root = root.child(settings_ui::render(
                 self.settings.theme,
                 self.settings_category,
                 &self.ai_profile_name_input,
@@ -3494,9 +3690,11 @@ impl Render for App {
                 self.ai_save_status.as_ref(),
                 palette,
                 cx,
-            ))
-        } else {
-            root
+            ));
         }
+        if self.drafts_open {
+            root = root.child(drafts_ui::render(&self.draft_store, palette, cx));
+        }
+        root
     }
 }

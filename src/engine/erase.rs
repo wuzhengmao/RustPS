@@ -1,9 +1,11 @@
 //! AI 擦除/修复：按矩形选区对区域像素做分层扩散填充。
 
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
 
 /// 擦除区域矩形（像素坐标，相对当前渲染结果）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct EraseRegion {
     pub x: u32,
     pub y: u32,

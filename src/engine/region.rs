@@ -1,6 +1,7 @@
 //! 区域蒙版与分层：矩形/椭圆蒙版、羽化、反选与局部曝光/白平衡调整，不依赖 GPUI。
 
 use image::RgbaImage;
+use serde::{Deserialize, Serialize};
 
 use super::ImageOperation;
 use super::exposure::Exposure;
@@ -27,7 +28,7 @@ pub const REGION_TINT_MIN: f32 = -1.0;
 pub const REGION_TINT_MAX: f32 = 1.0;
 
 /// 区域蒙版形状。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum RegionShape {
     #[default]
     Rect,
@@ -65,7 +66,8 @@ impl RegionShape {
 }
 
 /// 区域图层参数：形状区域、羽化、反选与局部调整量。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RegionLayer {
     pub enabled: bool,
     pub shape: RegionShape,

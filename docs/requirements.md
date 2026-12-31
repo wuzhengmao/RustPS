@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.7 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.2.8 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -871,6 +871,71 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - `ChatController` 的每轮请求上限由实例字段决定（默认仍为常量 `MAX_MODEL_REQUESTS = 8`，既有断言不变），新增 `set_max_requests(usize)`/`get_max_requests()`；达到上限的提示文案按实际配置生成，仍包含「达到工具调用上限」子串（既有测试断言）。
 - 设置页 AI 分类新增数值输入 `ai-max-requests-input`（标签「单次消息模型请求上限」+ 说明「范围 1–100，默认 8」）；保存时校验并持久化，立即对后续对话生效。
 
+### 2.34 交互修复、草稿与美颜算法优化（v0.2.8）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-FIX-01 | AI 面板位置 | 修复 AI 面板展开后出现在主内容行下方（靠左）的问题：展开时固定在预览画布右侧 | P0 |
+| F-FIX-02 | 撤回图标 | 用户消息的撤回按钮改为图标按钮，与同位置的复制按钮风格一致 | P0 |
+| F-FIX-03 | 草稿与自动保存 | 修图每一步自动保存为草稿（参数 + 对话）；标题栏新增「草稿」入口列出草稿，打开草稿恢复图片、参数与原会话；直接打开图片时对话为空白 | P0 |
+| F-FIX-04 | 文本框选区可见 | 文本框选区背景可见（高亮），鼠标拖选可越出输入框边界，在框外松开正确结束拖选 | P0 |
+| F-FIX-05 | 美颜算法优化 | 重写美颜算法：保边平滑、软皮肤蒙版、亮度/色度分离的调色，避免抹平五官纹理或把五官当作斑点处理导致「变形」 | P0 |
+
+**AI 面板位置（F-FIX-01）**
+
+- 根因：`App::render` 把 `chat_panel` 加到了根容器（`flex_col`）上，成为主内容行下方的独立一行、靠左显示；应加在主内容行（`flex_row`）的预览列之后。
+- 修复后主内容行（`flex_row`）列顺序：左侧栏（未收折时 rail + panel）→ 预览画布 → 右侧 AI 面板（未收折时）；根容器只包含标题栏、主内容行、状态栏。
+- 新增纯函数 `layout::body_columns(sidebar_collapsed: bool, chat_collapsed: bool) -> Vec<&'static str>`：按 `sidebar → preview → chat` 顺序返回当前显示的列（收折的列不包含），`render` 的列顺序必须与此一致。
+
+**撤回图标按钮（F-FIX-02）**
+
+- `src/ui/chat.rs` 中用户消息右侧的撤回按钮由文字「撤回」改为 12px SVG 图标（与复制按钮同为 20×20、`rounded_md`、hover `surface` 样式），tooltip 保持「撤回该轮对话并回退期间的图片修改」；id 仍为 `chat-retract-{index}`，点击行为不变。
+
+**草稿与自动保存（F-FIX-03）**
+
+- 新增 `src/drafts.rs`：
+  - `pub const DRAFTS_FILE_NAME: &str = "drafts.json";`、`pub const MAX_DRAFTS: usize = 50;`
+  - `#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)] #[serde(default)] pub struct Draft { pub id: String, pub title: String, pub image_path: String, pub params: EditParams, pub messages: Vec<SessionMessage>, pub updated_at: u64 }`（同时实现 `Default`）
+  - `#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)] #[serde(default)] pub struct DraftStore { pub drafts: Vec<Draft> }`
+  - 方法：`next_id(&self) -> String`（`draft-1`、`draft-2`…，取已有同前缀数字最大值 + 1）、`upsert(&mut self, draft: Draft)`（同 id 替换，否则 push；超过 `MAX_DRAFTS` 时丢弃 `updated_at` 最旧的）、`get(&self, id: &str) -> Option<&Draft>`、`remove(&mut self, id: &str) -> bool`、`sorted(&self) -> Vec<&Draft>`（按 `updated_at` 降序，同值时按 id 升序）。
+  - 纯函数 `pub fn draft_title(image_path: &str) -> String`：取路径最后一段去掉扩展名；空或取不到时返回 `"草稿"`。
+  - 路径与持久化（与 sessions.json 同目录规则）：`pub fn drafts_path_for(platform: SettingsPlatform, env: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf>`、`pub fn drafts_path() -> Option<PathBuf>`、`pub fn load_from(path: &Path) -> DraftStore`（缺失/损坏/格式不符回落空集合，不 panic）、`pub fn save_to(path: &Path, store: &DraftStore) -> io::Result<()>`。
+- 参数可序列化：`EditParams` 与全部子类型（`Crop`、`Levels`、`Curve`、`Detail`、`Cutout`、`EraseRegion`、`ToneMapping`、`RegionLayer`、`RegionShape`、`SkinBeauty`、`FaceShape`、`FilterPreset`、`Exposure`、`WhiteBalance`、`Rotation`）补充 `Serialize`/`Deserialize`（保持 `Copy`；结构体加 `#[serde(default)]`；枚举用默认名称，保证 JSON 往返相等）。
+- `EditSession::restore_params(&mut self, params: EditParams) -> Result<(), String>`：按现有校验规则校验全部参数（曝光、白平衡、色阶、曲线、细节、抠图、影调、区域层、美颜、脸型、擦除、裁剪）；失败返回 `Err(...)` 且不改动会话；成功则整体替换 `params`，清空撤销/重做栈与 `interaction_before`，不记历史。
+- App 草稿状态与自动保存（`src/app.rs`）：
+  - 字段：`draft_store: DraftStore`、`active_draft_id: Option<String>`、`drafts_open: bool`、私有 `draft_snapshot: Option<(EditParams, usize)>`（上次保存的参数与消息数）。
+  - `fn autosave_draft(&mut self)`：无图返回；由 `session_params()` 与 `session_messages_from_chat(&self.chat.messages)` 组成快照，与 `draft_snapshot` 相同则跳过；否则取 `active_draft_id` 或 `draft_store.next_id()`，构造 `Draft { id, title: draft_title(&image_path), image_path, params, messages, updated_at: 当前 Unix 秒 }`，`upsert` 后 `save_to(drafts_path(), &store)`（失败静默），写回 `active_draft_id` 与 `draft_snapshot`。
+  - 触发点：`finish_history_step` 末尾、`sync_preview_from_session` 末尾、对话流式轮询循环每次 tick（捕获工具逐步修改参数）、`finish_chat` 末尾、`retract_turn` 末尾。
+  - 打开图片（`finish_open`）：不再按图片路径从 `sessions.json` 恢复会话——清空 `chat.messages`、流式文本，`chat_controller.set_history(vec![])`，`active_draft_id = None`、`draft_snapshot = None`；该图片的对话窗口为空白。
+  - `open_draft(&mut self, id: &str, window, cx)`：草稿不存在 → 状态栏「打开草稿失败：草稿不存在」；按 `image_path` 读取图片（失败 → 「打开草稿失败：{error}」）；`EditSession::new(document)` + `restore_params(draft.params)`（失败 → 「打开草稿失败：{error}」）并 `render()` 更新图片与预览；`chat.messages = chat_messages_from_session(&draft.messages)`、`chat_controller.set_history(llm_history_from_session(&draft.messages))`、`chat_session_key = draft.image_path.clone()`、`active_draft_id = Some(draft.id.clone())`、清空 `turn_checkpoints` 与各模式标志、`drafts_open = false`、状态栏「已打开草稿 {title}」。
+  - `delete_draft(&mut self, id: &str)`：从 `draft_store` 移除、若为当前草稿则 `active_draft_id = None`、保存文件。
+- 标题栏新增图标按钮 `titlebar-drafts`（位于 `titlebar-open` 与 `titlebar-save` 之间），tooltip「草稿」，点击 `toggle_drafts` 切换 `drafts_open`。
+- 新增 `src/ui/drafts_ui.rs`：
+  - 常量 `pub const DRAFTS_PANEL_WIDTH: f32 = 420.0`、`pub const DRAFTS_PANEL_MAX_HEIGHT: f32 = 480.0`。
+  - 纯函数 `pub fn draft_item_id(id: &str) -> String`（`drafts-item-{id}`）、`pub fn draft_delete_id(id: &str) -> String`（`drafts-item-delete-{id}`）、`pub fn draft_summary(draft: &Draft) -> String`（`{title} · {n} 条消息`）。
+  - `pub fn render(store: &DraftStore, palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement`：全屏遮罩 `drafts-overlay`（点击关闭），面板 `drafts-panel`（宽 420、最大高 480、`rounded_lg`、`bg panel`、`border_1`、`shadow_lg`），头部「草稿」+ 关闭按钮 `drafts-close`，列表 `drafts-list`（`overflow_y_scroll`，空时显示「暂无草稿」）；每条为 `drafts-item-{id}` 行（显示 `draft_summary`，点击 `open_draft`）与删除按钮 `drafts-item-delete-{id}`（点击 `delete_draft`，`stop_propagation`）。
+- `sessions.json` 读写函数保留（`chat_sessions.rs` 与既有测试不受影响），App 不再用它决定打开图片后的对话内容。
+
+**文本框选区可见与拖选（F-FIX-04）**
+
+- 根因一：`TextElement::paint` 只调用 `ShapedLine::paint`，GPUI 的 `paint` 不绘制 `TextRun.background_color`，选区高亮从未显示（选区状态本身存在，所以 Ctrl+C 能复制）——需在 `line.paint(...)` 之前调用 `line.paint_background(bounds.origin, px(LINE_HEIGHT), gpui::TextAlign::Left, None, window, cx)`。
+- 根因二：`TextInput::index_for_point` 用 `bounds.localize(&position)?` 判定命中，点击落在行框上下留白或拖出输入框时返回 `None`——改为只按 `position.x - bounds.left()` 求 `line.closest_index_for_x(...)`（自带两端钳制），不再因纵坐标越界放弃。
+- 拖选越界：`dragging` 为真时在 `TextElement::paint` 中用 `window.on_mouse_event` 注册 `MouseMoveEvent`（按 `index_for_point` 扩展选区）与 `MouseUpEvent`（结束拖选、`notify`）监听；元素上补 `.on_mouse_up_out(MouseButton::Left, ...)` 兜底。
+- 菜单、双击选词、三击全选、键盘快捷键保持 v0.2.7 行为不变。
+
+**美颜算法优化（F-FIX-05）**
+
+- 目标：修正「修图后脸部变形/糊成一片」的问题——原实现用硬二值 `skin_mask` + 5×5 盒式均值，把眉毛、眼睛、鼻翼、唇线等高对比细节一起抹平；7×7 祛斑把颜色较暗的五官当作斑点提亮；美白逐通道加亮发灰。
+- 参数与接口不变：`SkinBeauty` 字段范围、`validate_beauty` 文案、`preset()`、`is_identity()`、`apply_beauty(&RgbaImage, &SkinBeauty) -> RgbaImage`、`portrait::skin_mask` 均保持原样；不新增依赖、不调用 ONNX 模型（纯像素运算，保证可测试与响应速度）。
+- 新算法（`src/engine/beauty.rs`）：
+  1. **软皮肤蒙版**：以 `skin_mask` 的 YCbCr 阈值为基础（Y ≥ 60、Cb 77..=127、Cr 133..=173），区间外权重为 0；区间内贴近边界处线性过渡（Cb/Cr 边缘 6、Y 下边缘 10）得到 0..1 权重；再做半径 2 的盒式平滑羽化，避免硬边。
+  2. **磨皮（保边）**：对亮度 Y 做双边滤波（空间半径 2，值域 σ ≈ 18，权重 `exp(−ΔY² / (2σ²))`），按 `蒙版 × smooth` 的比例混合回原值；禁止普通均值把边缘糊掉。
+  3. **美白**：`Y' = Y + (255 − Y) × whiten × 0.5`，色度 Cb/Cr 按 `Y'/Y` 等比缩放（保持色相关系、避免泛灰），回写 RGB；alpha 不变。
+  4. **肤色**：只改色度——`tone > 0` 时 Cr 增大、Cb 减小（暖），`tone < 0` 反向，幅值约 `tone × 6`；不改亮度。
+  5. **祛斑**：局部 5×5（或 7×7）均值；仅当像素亮度低于局部均值 20 以上且不超过 60（暗斑范围，避免误伤眼睛、眉毛等大反差区域）时，按 `blemish × 权重` 向局部均值混合；蒙版权重为 0 的像素不动。
+  6. **不变量**：非皮肤像素（蒙版权重为 0）逐字节不变；alpha 通道不变；输出尺寸不变；`is_identity()` 时原样返回。
+- 验收性质（`tests/beauty_engine_test.rs`、`tests/session_beauty_test.rs` 已由 lead 预改为性质断言）：皮肤噪声方差显著下降、肤色边界对比保留 ≥70%、美白提亮且通道顺序不反转、暖/冷肤色使 `R−B` 增大/减小 4 以上、小暗斑被提亮而远处像素逐字节不变、非皮肤像素与 alpha 不变。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -945,8 +1010,9 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.5 | 脸型五官（基于关键点的液化变形、调整栏脸型页签、adjust_face_shape 工具） | 已完成 |
 | v0.2.6 | 界面与交互梳理（显式保存、标题栏整合、左侧分类栏与图标化面板） | 已完成 |
 | v0.2.7 | 界面与交互完善（标题栏提示、侧栏收折、面板单列与数值输入、AI 面板重构与撤回、设置窗口与文本框、模型请求上限可配置） | 已完成 |
-| v0.2.8 | 美体（瘦身/瘦腰/瘦腿/长腿等） | |
-| v0.2.9 | 妆容与立体、背景虚化 | |
-| v0.2.10 | 美颜配方与一键套用 | |
+| v0.2.8 | 修复与完善（AI 面板位置、撤回图标、草稿与自动保存、文本框选区、美颜算法优化） | 进行中 |
+| v0.2.9 | 美体（瘦身/瘦腰/瘦腿/长腿等） | |
+| v0.2.10 | 妆容与立体、背景虚化 | |
+| v0.2.11 | 美颜配方与一键套用 | |
 | v0.3.0 | 批量操作与收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

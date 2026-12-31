@@ -1,11 +1,13 @@
 use anyhow::{Result, bail};
 use image::imageops;
+use serde::{Deserialize, Serialize};
 
 use super::image::ImageDocument;
 use super::ImageOperation;
 
 /// Rectangular crop in image pixel coordinates.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Crop {
     pub x: u32,
     pub y: u32,
@@ -60,7 +62,8 @@ impl ImageOperation for Crop {
 }
 
 /// Clockwise rotation around the image centre.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Rotation {
     pub degrees: f32,
 }
