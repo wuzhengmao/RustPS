@@ -1,27 +1,24 @@
-use rustps::ui::adjust_bar::{ADJUST_BAR_HEIGHT, REGION_BAR_HEIGHT};
 use rustps::ui::region_bar::{
-    REGION_TRACK_WIDTH, REGION_VALUE_WIDTH, format_region_exposure, format_region_feather,
-    fraction_from_region_exposure, fraction_from_region_feather, region_exposure_from_fraction,
-    region_feather_from_fraction,
+    format_region_exposure, format_region_feather, fraction_from_region_exposure,
+    fraction_from_region_feather, region_exposure_from_fraction, region_feather_from_fraction,
+};
+
+use rustps::ui::control_row::{
+    PANEL_INNER_WIDTH, ROW_GAP, ROW_HEIGHT, ROW_LABEL_WIDTH, ROW_TRACK_WIDTH, ROW_VALUE_WIDTH,
+    panel_height, row_total_width,
 };
 
 #[test]
 fn region_tab_fits_minimum_window() {
-    assert_eq!(REGION_TRACK_WIDTH, 30.0);
-    assert_eq!(REGION_VALUE_WIDTH, 36.0);
-    assert_eq!(REGION_BAR_HEIGHT, 112.0);
-    assert_eq!(ADJUST_BAR_HEIGHT, 48.0);
-
-    let tabs = 38.0 * 8.0 + 52.0 + 8.0 * 4.0;
-    assert_eq!(tabs, 388.0);
-    let content = 28.0 + 4.0 + 30.0 + 4.0 + 36.0 + 8.0 + 28.0 + 4.0 + 30.0 + 4.0 + 36.0;
-    assert_eq!(content, 212.0);
-    let total = 32.0 + tabs + 12.0 + content;
-    assert_eq!(total, 644.0);
-    assert!(
-        total <= 644.0,
-        "adjust bar width {total} exceeds minimum preview column 644"
+    // 单列面板：标签 + 滑块 + 数值恰好铺满内容宽度
+    assert_eq!(row_total_width(), PANEL_INNER_WIDTH);
+    assert_eq!(
+        ROW_LABEL_WIDTH + ROW_GAP * 2.0 + ROW_TRACK_WIDTH + ROW_VALUE_WIDTH,
+        PANEL_INNER_WIDTH
     );
+    // 3 行参数各占一行，高度由行数推导
+    assert_eq!(panel_height(3), 3.0 * ROW_HEIGHT + 2.0 * ROW_GAP);
+    assert!(panel_height(3) < 644.0, "panel height must fit window");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.6 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.2.7 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -789,6 +789,88 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
   - 原工具条按钮的 id 与行为保持不变（`enter_crop_mode`/`enter_erase_mode`/`enter_region_mode`/`set_crop_ratio`/旋转/角度滑块等）。
 - **视觉统一（F-UI-05）**：标题栏图标按钮 32×32、圆角 `rounded_md`、hover `surface`；分类栏选中高亮；面板子页签为圆角小按钮；去掉重复按钮（顶部工具条整排移除）；不新增第三方依赖；不联网。
 
+### 2.33 界面与交互完善（v0.2.7）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-UX-01 | 标题栏提示 | 标题栏图形按钮 hover 显示 tooltip；有快捷键的同时显示快捷键 | P0 |
+| F-UX-02 | 侧栏收折 | 左侧分类栏与右侧 AI 面板各自可收折/展开，收折后画布自动扩展 | P0 |
+| F-UX-03 | 面板单列 | 操作面板每行只放一个动作，滑块用足面板宽度，行尾数值可点击手动输入 | P0 |
+| F-UX-04 | AI 面板 | 消息区可滚动、文本可复制；用户消息靠右且去掉「你/AI」标签；显示思考与工具调用过程；用户消息可撤回（连带回退期间图片修改） | P0 |
+| F-UX-05 | 设置窗口与文本框 | 设置窗口标题栏（含关闭按钮）固定不随内容滚动；文本框支持鼠标定位/拖选/双击选词/三击全选/右键菜单 | P0 |
+| F-UX-06 | 请求上限可配置 | 每条用户消息的模型请求次数上限（现固定 8）改为设置项并持久化 | P1 |
+
+**标题栏提示（F-UX-01）**
+
+- 新增 `src/ui/tooltip.rs`：
+  - `pub fn tooltip_label(label: &str, shortcut: Option<&str>) -> String`：有快捷键时 `{label} ({shortcut})`，否则 `{label}`。示例：`tooltip_label("撤销", Some("Ctrl+Z")) == "撤销 (Ctrl+Z)"`。
+  - `pub fn shortcut_text(canonical: &str) -> String`：非 macOS 原样返回；macOS 下把前缀 `Ctrl+` 替换为 `⌘`（如 `Ctrl+Z` → `⌘Z`）。纯函数、不读运行时平台以外的状态。
+  - `pub fn build_tooltip(text: impl Into<SharedString>, palette: &'static Theme) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static`：构造浮层视图（深色/浅色跟随 palette：背景 `panel`、边框 `border`、文字 `text`、`text_xs`、`px_2 py_1`、`rounded_md`、阴影）。
+- 标题栏的图标按钮（撤销/重做/打开/保存/设置）与窗口控制按钮（最小化/最大化或还原/关闭）全部挂 tooltip，文案与快捷键：
+  - 撤销 `Ctrl+Z`、重做 `Ctrl+Y`、打开 `Ctrl+O`、保存 `Ctrl+S`、设置（无快捷键，仅「设置」）；窗口按钮仅名称（最小化/最大化或还原/关闭）。
+  - 左侧分类栏的 7 个类别按钮同样挂 tooltip（仅名称，无快捷键）。
+- 禁用状态（如无图时的撤销/重做/保存）仍显示 tooltip。
+
+**侧栏收折（F-UX-02）**
+
+- 标题栏左组新增两个图标按钮：`titlebar-toggle-sidebar`（收起/展开左侧栏）、`titlebar-toggle-chat`（收起/展开右侧 AI 面板），均带 tooltip（收起左侧栏/展开左侧栏、收起助手面板/展开助手面板）。
+- 新增 `src/ui/layout.rs` 纯函数（不依赖 gpui 状态）：
+  - `pub const SIDEBAR_RAIL_WIDTH: f32`、`SIDEBAR_PANEL_WIDTH: f32`、`CHAT_PANEL_WIDTH: f32 = 380.0` 由 sidebar/chat 模块导出或在此声明（保持既有 68/340/380 数值不变）。
+  - `pub fn left_column_width(sidebar_collapsed: bool) -> f32`：收折为 `0.0`，否则 `SIDEBAR_RAIL_WIDTH + SIDEBAR_PANEL_WIDTH`。
+  - `pub fn right_column_width(chat_collapsed: bool) -> f32`：收折为 `0.0`，否则 `CHAT_PANEL_WIDTH`。
+  - `pub fn canvas_width(window_width: f32, sidebar_collapsed: bool, chat_collapsed: bool) -> f32`：`window_width - left - right`，下限 `0.0`。
+  - `pub fn toggle_hint(collapsed: bool, label: &str) -> String`：收折时「展开{label}」、否则「收起{label}」。
+- App 新增状态 `sidebar_collapsed: bool`、`chat_collapsed: bool`（默认 false）与方法 `toggle_sidebar(cx)`、`toggle_chat(cx)`；收折时不渲染对应列，画布列 `flex_1` 自动扩展；状态不持久化。
+
+**面板单列与数值输入（F-UX-03）**
+
+- 新增 `src/ui/control_row.rs`（左侧面板通用行控件，所有 bar 复用）：
+  - 常量：`pub const PANEL_INNER_WIDTH: f32 = 316.0`（340 − 左右内边距 12×2）；`pub const ROW_LABEL_WIDTH: f32 = 56.0`；`pub const ROW_VALUE_WIDTH: f32 = 56.0`；`pub const ROW_GAP: f32 = 8.0`；`pub const ROW_TRACK_WIDTH: f32 = PANEL_INNER_WIDTH − ROW_LABEL_WIDTH − ROW_VALUE_WIDTH − 2.0 * ROW_GAP`（=188.0）；`pub const ROW_HEIGHT: f32 = 32.0`；`pub const BUTTON_ROW_HEIGHT: f32 = 30.0`。
+  - `pub fn row_total_width() -> f32`：`ROW_LABEL_WIDTH + ROW_GAP + ROW_TRACK_WIDTH + ROW_GAP + ROW_VALUE_WIDTH`，必须等于 `PANEL_INNER_WIDTH`。
+  - `pub fn panel_height(rows: usize) -> f32`：`rows as f32 * ROW_HEIGHT + (rows.saturating_sub(1)) as f32 * ROW_GAP`（面板内容高度由行数决定，取代旧的 `*_BAR_HEIGHT` 常量）。
+  - `pub fn fraction_in_bounds(bounds: Bounds<Pixels>, mouse_x: Pixels) -> f32`：`(mouse_x − bounds.origin.x) / bounds.size.width`，钳制 `0.0..=1.0`；宽度非正时返回 `0.0`。滑块轨道铺满自身 bounds，不再按「固定轨道宽居中」反推偏移。
+  - `pub fn parse_number(text: &str, min: f32, max: f32, step: f32) -> Option<f32>`：`trim` 后解析十进制浮点（允许前导 `+`/`-`），拒绝空串、NaN、无穷；钳制到 `min..=max`；`step > 0` 时按 `step` 量化（四舍五入）；不合法返回 `None`。示例：`parse_number("1.5", -5.0, 5.0, 0.05) == Some(1.5)`、`parse_number("abc", ...) == None`、`parse_number(" 90 ", -5.0, 5.0, 0.05) == Some(5.0)`。
+  - `#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum ValueField`：被编辑参数的标识 — `Exposure`、`Temperature`、`Tint`、`LevelsBlack`、`LevelsWhite`、`LevelsGamma`、`CurveShadows`、`CurveMidtones`、`CurveHighlights`、`DetailSharpen`、`DetailDenoise`、`CutoutTolerance`、`CutoutFeather`、`ToneShadows`、`ToneHighlights`、`RegionExposure`、`RegionFeather`、`BeautySmooth`、`BeautyWhiten`、`BeautyTone`、`BeautyBlemish`、`FaceSlim`、`FaceEyes`、`FaceNose`、`FaceChin`；`impl ValueField { pub fn id(self) -> &'static str }`（kebab-case，如 `region-exposure`）。
+- 布局规则（所有类别面板统一）：
+  - 每行只放一个可调参数：`标签(56) + 滑块轨道(188，弹性铺满) + 数值(56)`；不再并排两个参数。
+  - 按钮（重置/自动/一键美颜/确认/取消/开关等）各占独立整行，左对齐、可一行多个按钮，但不得与滑块同行。
+  - 面板内容宽度不超过 `PANEL_INNER_WIDTH`，取消旧的横向滚动容器（`scrollable_row`）。
+  - 各 bar 的 `*_TRACK_WIDTH`/`*_VALUE_WIDTH`/`*_BAR_HEIGHT` 常量与 adjust_bar 的 `ADJUST_BAR_HEIGHT`/`LEVELS_BAR_HEIGHT`/`CURVE_BAR_HEIGHT`/`CUTOUT_BAR_HEIGHT`/`TONE_BAR_HEIGHT`/`REGION_BAR_HEIGHT` 随之删除，统一改用 `control_row` 常量与 `panel_height(rows)`；参数映射与格式化纯函数（`fraction_from_*`/`*_from_fraction`/`format_*`）保持签名与行为不变。
+- 数值手动输入：
+  - 数值单元格显示 `format_*` 文本，鼠标悬停出现编辑暗示，点击后该行数值区替换为输入框（复用 `TextInput`，id `value-edit-input`），预填**纯数字**（去掉单位与正号，如 `+0.50 EV` → `0.5`、`6500 K` → `6500`），自动全选并聚焦。
+  - 回车或失去焦点提交：`parse_number` 成功则调用对应 App setter（等价于拖动滑块到该值，进撤销历史）；失败则提示「请输入 {min}–{max} 之间的数值」并恢复原显示；Esc 取消。
+  - 纯函数 `pub fn number_input_text(field: ValueField, value: f32) -> String`（由 `format_*` 去单位得到输入文本）与 `pub fn value_range(field: ValueField) -> (f32, f32, f32)`（返回 min/max/step）由 control_row 提供，便于测试。
+  - App 状态：`value_edit_field: Option<ValueField>`；方法 `begin_value_edit(field, cx)`、`commit_value_edit(cx)`、`cancel_value_edit(cx)`；同一时刻最多一个输入框处于编辑态；点击面板其它区域或切换页签时提交或取消（不残留）。
+
+**AI 面板重构（F-UX-04）**
+
+- 消息区可滚动：`chat::render` 接收 `&ScrollHandle`（App 持有 `chat_scroll`），消息容器改为 `.id("chat-messages").flex_1().min_h(px(0.0)).overflow_y_scroll().track_scroll(&scroll)`；新消息产生后调用 `scroll.scroll_to_bottom()`（仅在用户本来位于底部附近时自动跟随，判定纯函数 `pub fn should_follow_scroll(offset_y: f32, content_height: f32, viewport_height: f32) -> bool`：`content_height − offset_y − viewport_height <= 80.0`）。
+- 角色呈现：去掉「你/AI」文字标签；用户消息右对齐气泡（背景 `palette.accent.opacity(0.18)`、圆角、`text` 颜色、最大宽度 92%），AI 消息左对齐气泡（背景 `palette.surface`），系统消息居中 `text_xs text_muted`（错误用 `danger`）。
+- 文本可复制：鼠标悬停在消息上时，气泡角落显示复制图标按钮 `chat-copy-{index}`（`index` 为消息在 `chat.messages` 中的下标），点击把该条消息正文写入系统剪贴板（`cx.write_to_clipboard(ClipboardItem::new_string(...))`），状态栏提示「已复制消息内容」；输入框本身继续支持既有 Ctrl/Cmd+C/V/X/A 与鼠标选择。
+- 思考与工具过程：
+  - AI 消息气泡上方渲染「工具调用」折叠条：未展开时一行摘要 `pub fn steps_summary_line(steps: &[ExecutedStep]) -> String`（如 `3 步 · adjust_exposure 等`，无步骤时不显示）；点击 `chat-steps-{index}` 展开为逐行 `ExecutedStep::summary()`（失败行 `danger`）。展开状态由 App 的 `chat_steps_open: HashSet<usize>` 之类集合维护（不要求可测试的纯函数）。
+  - 推理内容：若模型返回 `reasoning_content`/`reasoning`（见设计 §3.31），在 AI 正文上方以 `text_xs text_muted` 显示简要思考（单行折叠预览，纯函数 `pub fn brief_preview(text: &str, max_chars: usize) -> String`：把连续空白压成单个空格，超过 `max_chars` 个字符截断并加 `…`），点击 `chat-reasoning-{index}` 展开全文；流式过程中推理文本实时可见。
+- 撤回：每条**用户**消息右侧显示撤回按钮 `chat-retract-{index}`（AI 忙时禁用/隐藏），点击 `App::retract_turn(index, cx)`：
+  - 回退图片：恢复到该条用户消息发送前的编辑状态快照（`EditSession` 检查点，见设计 §3.31，包含撤销栈），随后同步预览与状态栏「已撤回该轮对话与相关修改」。
+  - 回退对话：删除该条用户消息及其后的所有消息（含该轮 AI 回复），重建模型上下文，写回会话文件。
+  - 不删除已保存到磁盘的图片；快照仅存在于内存会话（收折/重开图片后失效）。
+
+**设置窗口与文本框（F-UX-05）**
+
+- 设置窗口结构（参考 ViewRS）：弹窗 `settings-dialog` 内部为「左导航 + 右侧列」；右侧列顶部为**固定标题栏**（高 52，含分类标题与 `settings-close` 关闭按钮，下边框），下方为 `settings-content`（`flex_1 min_h_0 overflow_y_scroll`）——只有内容滚动，关闭按钮与标题不随滚动移出。
+- 视觉：沿用 ViewRS 的层级与字号（标题 `text_sm` 半粗、说明 `text_xs` 弱化、导航项 30–36 高圆角、hover 背景 `surface`、选中 `accent`），配色继续用 RustPS `Theme`；不新增第三方依赖。
+- 文本框鼠标操作（`src/ui/text_input.rs`）：
+  - 左键单击定位光标（含行首/行尾空白处映射到 0/末尾）；拖拽扩展选区（保持现有行为）；Shift+单击扩展选区。
+  - 双击选中光标处单词（`pub fn word_range_at(text: &str, offset: usize) -> Range<usize>`：以 Unicode 字母数字与 `_` 为词字符，空文本返回 `0..0`；越界偏移钳制）；三击全选。
+  - 右键弹出上下文菜单（不依赖系统菜单）：`剪切 / 复制 / 粘贴 / 全选`，禁用项置灰（无选区时剪切/复制禁用，空剪贴板时粘贴不禁用以保持简单）；菜单项 id `ctx-cut`、`ctx-copy`、`ctx-paste`、`ctx-select-all`，快捷键文案 `Ctrl+X/C/V/A`（macOS 由 `shortcut_text` 转换）；点击菜单项执行与键盘等价的动作并在窗口外按下/选择后关闭；密码（遮罩）框禁用剪切/复制项。
+  - 设置窗口与对话输入框共用同一组件，修复对两处同时生效；符合 Windows 通用控件习惯（右键菜单、双击选词、拖选）。
+
+**模型请求上限可配置（F-UX-06）**
+
+- `settings.json` 新增顶层键 `max_model_requests`（整数，默认 8，范围 1–100），读写走伴生函数（保留文件内其它键）：`load_max_model_requests_from(&Path) -> usize`、`load_max_model_requests() -> usize`、`save_max_model_requests_to(&Path, usize) -> io::Result<()>`、`save_max_model_requests(usize) -> io::Result<()>`；缺失/非整数/越界回落默认 8 并在保存时写回钳制值。
+- `ChatController` 的每轮请求上限由实例字段决定（默认仍为常量 `MAX_MODEL_REQUESTS = 8`，既有断言不变），新增 `set_max_requests(usize)`/`get_max_requests()`；达到上限的提示文案按实际配置生成，仍包含「达到工具调用上限」子串（既有测试断言）。
+- 设置页 AI 分类新增数值输入 `ai-max-requests-input`（标签「单次消息模型请求上限」+ 说明「范围 1–100，默认 8」）；保存时校验并持久化，立即对后续对话生效。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -862,8 +944,9 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.4 | 修复：SSE 流式帧容错与服务端错误透传、Windows 任务栏图标资源 ID | 已完成 |
 | v0.2.5 | 脸型五官（基于关键点的液化变形、调整栏脸型页签、adjust_face_shape 工具） | 已完成 |
 | v0.2.6 | 界面与交互梳理（显式保存、标题栏整合、左侧分类栏与图标化面板） | 已完成 |
-| v0.2.7 | 美体（瘦身/瘦腰/瘦腿/长腿等） | |
-| v0.2.8 | 妆容与立体、背景虚化 | |
-| v0.2.9 | 美颜配方与一键套用 | |
+| v0.2.7 | 界面与交互完善（标题栏提示、侧栏收折、面板单列与数值输入、AI 面板重构与撤回、设置窗口与文本框、模型请求上限可配置） | 已完成 |
+| v0.2.8 | 美体（瘦身/瘦腰/瘦腿/长腿等） | |
+| v0.2.9 | 妆容与立体、背景虚化 | |
+| v0.2.10 | 美颜配方与一键套用 | |
 | v0.3.0 | 批量操作与收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

@@ -1,4 +1,4 @@
-//! 应用内设置弹窗：分类导航（外观 / AI）、主题选项与 AI 配置。
+//! 应用内设置弹窗：左侧固定导航 + 右侧固定标题行（含关闭按钮）+ 可滚动内容区。
 
 use gpui::prelude::*;
 use gpui::{
@@ -7,10 +7,24 @@ use gpui::{
 };
 
 use crate::app::App;
-use crate::settings::{ModelSettings, ThemeMode};
+use crate::settings::ModelSettings;
+use crate::settings::ThemeMode;
 use crate::ui::ai_settings::env_override_hint;
+use crate::ui::app_icon;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::Theme;
+use crate::ui::tooltip::build_tooltip;
+
+/// 设置弹窗宽度（px）。
+pub const SETTINGS_DIALOG_WIDTH: f32 = 640.0;
+/// 设置弹窗高度（px）。
+pub const SETTINGS_DIALOG_HEIGHT: f32 = 520.0;
+/// 右侧固定标题行高度（px），关闭按钮在此区域内、不随内容滚动。
+pub const SETTINGS_HEADER_HEIGHT: f32 = 52.0;
+/// 左侧分类导航宽度（px）。
+pub const SETTINGS_NAV_WIDTH: f32 = 170.0;
+/// 导航项高度（px）。
+pub const SETTINGS_NAV_ITEM_HEIGHT: f32 = 36.0;
 
 const ICON_CLOSE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"/></svg>"##;
 
@@ -44,8 +58,8 @@ fn category_button(
         .flex()
         .items_center()
         .w_full()
+        .h(px(SETTINGS_NAV_ITEM_HEIGHT))
         .px_3()
-        .py_2()
         .rounded_md()
         .border_1()
         .text_sm()
@@ -53,14 +67,14 @@ fn category_button(
     if selected {
         button = button
             .border_color(palette.accent)
-            .bg(palette.surface)
+            .bg(palette.accent.opacity(0.16))
             .text_color(palette.accent);
     } else {
         button = button
             .border_color(palette.border)
-            .bg(palette.panel)
+            .bg(palette.surface)
             .text_color(palette.text)
-            .hover(move |style| style.bg(palette.surface));
+            .hover(move |style| style.bg(palette.panel));
     }
     button
         .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
@@ -140,17 +154,25 @@ fn labeled_input(
     input: &Entity<TextInput>,
     palette: &'static Theme,
 ) -> impl IntoElement + use<> {
-    div()
+    input_section(label, None, input, palette)
+}
+
+fn input_section(
+    label: &'static str,
+    hint: Option<&'static str>,
+    input: &Entity<TextInput>,
+    palette: &'static Theme,
+) -> impl IntoElement + use<> {
+    let mut section = div()
         .flex()
         .flex_col()
         .gap_1()
-        .child(
-            div()
-                .text_sm()
-                .text_color(palette.text_muted)
-                .child(label),
-        )
-        .child(input.clone())
+        .child(div().text_sm().text_color(palette.text_muted).child(label))
+        .child(input.clone());
+    if let Some(hint) = hint {
+        section = section.child(div().text_xs().text_color(palette.text_muted).child(hint));
+    }
+    section
 }
 
 fn action_button(
@@ -178,6 +200,7 @@ fn action_button(
 }
 
 /// 渲染设置弹窗遮罩。
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     current: ThemeMode,
     category: SettingsCategory,
@@ -186,6 +209,7 @@ pub fn render(
     model_input: &Entity<TextInput>,
     api_key_input: &Entity<TextInput>,
     memory_input: &Entity<TextInput>,
+    max_requests_input: &Entity<TextInput>,
     ai_vision_enabled: bool,
     model_settings: &ModelSettings,
     ai_models: &[String],
@@ -200,92 +224,112 @@ pub fn render(
     let nav = div()
         .flex()
         .flex_col()
-        .w(px(170.0))
+        .w(px(SETTINGS_NAV_WIDTH))
         .h_full()
-        .p_4()
-        .gap_2()
         .flex_shrink_0()
         .bg(palette.surface)
         .border_r_1()
         .border_color(palette.border)
         .child(
             div()
-                .px_2()
-                .text_sm()
-                .text_color(palette.text_muted)
-                .child("设置"),
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .h(px(SETTINGS_HEADER_HEIGHT))
+                .px_4()
+                .flex_shrink_0()
+                .child(app_icon::render(18.0))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(palette.text)
+                        .child("设置"),
+                ),
         )
-        .child(category_button(
-            "settings-category-appearance",
-            "外观",
-            SettingsCategory::Appearance,
-            category,
-            palette,
-            cx,
-        ))
-        .child(category_button(
-            "settings-category-ai",
-            "AI",
-            SettingsCategory::Ai,
-            category,
-            palette,
-            cx,
-        ));
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .child(category_button(
+                    "settings-category-appearance",
+                    "外观",
+                    SettingsCategory::Appearance,
+                    category,
+                    palette,
+                    cx,
+                ))
+                .child(category_button(
+                    "settings-category-ai",
+                    "AI",
+                    SettingsCategory::Ai,
+                    category,
+                    palette,
+                    cx,
+                )),
+        );
 
     let title = match category {
         SettingsCategory::Appearance => "外观",
         SettingsCategory::Ai => "AI",
     };
 
+    let header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_between()
+        .h(px(SETTINGS_HEADER_HEIGHT))
+        .flex_shrink_0()
+        .w_full()
+        .px_6()
+        .border_b_1()
+        .border_color(palette.border)
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(palette.text)
+                .child(title),
+        )
+        .child(
+            div()
+                .id("settings-close")
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(28.0))
+                .h(px(28.0))
+                .rounded_md()
+                .cursor_pointer()
+                .hover(move |style| style.bg(palette.surface))
+                .tooltip(build_tooltip("关闭设置", palette))
+                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    this.close_settings(cx);
+                }))
+                .child(icon(ICON_CLOSE, 14.0, palette.text)),
+        );
+
     let mut content = div()
         .id("settings-content")
         .flex()
         .flex_col()
         .flex_1()
+        .min_h(px(0.0))
         .min_w(px(0.0))
-        .h_full()
-        .p_6()
+        .w_full()
+        .px_6()
+        .py_5()
         .gap_4()
-        .overflow_y_scroll()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_between()
-                .child(
-                    div()
-                        .text_lg()
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .id("settings-close")
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .w(px(28.0))
-                        .h(px(28.0))
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(move |style| style.bg(palette.surface))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                            this.close_settings(cx);
-                        }))
-                        .child(icon(ICON_CLOSE, 14.0, palette.text)),
-                ),
-        );
+        .overflow_y_scroll();
 
     match category {
         SettingsCategory::Appearance => {
             content = content
-                .child(
-                    div()
-                        .text_sm()
-                        .text_color(palette.text_muted)
-                        .child("主题"),
-                )
+                .child(div().text_sm().text_color(palette.text_muted).child("主题"))
                 .child(
                     div()
                         .flex()
@@ -363,11 +407,11 @@ pub fn render(
                     .items_center()
                     .gap_2()
                     .child(
-                        action_button("ai-profile-new", "新建档案", palette).on_click(
-                            cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        action_button("ai-profile-new", "新建档案", palette).on_click(cx.listener(
+                            |this, _: &ClickEvent, _window, cx| {
                                 this.new_model_profile(cx);
-                            }),
-                        ),
+                            },
+                        )),
                     )
                     .child(
                         action_button("ai-profile-delete", "删除档案", palette).on_click(
@@ -380,11 +424,12 @@ pub fn render(
 
             content = content.child(labeled_input("Base URL", base_url_input, palette));
 
-            let mut model_section = div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(labeled_input("模型", model_input, palette));
+            let mut model_section =
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(labeled_input("模型", model_input, palette));
             if ai_models_loading {
                 model_section = model_section.child(
                     div()
@@ -435,11 +480,9 @@ pub fn render(
                             .text_color(palette.text)
                             .cursor_pointer()
                             .hover(move |style| style.bg(palette.surface))
-                            .on_click(cx.listener(
-                                move |this, _: &ClickEvent, _window, cx| {
-                                    this.choose_model_from_list(index, cx);
-                                },
-                            ))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.choose_model_from_list(index, cx);
+                            }))
                             .child(model.clone()),
                     );
                 }
@@ -450,13 +493,14 @@ pub fn render(
             content = content.child(labeled_input("API Key", api_key_input, palette));
             let env = |key: &str| std::env::var_os(key);
             if let Some(hint) = env_override_hint(&env) {
-                content = content.child(
-                    div()
-                        .text_xs()
-                        .text_color(palette.text_muted)
-                        .child(hint),
-                );
+                content = content.child(div().text_xs().text_color(palette.text_muted).child(hint));
             }
+            content = content.child(input_section(
+                "单次消息模型请求上限",
+                Some("范围 1–100，默认 8"),
+                max_requests_input,
+                palette,
+            ));
             let vision_border = if ai_vision_enabled {
                 palette.accent
             } else {
@@ -505,7 +549,12 @@ pub fn render(
                     this.save_ai_settings(cx);
                 }),
             );
-            let mut row = div().flex().flex_row().items_center().gap_3().child(save_button);
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_3()
+                .child(save_button);
             if let Some(status) = ai_status {
                 let (text, color) = match status {
                     Ok(()) => ("已保存".to_string(), palette.accent),
@@ -521,8 +570,8 @@ pub fn render(
         .id("settings-dialog")
         .flex()
         .flex_row()
-        .w(px(640.0))
-        .h(px(520.0))
+        .w(px(SETTINGS_DIALOG_WIDTH))
+        .h(px(SETTINGS_DIALOG_HEIGHT))
         .rounded_lg()
         .bg(palette.panel)
         .border_1()
@@ -532,7 +581,16 @@ pub fn render(
         .text_color(palette.text)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(nav)
-        .child(content);
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w(px(0.0))
+                .h_full()
+                .child(header)
+                .child(content),
+        );
 
     div()
         .id("settings-overlay")

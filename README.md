@@ -2,12 +2,12 @@
 
 AI 自然语言修图软件 —— 用户在对话框里描述修图需求，AI 通过 MCP 协议操控修图引擎，用户在预览窗口里所见即所得。
 
-当前版本 `0.2.2`：手动调整（曝光 / 白平衡 / 滤镜 / 色阶 / 曲线 / 细节 / 影调 / 抠图 / 区域蒙版图层）、裁剪旋转、擦除修复、人脸检测与人像蒙版（本机 ONNX 推理）、撤销重做与历史面板、AI 对话（流式输出、模型档案、按图片单会话、视觉缩略图、摘要式上下文压缩、技能与记忆）、MCP 工具（17 个）、输入框剪贴板与应用图标均已实现。
+当前版本 `0.2.7`：手动调整（曝光 / 白平衡 / 滤镜 / 色阶 / 曲线 / 细节 / 影调 / 抠图 / 区域蒙版图层 / 肤质美颜 / 脸型五官）、裁剪旋转、擦除修复、人脸检测与人像蒙版（本机 ONNX 推理）、显式保存与撤销重做、左侧分类栏与可收折面板、AI 对话（流式输出与思考过程、模型档案、按图片单会话、视觉缩略图、摘要式上下文压缩、技能与记忆、逐轮撤回）、MCP 工具（19 个）、输入框剪贴板与鼠标操作、应用图标与悬浮提示均已实现。
 
 ## 功能概览
 
 - **图片**：打开（Ctrl+O 或标题栏「打开」）、滚轮以光标为锚缩放、左键拖拽平移、状态栏显示路径/尺寸/缩放、另存为。
-- **手动调整**（预览区下方调整栏页签）：
+- **手动调整**（左侧分类栏：基础 / 调色 / 细节 / 人像 / 区域 / 修复 / 裁剪；面板单列排版、滑块用足行宽、行尾数值点击可手动输入）:
   - 曝光（-5..5 EV，步进 0.05，双击归零）
   - 白平衡（色温 2000–50000K、色调 -1..1、自动白平衡、重置）
   - 滤镜预设（原图 / 黑白 / 怀旧 / 暖调 / 冷调 / 鲜艳）
@@ -21,16 +21,19 @@ AI 自然语言修图软件 —— 用户在对话框里描述修图需求，AI 
 - **擦除修复**：工具条「修复」按钮进入擦除模式，画布拖选矩形区域后按周围像素分层扩散填充。
 - **区域选区**：工具条「区域」按钮进入选区模式，画布拖选矩形区域后写入「区域」页签当前选中的图层（形状、羽化、启停与反选在页签中调整）。
 - **人脸检测与人像蒙版**：内嵌 YuNet 人脸检测模型（返回人脸框、置信度与 5 个关键点）与自拍分割模型（输出人像概率蒙版），另提供 YCbCr 肤色规则蒙版；纯 Rust `tract-onnx` 本机离线推理，AI 可通过 `detect_faces` 工具获取人脸位置。
-- **撤销/重做**：Ctrl+Z / Ctrl+Shift+Z（或 Ctrl+Y）、工具栏按钮；滑块的连续拖动合并为一条历史。
-- **操作历史面板**：工具栏「历史」按钮打开历史条目列表（每个状态带可读标签，当前高亮），点击任意条目跳转到该状态。
-- **AI 对话**（右侧「AI 助手」面板）：支持中文输入法与剪贴板（全选 / 复制 / 剪切 / 粘贴、Shift 扩展选区、鼠标拖拽选区，自建 GPUI `TextInput`）、SSE 流式回复、「停止」按钮、每轮工具执行步骤列表（工具名、参数摘要、成功/失败、点击可打开图片预览）。
+- **撤销/重做**：Ctrl+Z / Ctrl+Shift+Z（或 Ctrl+Y），入口在标题栏左侧；滑块的连续拖动合并为一条历史。
+- **保存**：标题栏保存按钮或 Ctrl+S 打开另存为对话框（默认 `原名-edited.png`），默认不自动保存原文件；状态栏显示保存结果。
+- **左侧分类栏与收折**：68px 图标轨道 + 340px 类别面板，标题栏按钮可分别收折左侧栏与右侧 AI 面板。
+- **悬浮提示**：标题栏与侧栏图形按钮悬停显示中文提示，绑定了快捷键的按钮同时显示快捷键（Windows/Linux 为 Ctrl+…，macOS 为 ⌘…）。
+- **AI 对话**（右侧「AI 助手」面板，可收折）：可滚动消息区，用户消息靠右、助手消息靠左（不再显示「你 / AI」标签），系统提示居中；每条消息可一键复制内容；助手消息折叠显示思考过程（模型返回 `reasoning_content` 时）与工具调用摘要，点击展开步骤详情；用户消息带「撤回」按钮，回退该轮对话并同时回退期间对图片的修改（参数、撤销/重做栈与模型历史一并恢复）；SSE 流式回复、「停止」按钮。
 - **图片上下文**：支持视觉的模型在对话中会收到当前渲染结果的缩略图（最长边不超过 768，`get_image_preview` 工具可主动查看）。
-- **模型配置**（设置弹窗）：主题（浅色 / 深色 / 跟随系统）、AI 设置（多模型档案、Base URL / 模型 / API Key、获取模型列表、环境变量覆盖提示、长期记忆、技能目录）。
+- **模型配置**（设置弹窗）：左导航固定、右侧固定标题行（关闭按钮不随内容滚动）；主题（浅色 / 深色 / 跟随系统）、AI 设置（多模型档案、Base URL / 模型 / API Key、获取模型列表、环境变量覆盖提示、长期记忆、技能目录、单次消息模型请求上限 1–100，默认 8）。
+- **输入框**（设置页、对话输入与数值输入共用组件）：支持输入法、Ctrl/Cmd+A/C/X/V/Z/Y、Shift 扩展选区、鼠标拖拽选区、双击选词、三击全选、右键上下文菜单（剪切 / 复制 / 粘贴 / 全选，按可用状态置灰）。
 - **按图片单会话**：每张图片对应一个会话，`sessions.json` 持久化，重新打开同一图片恢复对话历史。
 - **上下文管理**：历史超出预算时用模型摘要替换较早轮次（保留最近轮次与工具调用对），失败时回退到裁剪；工具结果超长时截断为头尾摘要。
 - **技能与记忆**：`<配置目录>/skills/<id>/SKILL.md` 技能目录，按需通过 `use_skill` 工具加载正文；长期记忆（每行一条）注入系统提示。详见 [docs/skills.md](docs/skills.md)。
 - **应用图标**：`assets/icon.svg` / `icon.png` / `icon.ico`（由 `tools/gen_icon.py` 仅用标准库生成），标题栏显示 18px 图标，主窗口与 Windows 可执行文件均嵌入图标。
-- **MCP 工具**（17 个，`rustps --mcp` stdio 模式）：`open_image`、`save_image`、`get_image_state`、`adjust_exposure`、`rotate`、`crop`、`adjust_white_balance`、`apply_filter`、`adjust_levels`、`adjust_detail`、`adjust_curve`、`adjust_cutout`、`erase_region`、`get_image_preview`、`adjust_tone_mapping`、`adjust_region`、`detect_faces`。也可注册到 DeepSeek Harness：见 [docs/dsh-mcp.md](docs/dsh-mcp.md) 与 [docs/dsh/rustps-mcp.patch.yml](docs/dsh/rustps-mcp.patch.yml)。
+- **MCP 工具**（19 个，`rustps --mcp` stdio 模式）：`open_image`、`save_image`、`get_image_state`、`adjust_exposure`、`rotate`、`crop`、`adjust_white_balance`、`apply_filter`、`adjust_levels`、`adjust_detail`、`adjust_curve`、`adjust_cutout`、`erase_region`、`get_image_preview`、`adjust_tone_mapping`、`adjust_region`、`detect_faces`、`adjust_beauty`、`adjust_face_shape`。也可注册到 DeepSeek Harness：见 [docs/dsh-mcp.md](docs/dsh-mcp.md) 与 [docs/dsh/rustps-mcp.patch.yml](docs/dsh/rustps-mcp.patch.yml)。
 
 ## 技术栈
 
@@ -82,15 +85,23 @@ src/
 │   └── tools.rs       # 工具参数、schema 与 LLM tools 定义（唯一来源）
 └── ui/                # GPUI 界面组件
     ├── preview.rs     # 预览画布（纹理、缩放、平移）
-    ├── toolbar.rs     # 顶部工具条（撤销重做、裁剪/旋转）
-    ├── adjust_bar.rs  # 调整栏（页签 + 曝光 + 各页签路由）
-    ├── white_balance_bar.rs / filter_bar.rs / levels_bar.rs / curve_bar.rs / detail_bar.rs
-    ├── crop_tool.rs   # 裁剪选区数学与遮罩
-    ├── title_bar.rs   # 一体化标题栏
-    ├── chat.rs        # 对话面板
-    ├── text_input.rs  # 文本输入组件（EntityInputHandler，支持输入法）
-    ├── settings.rs    # 设置弹窗（外观 / AI）
+    ├── toolbar.rs     # 裁剪 / 修复 / 区域模式面板
+    ├── adjust_bar.rs  # 左侧类别面板（子页签 + 各页签路由）
+    ├── control_row.rs # 单列控件行（标签 + 滑块 + 可输入数值）与数值解析/格式化
+    ├── sidebar.rs     # 左侧分类栏（68px 图标轨 + 340px 类别面板）
+    ├── layout.rs      # 主窗口列宽分配与收折状态纯函数
+    ├── tooltip.rs     # 悬浮提示浮层与快捷键文案
+    ├── title_bar.rs   # 一体化标题栏（撤销重做、打开、保存、设置、收折）
+    ├── chat.rs        # 对话面板（滚动、复制、思考/步骤折叠、撤回）
+    ├── text_input.rs  # 文本输入组件（输入法、选区、右键菜单）
+    ├── save.rs        # 另存为默认文件名与目录
+    ├── settings.rs    # 设置弹窗（外观 / AI，固定标题行）
     ├── ai_settings.rs # AI 设置草稿、校验、密文、环境变量提示
+    ├── app_icon.rs    # 应用图标内嵌与渲染
+    ├── white_balance_bar.rs / filter_bar.rs / levels_bar.rs / curve_bar.rs / detail_bar.rs
+    ├── cutout_bar.rs / tone_bar.rs / region_bar.rs / beauty_bar.rs / face_shape_bar.rs
+    ├── crop_tool.rs   # 裁剪选区数学与遮罩
+    ├── preview.rs     # 预览画布
     ├── status_bar.rs  # 状态栏
     └── theme.rs       # 主题配色
 docs/
@@ -102,14 +113,14 @@ docs/
 ├── assets/            # 应用图标（icon.svg / icon.png / icon.ico / app.rc）与 models/（内嵌 ONNX 模型与许可说明）
 ├── build.rs           # Windows 图标资源嵌入（windres）
 ├── tools/gen_icon.py  # 图标生成脚本（仅标准库）
-├── tests/             # 467 个离线测试（unit 风格集成测试，不访问外网）
+├── tests/             # 574 个离线测试（unit 风格集成测试，不访问外网）
 ```
 
 ## 构建与运行
 
 ```sh
 cargo check                # 编译检查
-cargo test                 # 运行 467 个离线测试（Linux 用 LIBRARY_PATH 指向 xkbcommon-x11 shim 见下）
+cargo test                 # 运行 574 个离线测试（Linux 用 LIBRARY_PATH 指向 xkbcommon-x11 shim 见下）
 cargo run                  # 启动 GUI
 cargo run -- --mcp         # 以 stdio MCP server 模式运行（供 AI 客户端连接）
 RUSTPS_DSH_E2E=1 cargo test --test dsh_mcp_e2e   # 需要本机有 dsh 的 DSH 注册端到端测试
@@ -168,7 +179,7 @@ GPUI 的 D3D11 渲染器在 Windows release 构建时需要用微软的着色器
 
 ## 测试
 
-- `cargo test`：467 个离线测试（覆盖引擎算法、会话与撤销、MCP 工具与 stdio 往返、LLM 客户端/控制器/流式、对话状态、模型档案、会话存储、上下文预算、技能与记忆、人脸检测/人像蒙版推理、各调整栏与界面状态逻辑）。
+- `cargo test`：574 个离线测试（覆盖引擎算法、会话与撤销、MCP 工具与 stdio 往返、LLM 客户端/控制器/流式、对话状态、模型档案、会话存储、上下文预算、技能与记忆、人脸检测/人像蒙版推理、各调整栏与界面状态逻辑）。
 - `RUSTPS_DSH_E2E=1 cargo test --test dsh_mcp_e2e`：真实启动 `dsh --profile headless` 并通过 `--patch` 注册 `rustps --mcp`，由离线假 OpenAI 兼容 SSE 服务驱动完成 打开 → 曝光 → 保存 的端到端流程（默认不设置该环境变量时跳过）。
 - 全部测试不访问外网、不调用真实 LLM；HTTP 相关测试使用 `127.0.0.1` 上的假服务。
 
@@ -204,4 +215,13 @@ GPUI 的 D3D11 渲染器在 Windows release 构建时需要用微软的着色器
 | v0.2.0 | 色调映射、输入框剪贴板与选区、应用图标 | 已完成 |
 | v0.2.1 | 区域蒙版与分层基础（4 个区域图层、局部曝光/白平衡、工具条选区模式、adjust_region 工具） | 已完成 |
 | v0.2.2 | 人脸定位与美颜基础设施（本机 ONNX 推理、人脸检测/关键点、人像蒙版、`detect_faces` 工具） | 已完成 |
-| v0.2.3 | 肤质美颜（磨皮、美白、肤色、祛斑祛痘、一键美颜） | |
+| v0.2.3 | 肤质美颜（磨皮、美白、肤色、祛斑祛痘、一键美颜、`adjust_beauty` 工具） | 已完成 |
+| v0.2.4 | 修复：SSE 流式帧容错与服务端错误透传、Windows 任务栏图标资源 ID | 已完成 |
+| v0.2.5 | 脸型五官（基于关键点的液化变形、调整栏脸型页签、`adjust_face_shape` 工具） | 已完成 |
+| v0.2.6 | 界面与交互梳理（显式保存、标题栏整合、左侧分类栏与图标化面板） | 已完成 |
+| v0.2.7 | 界面与交互完善（标题栏提示、侧栏收折、面板单列与数值输入、AI 面板重构与撤回、设置窗口与文本框、模型请求上限可配置） | 已完成 |
+| v0.2.8 | 美体（瘦身 / 瘦腰 / 瘦腿 / 长腿等） | |
+| v0.2.9 | 妆容与立体、背景虚化 | |
+| v0.2.10 | 美颜配方与一键套用 | |
+| v0.3.0 | 批量操作与收尾打磨 | |
+| v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

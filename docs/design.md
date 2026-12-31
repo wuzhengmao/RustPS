@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.6 | 最后更新：2026-12-31
+> 版本：v0.2.7 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -996,6 +996,77 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **保存**：标题栏保存按钮或 Ctrl/Cmd+S → 另存为对话框（默认目录 = 原图目录、默认名 `{原名主干}-edited.png`）；取消不提示；保存成功状态栏「已保存到 {path}」，失败「保存失败：{error}」；不自动保存、不覆盖原图除非用户选择原路径。
 - **撤销/重做**：标题栏撤销/重做图标按钮可点击，不可用时灰显无响应；Ctrl/Cmd+Z、Ctrl/Cmd+Shift+Z、Ctrl/Cmd+Y 保持；历史面板与历史按钮移除，Esc 顺序为 设置 → 裁剪 → 擦除 → 区域。
 
+### 3.31 界面与交互完善（v0.2.7）
+
+- **悬浮提示（`src/ui/tooltip.rs`）**：
+  - `pub fn tooltip_label(label: &str, shortcut: Option<&str>) -> String`：`Some` → `{label} ({shortcut})`，`None` → `{label}`。
+  - `pub fn shortcut_text(canonical: &str) -> String`：`#[cfg(target_os = "macos")]` 分支把前缀 `Ctrl+` 换成 `⌘`，其它平台原样返回（纯函数，平台由编译期决定）。
+  - `pub struct AppTooltip { text: SharedString, palette: &'static Theme }` 实现 `gpui::Render`（`div().absolute().px_2().py_1().rounded_md().bg(palette.panel).border_1().border_color(palette.border).text_xs().text_color(palette.text).child(text)` + 阴影）；`pub fn build_tooltip(text: impl Into<SharedString>, palette: &'static Theme) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static`（内部 `cx.new(|_| AppTooltip { .. }).into()`）。
+  - 使用方式：`div().id(...).tooltip(build_tooltip(tooltip_label("撤销", Some(shortcut_text("Ctrl+Z"))), palette))`；`title_bar::icon_button`/`control_button` 增加 `tooltip: &str` 参数（或 `Option<&str>`），`sidebar::category_button` 同样挂 tooltip；快捷键文案常量集中在 tooltip.rs：`pub const SHORTCUT_UNDO/REDO/OPEN/SAVE: &str = "Ctrl+Z"/"Ctrl+Y"/"Ctrl+O"/"Ctrl+S"`。
+- **布局列宽（`src/ui/layout.rs`，脚手架已建并注册）**：
+  - 常量 `MIN_WINDOW_WIDTH: f32 = 1024.0`、`CHAT_PANEL_WIDTH: f32 = 380.0`、`CHAT_PANEL_REEXPAND_WIDTH: f32 = 300.0`、`CHAT_PANEL_MIN_WIDTH: f32 = 260.0`；侧栏两个宽度继续由 `sidebar.rs` 导出（`SIDEBAR_RAIL_WIDTH = 68.0`、`SIDEBAR_PANEL_WIDTH = 340.0` 不变，保证 `tests/ui_sidebar_test.rs` 的 `remaining == 236` 断言继续成立），`chat::render` 的面板宽度改用 `layout::CHAT_PANEL_WIDTH`。
+  - 纯函数 `sidebar_rail_width(sidebar_collapsed: bool) -> f32`、`sidebar_panel_width(sidebar_collapsed: bool) -> f32`、`left_column_width(sidebar_collapsed: bool) -> f32`、`chat_panel_width(chat_collapsed: bool) -> f32`、`total_width(sidebar_collapsed: bool, chat_collapsed: bool) -> f32`、`min_preview_width(sidebar_collapsed: bool, chat_collapsed: bool) -> f32`（`.max(0.0)`）、`clamp_chat_width(width: f32) -> f32`（非有限 → `CHAT_PANEL_MIN_WIDTH`，否则 `.max(CHAT_PANEL_MIN_WIDTH)`）。
+  - App 字段 `sidebar_collapsed`/`chat_collapsed`（默认 `false`），方法 `toggle_sidebar(cx)`/`toggle_chat(cx)`（`toggle_chat` 收折时先提交/丢弃数值编辑态）；`render` 中按状态跳过 `sidebar::render_rail` + `panel_content` 与 `chat::render`（收折列宽度归零、整列不渲染）；标题栏左组新增 `titlebar-toggle-sidebar`、`titlebar-toggle-chat` 两个 `icon_button`（内联 SVG：面板左列/右列图标；无快捷键，tooltip 文案随状态在「收起工具栏 / 展开工具栏」「收起 AI 助手 / 展开 AI 助手」之间切换）。
+- **单列面板行（`src/ui/control_row.rs`）**：
+  - 常量：`PANEL_INNER_WIDTH: f32 = 316.0`、`ROW_LABEL_WIDTH: f32 = 56.0`、`ROW_VALUE_WIDTH: f32 = 56.0`、`ROW_GAP: f32 = 8.0`、`ROW_TRACK_WIDTH: f32 = PANEL_INNER_WIDTH - ROW_LABEL_WIDTH - ROW_VALUE_WIDTH - 2.0 * ROW_GAP`（=188.0）、`ROW_HEIGHT: f32 = 32.0`、`BUTTON_ROW_HEIGHT: f32 = 30.0`。
+  - `pub fn row_total_width() -> f32`（= `PANEL_INNER_WIDTH`）、`pub fn panel_height(rows: usize) -> f32`（`rows * ROW_HEIGHT + (rows-1) * ROW_GAP`，`rows=0` → `0.0`）。
+  - `pub fn fraction_in_bounds(bounds: Bounds<Pixels>, mouse_x: Pixels) -> f32`：`width <= 0` → `0.0`，否则 `((mouse_x - origin.x) / width).clamp(0.0, 1.0)`。
+  - `pub fn parse_number(text: &str, min: f32, max: f32, step: f32) -> Option<f32>`：`trim` → `text.parse::<f32>()`（拒绝空、`NaN`、`is_infinite`）→ `clamp(min, max)` → `step > 0` 且有限时 `(v / step).round() * step` 并再次 `clamp`。
+  - `pub enum ValueField { Exposure, Temperature, Tint, LevelsBlack, LevelsWhite, LevelsGamma, CurveShadows, CurveMidtones, CurveHighlights, DetailSharpen, DetailDenoise, CutoutTolerance, CutoutFeather, ToneShadows, ToneHighlights, RegionExposure, RegionFeather, BeautySmooth, BeautyWhiten, BeautyTone, BeautyBlemish, FaceSlim, FaceEyes, FaceNose, FaceChin }`（derive Debug, Clone, Copy, PartialEq, Eq）+ `pub fn id(self) -> &'static str`（kebab-case）+ `pub fn label(self) -> &'static str`（中文标签）+ `pub fn value_range(self) -> (f32, f32, f32)`（min, max, step，取自各引擎常量）。
+  - `pub fn number_input_text(field: ValueField, value: f32) -> String`：按 `value_range(field)` 的步进决定小数位（`step >= 1.0` → 0 位、`step >= 0.1` → 1 位、否则 2 位），非有限值返回空串；供输入框预填（单位与正号剥离）。
+  - `pub const VALUE_INPUT_ID: &str = "value-edit-input"`、`pub fn parse_number(text: &str, min: f32, max: f32, step: f32) -> Option<f32>`（`min > max` 或界值非有限 → `None`；量化后再次 `clamp(min, max)`）。
+  - 组件：`pub fn slider_row(id: &'static str, field: ValueField, label: &str, fraction: f32, display: String, editing: bool, palette, bounds: Rc<Cell<Bounds<Pixels>>>, cx, on_mouse_down, on_begin_edit) -> impl IntoElement`（一行 = 标签 + 轨道（`w_FULL flex_1 min_w_0`，铺满 bounds，不再固定轨道宽居中）+ 数值/输入框）与 `pub fn button_row(children) -> impl IntoElement`（独立整行 `flex_row gap_2`）。
+  - 各 bar（`adjust_bar` 曝光、`white_balance_bar`、`levels_bar`、`curve_bar`、`detail_bar`、`cutout_bar`、`tone_bar`、`region_bar`、`beauty_bar`、`face_shape_bar`）改为返回**纵向多行**容器：每行一个参数（`slider_row`），按钮独立行；删除 `*_TRACK_WIDTH`/`*_VALUE_WIDTH`/`*_BAR_HEIGHT` 常量与私有 `SLIDER_WIDTH`/`TRACK_WIDTH`/`PANEL_VALUE_WIDTH`；命中换算统一 `control_row::fraction_in_bounds`；映射/格式化纯函数（`fraction_from_*`/`*_from_fraction`/`format_*`）签名与行为保持不变。
+  - `adjust_bar::render_panel` 的 `scrollable_row` 容器与 `ADJUST_BAR_HEIGHT`/`LEVELS_BAR_HEIGHT`/`CURVE_BAR_HEIGHT`/`CUTOUT_BAR_HEIGHT`/`TONE_BAR_HEIGHT`/`REGION_BAR_HEIGHT` 常量移除，面板高度由内容决定（`flex_1 + overflow_y_scroll`，id `adjust-panel-scroll`）。
+- **数值编辑态（`src/app.rs`）**：字段 `value_edit_field: Option<ValueField>`、`value_edit_input: Entity<TextInput>`（id `value-edit-input`，`on_enter` → `commit_value_edit`）；方法 `begin_value_edit(field, cx)`（先提交上一个编辑态，预填 `number_input_text(当前值)` 并全选聚焦）、`commit_value_edit(cx)`（按 `value_edit_field` 分派：`parse_number` 成功 → 对应 `set_*`（与滑块等值一致，进撤销历史）；失败 → `status_message = Some("请输入 {min}–{max} 之间的数值")`，清除编辑态）、`cancel_value_edit(cx)`（清除编辑态不提交）；`set_adjust_tab`/`select_sidebar_category`/`on_key_down` 的 Escape 分支先处理编辑态；根 `on_mouse_down(Left)` 里在输入框外点击时提交。
+- **会话检查点（`src/engine/session.rs`）**：
+  - `#[derive(Debug, Clone)] pub struct EditCheckpoint { params: EditParams, history: EditHistory, interaction_before: Option<EditParams> }`（`EditHistory` 已 derive Clone）。
+  - `pub fn checkpoint(&self) -> EditCheckpoint`、`pub fn restore_checkpoint(&mut self, checkpoint: EditCheckpoint)`（整体替换 params/history/interaction_before，随后 `sync_preview_from_session` 由 App 负责）；`engine/mod.rs` 导出 `EditCheckpoint`。
+- **对话撤回（`src/ui/chat.rs` + `src/app.rs`）**：
+  - `ChatState::retract_at(&mut self, index: usize) -> Option<String>`：`index` 处必须是 `ChatRole::User`，否则 `None`；否则截断 `messages[..index]` 并返回该条文本。
+  - `ChatState::remove_through(&mut self, index: usize) -> Option<ChatMessage>`（供复制/内部使用，可选实现）。
+  - App 字段 `turn_checkpoints: Vec<(usize, EditCheckpoint)>`（键为该条用户消息在 `chat.messages` 中的下标）；`send_chat` 在 `push_user` **之前** `let index = self.chat.messages.len();` 并记录 `self.session.lock().checkpoint()`；`open_image`/`load_session_into_chat` 清空 `turn_checkpoints`；`retract_turn(index, cx)`：取出并丢弃 `>= index` 的记录、`restore_checkpoint`、`chat.retract_at(index)`、`write_chat_to_current_session` + 保存、`chat_controller.set_history(llm_history_from_session(...))`（**必须**用截断后的会话记录重建模型历史，不能只按下标删 `controller.history`：那里还混有工具调用/工具结果消息，且摘要压缩可能已改写早期条目）、`sync_preview_from_session()`、状态栏「已撤回该轮对话与相关修改」。
+  - `turn_checkpoints` 上限 `MAX_TURN_CHECKPOINTS = 16`（超过时丢弃最旧记录）；无对应快照时只截断对话与历史，不改图片。
+- **聊天面板渲染（`src/ui/chat.rs`）**：
+  - 新签名 `pub fn render(chat: &ChatState, chat_input: &Entity<TextInput>, model_settings: &ModelSettings, model_menu_open: bool, scroll: &ScrollHandle, steps_open: &HashSet<usize>, palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement + use<>`（`role_label` 移除，不再显示角色名）。
+  - 容器：面板宽度常量 `CHAT_PANEL_WIDTH`（layout.rs）；消息区 `div().id("chat-messages").flex().flex_col().flex_1().min_h(px(0.0)).gap_2().overflow_y_scroll().track_scroll(scroll)`。
+  - 用户消息：外层 `flex_row justify_end`，气泡 `max_w(92%) rounded_lg px_3 py_2 bg(accent.opacity(0.18))`；AI 消息：`flex_row`（左对齐）气泡 `bg(surface)`；系统消息：居中 `text_xs`（错误 `danger`）。
+  - 复制按钮：每条消息气泡角 `div().id(format!("chat-copy-{index}"))`（hover 可见），点击 `cx.write_to_clipboard(ClipboardItem::new_string(message.content.clone()))` + 状态栏「已复制消息内容」。
+  - 步骤折叠：AI 消息正文上方，`steps` 非空时渲染 `div().id(format!("chat-steps-{index}"))` 摘要行 `pub fn steps_summary_line(steps: &[ExecutedStep]) -> String`（`{n} 步 · {第一个 tool}` ，n>1 时后缀 ` 等`）；`steps_open.contains(&index)` 时逐行渲染 `step.summary()`。
+  - 推理折叠：`pub fn brief_preview(text: &str, max_chars: usize) -> String`（连续空白（含 `\r\n\t`）压成单个空格后 `trim`，`chars().count() > max_chars` 时取前 `max_chars` 个字符 + `…`；`max_chars == 0` 返回空串）；AI 消息有 `reasoning` 时在正文上方渲染 `chat-reasoning-{index}` 行（未展开显示 `brief_preview(reasoning, 40)` 前缀「思考：」，展开显示全文）。
+  - 撤回按钮：`ChatRole::User` 消息右侧 `div().id(format!("chat-retract-{index}"))`，`chat.is_busy` 时不渲染；点击 `App::retract_turn(index, cx)`。
+  - 输入区不变（`chat-input` + `chat-send`/`chat-cancel` + 头部 `chat-model-button`）。
+- **模型请求上限（`src/settings.rs` + `src/llm/controller.rs`）**：
+  - `src/settings.rs`：`pub const DEFAULT_MAX_MODEL_REQUESTS: usize = 8`、`pub const MIN_MAX_MODEL_REQUESTS: usize = 1`、`pub const MAX_MAX_MODEL_REQUESTS: usize = 100`；`pub fn clamp_max_model_requests(value: usize) -> usize`（越界钳制，`0` → `MIN`）；`pub fn load_max_model_requests_from(path: &Path) -> usize`（读顶层 `max_model_requests`，非整数/越界/缺失 → `DEFAULT`）、`pub fn load_max_model_requests() -> usize`、`pub fn save_max_model_requests_to(path: &Path, value: usize) -> io::Result<()>`（`read_json_object` + `insert("max_model_requests", json!(clamp))`，保留其它键）、`pub fn save_max_model_requests(value: usize) -> io::Result<()>`。
+  - `src/llm/controller.rs`：保留 `pub const MAX_MODEL_REQUESTS: usize = 8`（既有断言）；`ChatController` 新增字段 `max_requests: usize`（`new` 取 `MAX_MODEL_REQUESTS`）、`pub fn set_max_requests(&mut self, value: usize)`（经 `clamp_max_model_requests`）、`pub fn get_max_requests(&self) -> usize`；工具循环与上限判定改用 `self.max_requests`；`LIMIT_MESSAGE` 改为 `pub fn limit_message(limit: usize) -> String` = `达到工具调用上限（每次用户消息最多 {limit} 次模型请求），已停止继续调用工具。`（仍包含子串「达到工具调用上限」）。
+  - App：构造控制器后 `set_max_requests(load_max_model_requests())`；`ai_max_requests_input: Entity<TextInput>`（设置页 id `ai-max-requests-input`，标签「单次消息模型请求上限」，说明「范围 1–100，默认 8」）；`save_ai_settings` 解析该输入（`usize`、`1..=100`，非法 → 状态栏「模型请求上限需为 1–100 的整数」并中止保存）→ `save_max_model_requests` + `controller.set_max_requests`。
+- **流式推理内容（`src/llm/client.rs` + `src/llm/controller.rs`）**：
+  - `ChatResponse` 新增 `pub reasoning: Option<String>`（`Default` 为 `None`；`text()` 保持 `None`，新增 `pub fn with_reasoning(content: impl Into<String>, reasoning: impl Into<String>) -> Self`）。
+  - `SseAccumulator` 新增 `reasoning: String`：`push_line` 解析 `choices[0].delta.reasoning_content`（字符串非空则累积并通过新增回调上报）与兼容字段 `delta.reasoning`；`finish()` 时非空则 `Some(reasoning)`。为不破坏既有 `push_line(line, on_delta)` 签名，新增 `pub fn push_line_with_reasoning(&mut self, line: &str, on_delta: &mut dyn FnMut(&str), on_reasoning: &mut dyn FnMut(&str)) -> Result<(), String>`，`push_line` 改为委托它（`on_reasoning` 空实现）。
+  - `parse_chat_response(body)` 解析 `choices[0].message.reasoning_content` / `message.reasoning` → `ChatResponse.reasoning`。
+  - `ChatModel` 新增带默认实现的方法：`fn complete_stream_with_reasoning(&self, config: &LlmConfig, messages: &[ChatMessage], tools: &[Value], on_delta: &mut dyn FnMut(&str), on_reasoning: &mut dyn FnMut(&str), should_cancel: &dyn Fn() -> bool) -> Result<ChatResponse, String> { self.complete_stream(config, messages, tools, on_delta, should_cancel) }`（既有 `ChatModel` 实现与测试 Fake 不需改动）；`OpenAiClient` 重写该方法走 `chat_completion_stream_with_reasoning`（`chat_completion_stream` 保留并委托）。
+  - `ChatController` 新增 `pub fn send_stream_with_image_events(&mut self, user_text: &str, image_url: Option<&str>, on_delta: &mut dyn FnMut(&str), on_reasoning: &mut dyn FnMut(&str), should_cancel: &dyn Fn() -> bool) -> Result<String, String>`（实现原循环，改用 `complete_stream_with_reasoning` 与 `self.max_requests`）；`send_stream_with_image`/`send_stream` 保留原签名并委托（`on_reasoning` 空）；助手消息历史写入时把 `reasoning` 保留在 UI 侧（模型上下文仍只存 content，避免污染后续请求）。
+  - `src/ui/chat.rs`：`ChatMessage` 新增 `pub reasoning: Option<String>`；`ChatState` 新增 `pub streaming_reasoning: String`、`pub fn append_reasoning(&mut self, delta: &str)`、`pub fn take_reasoning(&mut self) -> String`、`pub fn push_assistant_with_reasoning(&mut self, text: impl Into<String>, steps: Vec<ExecutedStep>, reasoning: Option<String>)`（`push_assistant` 保留、等价 `reasoning: None`，既有测试不变）；`src/chat_sessions.rs` 的 `session_messages_from_chat`/`chat_messages_from_session` 忽略 reasoning（`SessionMessage` 不可加字段），推理文本不入持久化会话。
+  - `src/app.rs`：`ChatStreamEvent` 新增 `Reasoning(String)` 分支；后台线程 `on_reasoning` 发送该事件；前台 `append_reasoning` + `notify`；`finish_chat` 用 `take_reasoning()` 组装 `Some`（非空）/`None`。
+- **文本框鼠标（`src/ui/text_input.rs`）**：
+  - 新纯函数 `pub fn word_range_at(text: &str, offset: usize) -> Range<usize>`：`offset` 钳制到 `0..=text.len()` 并落到字符边界；词字符判定 `c.is_alphanumeric() || c == '_'`（Unicode）；从光标向左扩展到词首、向右扩展到词尾；若光标恰在词首且前一个字符不是词字符，则选中其后一个词；空串返回 `0..0`。
+  - `TextInput` 新增字段 `menu: Option<TextContextMenu>`（`pub struct TextContextMenu { pub position: Point<Pixels>, pub items: Vec<MenuItem> }`、`pub struct MenuItem { pub id: &'static str, pub label: &'static str, pub shortcut: &'static str, pub enabled: bool }`）与 `pub fn menu_items(masked: bool, has_selection: bool) -> Vec<MenuItem>`（纯函数：`ctx-cut` 剪切 `Ctrl+X`、`ctx-copy` 复制 `Ctrl+C`、`ctx-paste` 粘贴 `Ctrl+V`、`ctx-select-all` 全选 `Ctrl+A`；`masked` 或无选区时剪切/复制 `enabled = false`）。
+  - `on_mouse_down`：`MouseButton::Left` 时按 `event.click_count`（gpui 0.3 `MouseDownEvent::click_count`）分派 — `1` 定位光标（`shift` 则 `extend_selection_to`）、`2` `word_range_at` 选词（anchor=起、cursor=止）、`>=3` `select_all`；`MouseButton::Right` 时记录菜单位置（先把光标定位到点击处）、`cx.notify()`、`stop_propagation`。
+  - 渲染：`.on_mouse_down(Right, ...)`；菜单存在时 `root.child(deferred(anchored().position(pos).snap_to_window_with_margin(px(8.)).child(menu_view)).priority(20))`，菜单容器 `.id("text-input-context-menu").occlude().absolute().rounded_md().border_1().bg(panel).shadow_lg().py_1()`，每项 `.id(item.id).on_click(...)` 调用与键盘等价的内部方法（`cut_selection` + 写剪贴板、写剪贴板、读剪贴板 + `sanitize_pasted_text` + `insert`、`select_all`），点击后 `menu = None`；`.on_mouse_down_out(cx.listener(|this, _, _, cx| { this.menu = None; cx.notify(); }))` 与 Escape 关闭；左键点击输入框内部其它位置也关闭菜单。
+- **设置窗口结构（`src/ui/settings.rs`）**：
+  - 弹窗 `settings-dialog`（`w 640 h 520 rounded_lg overflow_hidden flex_row bg panel border shadow_lg`）；左导航 `w 170 bg surface border_r_1`：顶部 52 高标题行（应用图标 18 + 「设置」`text_sm` SEMIBOLD）+ 分类项（36 高、`rounded_md`、hover `panel`、选中 `accent` 边框/背景）`settings-category-appearance`/`settings-category-ai`。
+  - 右侧列 `flex_1 min_w_0 flex_col`：**固定标题行** `div().flex().items_center().justify_between().h(px(52.)).px_6().border_b_1().child(分类标题 text_sm SEMIBOLD).child(settings-close 28×28 图标按钮)`（关闭按钮在滚动区之外，永不移出）；下面 `div().id("settings-content").flex_1().min_h(px(0.0)).overflow_y_scroll().px_6().py_5().flex().flex_col().gap_4()` 承载分类内容。
+  - AI 分类新增 `ai-max-requests-input`（数值输入）与说明文本；其余控件 id 与行为不变（`ai-profile-*`、`ai-models-fetch`、`ai-model-option-*`、`ai-vision-toggle`、`ai-settings-save`）。
+  - `render` 签名增加 `max_requests_input: &Entity<TextInput>` 参数（App 调用处同步）。
+
+### 4.23 交互完善布局（v0.2.7）
+
+- 标题栏（左 → 右）：应用图标 → 标题 → `titlebar-undo` → `titlebar-redo` → `titlebar-toggle-sidebar` → `titlebar-toggle-chat` → 拖拽区 → `titlebar-open` → `titlebar-save` → `titlebar-settings` → 窗口最小化/最大化/关闭；全部图标按钮 32×32、`rounded_md`、hover `surface`、带 tooltip（含快捷键）。
+- 左侧栏：收折时整列不渲染；展开时 68 图标轨 + 340 面板；面板内容改为纵向单列（`adjust-panel-scroll` 可垂直滚动），每行一个参数（标签 56 + 滑块 188 + 数值 56），按钮独占一行；数值点击变输入框（回车提交、Esc 取消）。
+- 右侧 AI 面板：收折时整列不渲染；展开时 380 宽，自上而下为标题行（「AI 助手」+ 模型按钮）→ 可滚动消息区（用户右、AI 左、系统居中，无角色标签；步骤/思考折叠行；hover 复制按钮；用户消息撤回按钮）→ 输入行 + 发送/停止。
+- 设置窗口：左导航（固定）+ 右列（固定 52 标题行含关闭按钮 + 可滚动内容）；文本框支持单击定位、拖选、双击选词、三击全选、右键上下文菜单。
+- 最小窗口 1024×768 下：两侧都展开时画布宽 236（同 v0.2.6）；收起任一侧后画布相应扩大（收 AI 面板 → 616；收左栏 → 644；都收 → 1024）。收折列宽度归零，入口在标题栏两个切换按钮。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -1136,6 +1207,15 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 保存路径选择 API | 使用 GPUI 内置 `prompt_for_new_path`，不引入 rfd 等依赖 | 无新增依赖、跨平台行为与打开对话框一致 |
 
 ---
+
+| 输入框鼠标操作 | 自绘上下文菜单（`deferred + anchored`）+ `click_count` 分派双击/三击 | gpui 0.3 无原生菜单；保持零新增依赖与 Windows 通用控件习惯 |
+| 面板行布局 | 新增 `control_row` 统一单列行（标签 56/滑块 188/数值 56），删除各 bar 的轨道与数值宽度常量 | 用户要求每行一个动作、滑块用足宽度；集中几何常量便于测试 |
+| 数值手动输入 | 点击数值切换为共享 `Entity<TextInput>`，`parse_number` 校验后走与滑块相同的 setter | 避免每个参数常驻输入框造成拥挤，提交路径与滑块一致保证撤销语义统一 |
+| 撤回图片回退 | `EditSession::checkpoint/restore_checkpoint`（params + 撤销栈快照），按用户消息下标存快照 | 需要连带回退撤销历史，仅回退 params 会让重做栈残留该轮改动 |
+| 聊天消息复制 | 每条消息的复制按钮写入剪贴板（gpui 无只读可选中文本元素） | 零新增依赖前提下满足「文字可复制」；局部拖选需引入富文本选择机制，成本不划算 |
+| 推理内容显示 | 解析 `reasoning_content`/`reasoning`，新增带默认实现的 `complete_stream_with_reasoning` 与 `push_line_with_reasoning` | 不改动既有 trait 方法与测试 Fake 的签名，向后兼容 |
+| 模型请求上限 | `settings.json` 顶层 `max_model_requests` + 控制器实例字段（默认常量 8） | `Settings`/`LlmConfig` 被既有测试以字面量构造不可加字段；伴生函数模式保留其它键 |
+| 侧栏收折 | App 布尔状态 + `layout.rs` 纯函数计算列宽，不持久化 | 布局可预测且可单测；会话级状态无需落盘 |
 
 ## 六、开发约定
 

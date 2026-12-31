@@ -26,7 +26,11 @@ pub enum SidebarCategory {
     Crop,
 }
 
-const BASIC_TABS: &[AdjustTab] = &[AdjustTab::Exposure, AdjustTab::WhiteBalance, AdjustTab::Tone];
+const BASIC_TABS: &[AdjustTab] = &[
+    AdjustTab::Exposure,
+    AdjustTab::WhiteBalance,
+    AdjustTab::Tone,
+];
 const COLOR_TABS: &[AdjustTab] = &[AdjustTab::Filter, AdjustTab::Levels, AdjustTab::Curve];
 const DETAIL_TABS: &[AdjustTab] = &[AdjustTab::Detail];
 const PORTRAIT_TABS: &[AdjustTab] = &[AdjustTab::Cutout, AdjustTab::Beauty, AdjustTab::Face];
@@ -155,18 +159,15 @@ fn category_button(
         .h(px(SIDEBAR_ITEM_HEIGHT))
         .cursor_pointer();
     let icon_color = if selected {
-        button = button
-            .bg(palette.surface)
-            .text_color(palette.accent)
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .top_0()
-                    .w(px(2.0))
-                    .h_full()
-                    .bg(palette.accent),
-            );
+        button = button.bg(palette.surface).text_color(palette.accent).child(
+            div()
+                .absolute()
+                .left_0()
+                .top_0()
+                .w(px(2.0))
+                .h_full()
+                .bg(palette.accent),
+        );
         palette.accent
     } else {
         button = button
@@ -175,6 +176,10 @@ fn category_button(
         palette.text
     };
     button
+        .tooltip(crate::ui::tooltip::build_tooltip(
+            category.label().to_string(),
+            palette,
+        ))
         .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
             this.select_sidebar_category(category, cx);
         }))

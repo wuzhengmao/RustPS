@@ -47,7 +47,7 @@ pub use region::{
     REGION_TINT_MAX, REGION_TINT_MIN, RegionLayer, RegionShape, apply_region_layers,
     region_alpha, validate_region_layer,
 };
-pub use session::{EditParams, EditSession};
+pub use session::{EditCheckpoint, EditParams, EditSession};
 pub use tone::{TONE_MAX, TONE_MIN, TONE_STEP, ToneMapping, apply_tone_mapping, validate_tone};
 pub use white_balance::WhiteBalance;
 

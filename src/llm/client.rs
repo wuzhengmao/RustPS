@@ -69,14 +69,24 @@ impl ToolCall {
 /// 对话历史中的一条消息（OpenAI Chat Completions 消息格式）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChatMessage {
-    System { content: String },
-    User { content: String },
-    UserWithImage { content: String, image_url: String },
+    System {
+        content: String,
+    },
+    User {
+        content: String,
+    },
+    UserWithImage {
+        content: String,
+        image_url: String,
+    },
     Assistant {
         content: Option<String>,
         tool_calls: Vec<ToolCall>,
     },
-    Tool { tool_call_id: String, content: String },
+    Tool {
+        tool_call_id: String,
+        content: String,
+    },
 }
 
 impl ChatMessage {
@@ -92,10 +102,7 @@ impl ChatMessage {
         }
     }
 
-    pub fn user_with_image(
-        content: impl Into<String>,
-        image_url: impl Into<String>,
-    ) -> Self {
+    pub fn user_with_image(content: impl Into<String>, image_url: impl Into<String>) -> Self {
         Self::UserWithImage {
             content: content.into(),
             image_url: image_url.into(),
@@ -144,9 +151,8 @@ impl ChatMessage {
                     "content": content.clone().map(Value::String).unwrap_or(Value::Null),
                 });
                 if !tool_calls.is_empty() {
-                    value["tool_calls"] = Value::Array(
-                        tool_calls.iter().map(ToolCall::to_api_json).collect(),
-                    );
+                    value["tool_calls"] =
+                        Value::Array(tool_calls.iter().map(ToolCall::to_api_json).collect());
                 }
                 value
             }
@@ -176,6 +182,8 @@ impl Serialize for ChatMessage {
 pub struct ChatResponse {
     pub content: Option<String>,
     pub tool_calls: Vec<ToolCall>,
+    /// 推理（思考）文本：仅部分网关在 `reasoning_content` / `reasoning` 字段返回。
+    pub reasoning: Option<String>,
 }
 
 impl ChatResponse {
@@ -183,6 +191,7 @@ impl ChatResponse {
         Self {
             content: Some(content.into()),
             tool_calls: Vec::new(),
+            reasoning: None,
         }
     }
 
@@ -190,6 +199,16 @@ impl ChatResponse {
         Self {
             content: None,
             tool_calls,
+            reasoning: None,
+        }
+    }
+
+    /// 带推理文本的纯文本响应。
+    pub fn with_reasoning(content: impl Into<String>, reasoning: impl Into<String>) -> Self {
+        Self {
+            content: Some(content.into()),
+            tool_calls: Vec::new(),
+            reasoning: Some(reasoning.into()),
         }
     }
 }
@@ -217,6 +236,20 @@ pub trait ChatModel: Send + Sync {
             return Err(CANCELED_MESSAGE.to_string());
         }
         self.complete(config, messages, tools)
+    }
+
+    /// 带推理增量回调的流式补全；默认实现回落到 `complete_stream`（不上报推理）。
+    fn complete_stream_with_reasoning(
+        &self,
+        config: &LlmConfig,
+        messages: &[ChatMessage],
+        tools: &[Value],
+        on_delta: &mut dyn FnMut(&str),
+        on_reasoning: &mut dyn FnMut(&str),
+        should_cancel: &dyn Fn() -> bool,
+    ) -> Result<ChatResponse, String> {
+        let _ = on_reasoning;
+        self.complete_stream(config, messages, tools, on_delta, should_cancel)
     }
 }
 
@@ -259,6 +292,25 @@ impl ChatModel for OpenAiClient {
     ) -> Result<ChatResponse, String> {
         chat_completion_stream(config, messages, tools, on_delta, should_cancel)
     }
+
+    fn complete_stream_with_reasoning(
+        &self,
+        config: &LlmConfig,
+        messages: &[ChatMessage],
+        tools: &[Value],
+        on_delta: &mut dyn FnMut(&str),
+        on_reasoning: &mut dyn FnMut(&str),
+        should_cancel: &dyn Fn() -> bool,
+    ) -> Result<ChatResponse, String> {
+        chat_completion_stream_with_reasoning(
+            config,
+            messages,
+            tools,
+            on_delta,
+            on_reasoning,
+            should_cancel,
+        )
+    }
 }
 
 fn truncate_snippet(body: &str, limit: usize) -> String {
@@ -269,6 +321,15 @@ fn truncate_snippet(body: &str, limit: usize) -> String {
     let mut snippet: String = trimmed.chars().take(limit.saturating_sub(1)).collect();
     snippet.push('…');
     snippet
+}
+
+/// 从消息对象中取出推理文本（兼容 `reasoning_content` 与 `reasoning` 两种字段名）。
+fn parse_reasoning(message: &Value) -> Option<String> {
+    ["reasoning_content", "reasoning"]
+        .iter()
+        .filter_map(|key| message.get(*key).and_then(Value::as_str))
+        .find(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 /// 解析 Chat Completions 响应 JSON 文本。
@@ -315,6 +376,7 @@ pub fn parse_chat_response(body: &str) -> Result<ChatResponse, String> {
     Ok(ChatResponse {
         content,
         tool_calls,
+        reasoning: parse_reasoning(message),
     })
 }
 
@@ -381,10 +443,11 @@ pub fn sse_data_payload(line: &str) -> Option<&str> {
     trimmed.strip_prefix("data:").map(str::trim)
 }
 
-/// 增量累积 SSE 流式响应：文本片段与工具调用分片。
+/// 增量累积 SSE 流式响应：文本片段、推理片段与工具调用分片。
 #[derive(Debug, Default)]
 pub struct SseAccumulator {
     content: String,
+    reasoning: String,
     tool_calls: BTreeMap<usize, ToolCall>,
     saw_choice: bool,
     finish_reason: Option<String>,
@@ -397,10 +460,16 @@ impl SseAccumulator {
     }
 
     /// 处理一行 SSE 文本；文本增量会立即通过 `on_delta` 回调。
-    pub fn push_line(
+    pub fn push_line(&mut self, line: &str, on_delta: &mut dyn FnMut(&str)) -> Result<(), String> {
+        self.push_line_with_reasoning(line, on_delta, &mut |_| {})
+    }
+
+    /// 处理一行 SSE 文本；文本与推理增量分别经 `on_delta` / `on_reasoning` 回调。
+    pub fn push_line_with_reasoning(
         &mut self,
         line: &str,
         on_delta: &mut dyn FnMut(&str),
+        on_reasoning: &mut dyn FnMut(&str),
     ) -> Result<(), String> {
         if self.done {
             return Ok(());
@@ -454,12 +523,13 @@ impl SseAccumulator {
                     on_delta(content);
                 }
             }
+            if let Some(reasoning) = parse_reasoning(delta) {
+                self.reasoning.push_str(&reasoning);
+                on_reasoning(&reasoning);
+            }
             if let Some(calls) = delta.get("tool_calls").and_then(Value::as_array) {
                 for item in calls {
-                    let index = item
-                        .get("index")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0) as usize;
+                    let index = item.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                     let entry = self.tool_calls.entry(index).or_insert_with(|| ToolCall {
                         id: String::new(),
                         name: String::new(),
@@ -472,9 +542,7 @@ impl SseAccumulator {
                         if let Some(name) = function.get("name").and_then(Value::as_str) {
                             entry.name.push_str(name);
                         }
-                        if let Some(arguments) =
-                            function.get("arguments").and_then(Value::as_str)
-                        {
+                        if let Some(arguments) = function.get("arguments").and_then(Value::as_str) {
                             entry.arguments.push_str(arguments);
                         }
                     }
@@ -503,10 +571,16 @@ impl SseAccumulator {
         } else {
             Some(self.content)
         };
+        let reasoning = if self.reasoning.is_empty() {
+            None
+        } else {
+            Some(self.reasoning)
+        };
         let tool_calls = self.tool_calls.into_values().collect();
         Ok(ChatResponse {
             content,
             tool_calls,
+            reasoning,
         })
     }
 }
@@ -532,6 +606,25 @@ pub fn chat_completion_stream(
     messages: &[ChatMessage],
     tools: &[Value],
     on_delta: &mut dyn FnMut(&str),
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<ChatResponse, String> {
+    chat_completion_stream_with_reasoning(
+        config,
+        messages,
+        tools,
+        on_delta,
+        &mut |_| {},
+        should_cancel,
+    )
+}
+
+/// 发起一次流式请求，文本与推理增量分别经 `on_delta` / `on_reasoning` 回调。
+pub fn chat_completion_stream_with_reasoning(
+    config: &LlmConfig,
+    messages: &[ChatMessage],
+    tools: &[Value],
+    on_delta: &mut dyn FnMut(&str),
+    on_reasoning: &mut dyn FnMut(&str),
     should_cancel: &dyn Fn() -> bool,
 ) -> Result<ChatResponse, String> {
     if should_cancel() {
@@ -596,7 +689,7 @@ pub fn chat_completion_stream(
             Some(Err(error)) => return Err(format!("LLM 响应读取失败：{error}")),
             None => break,
         };
-        accumulator.push_line(&line, on_delta)?;
+        accumulator.push_line_with_reasoning(&line, on_delta, on_reasoning)?;
         if should_cancel() {
             return Err(CANCELED_MESSAGE.to_string());
         }

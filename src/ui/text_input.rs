@@ -8,12 +8,175 @@ use gpui::{
     Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla, InspectorElementId,
     IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     PaintQuad, Pixels, Point, Render, ShapedLine, SharedString, Style, TextRun, UTF16Selection,
-    UnderlineStyle, Window, div, fill, point, px, relative,
+    UnderlineStyle, Window, anchored, deferred, div, fill, point, px, relative,
 };
 
 use crate::app::{Redo, Undo};
 use crate::ui::ai_settings::mask_secret;
 use crate::ui::theme::Theme;
+use crate::ui::tooltip::{SHORTCUT_COPY, SHORTCUT_CUT, SHORTCUT_PASTE, SHORTCUT_SELECT_ALL};
+
+/// 词字符判定：Unicode 字母数字与下划线。
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// 计算 `offset` 处单词的字节区间：向左扩展到词首、向右扩展到词尾。
+///
+/// 偏移先钳制到 `0..=text.len()` 并落到字符边界；`offset` 恰在词首且前一个字符不是
+/// 词字符时向右选中其后的词；空文本返回 `0..0`。
+pub fn word_range_at(text: &str, offset: usize) -> std::ops::Range<usize> {
+    if text.is_empty() {
+        return 0..0;
+    }
+    let offset = floor_char_boundary(text, offset);
+    let mut start = offset;
+    while let Some(ch) = text[..start].chars().next_back() {
+        if is_word_char(ch) {
+            start -= ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    let mut end = offset;
+    while let Some(ch) = text[end..].chars().next() {
+        if is_word_char(ch) {
+            end += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    start..end
+}
+
+/// 文本框上下文菜单的一项。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MenuItem {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub shortcut: &'static str,
+    pub enabled: bool,
+}
+
+/// 文本框右键上下文菜单：窗口坐标位置与菜单项。
+#[derive(Debug, Clone)]
+pub struct TextContextMenu {
+    pub position: Point<Pixels>,
+    pub items: Vec<MenuItem>,
+}
+
+/// 生成上下文菜单项：掩码框或无选区时剪切/复制禁用，粘贴与全选始终可用。
+pub fn menu_items(masked: bool, has_selection: bool) -> Vec<MenuItem> {
+    let editable = !masked && has_selection;
+    vec![
+        MenuItem {
+            id: "text-input-menu-cut",
+            label: "剪切",
+            shortcut: SHORTCUT_CUT,
+            enabled: editable,
+        },
+        MenuItem {
+            id: "text-input-menu-copy",
+            label: "复制",
+            shortcut: SHORTCUT_COPY,
+            enabled: editable,
+        },
+        MenuItem {
+            id: "text-input-menu-paste",
+            label: "粘贴",
+            shortcut: SHORTCUT_PASTE,
+            enabled: true,
+        },
+        MenuItem {
+            id: "text-input-menu-select-all",
+            label: "全选",
+            shortcut: SHORTCUT_SELECT_ALL,
+            enabled: true,
+        },
+    ]
+}
+
+/// 上下文菜单动作（与键盘 Ctrl+X/C/V/A 等价）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MenuAction {
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
+impl MenuAction {
+    /// 由菜单项 id 解析动作。
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "text-input-menu-cut" => Some(MenuAction::Cut),
+            "text-input-menu-copy" => Some(MenuAction::Copy),
+            "text-input-menu-paste" => Some(MenuAction::Paste),
+            "text-input-menu-select-all" => Some(MenuAction::SelectAll),
+            _ => None,
+        }
+    }
+}
+
+/// 菜单动作的执行结果：需要写回剪贴板的文本与文本状态是否变化。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct MenuOutcome {
+    pub clipboard_write: Option<String>,
+    pub changed: bool,
+}
+
+/// 在纯状态上执行菜单动作（界面与测试共用同一语义）；掩码框禁止剪切与复制。
+pub fn apply_menu_action(
+    state: &mut TextInputState,
+    action: MenuAction,
+    clipboard: &str,
+    masked: bool,
+) -> MenuOutcome {
+    match action {
+        MenuAction::Cut => {
+            if masked {
+                return MenuOutcome::default();
+            }
+            match state.cut_selection() {
+                Some(text) => MenuOutcome {
+                    clipboard_write: Some(text),
+                    changed: true,
+                },
+                None => MenuOutcome::default(),
+            }
+        }
+        MenuAction::Copy => {
+            if masked {
+                return MenuOutcome::default();
+            }
+            match state.selected_text().map(str::to_string) {
+                Some(text) => MenuOutcome {
+                    clipboard_write: Some(text),
+                    changed: false,
+                },
+                None => MenuOutcome::default(),
+            }
+        }
+        MenuAction::Paste => {
+            let pasted = sanitize_pasted_text(clipboard);
+            if pasted.is_empty() {
+                return MenuOutcome::default();
+            }
+            state.insert(&pasted);
+            MenuOutcome {
+                clipboard_write: None,
+                changed: true,
+            }
+        }
+        MenuAction::SelectAll => {
+            state.select_all();
+            MenuOutcome {
+                clipboard_write: None,
+                changed: true,
+            }
+        }
+    }
+}
 
 const BULLET_LEN: usize = '•'.len_utf8();
 const LINE_HEIGHT: f32 = 20.0;
@@ -364,7 +527,7 @@ impl TextInputState {
 
 type EnterCallback = Box<dyn Fn(&mut Window, &mut App) + 'static>;
 
-/// GPUI 单行文本输入实体，支持输入法组合、方向键与 Enter 回调。
+/// GPUI 单行文本输入实体，支持输入法组合、方向键、鼠标选词与右键菜单。
 pub struct TextInput {
     id: SharedString,
     group: Option<SharedString>,
@@ -379,6 +542,8 @@ pub struct TextInput {
     last_bounds: Option<Bounds<Pixels>>,
     dragging: bool,
     on_enter: Option<EnterCallback>,
+    /// 右键上下文菜单（打开时非空）。
+    menu: Option<TextContextMenu>,
 }
 
 impl TextInput {
@@ -402,6 +567,7 @@ impl TextInput {
             last_bounds: None,
             dragging: false,
             on_enter: Some(Box::new(on_enter)),
+            menu: None,
         }
     }
 
@@ -423,6 +589,13 @@ impl TextInput {
         self.state.set_value(value);
         self.marked_range = None;
         self.last_layout = None;
+        cx.notify();
+    }
+
+    /// 全选当前文本（供数值编辑等场景预选内容）。
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.state.select_all();
+        self.marked_range = None;
         cx.notify();
     }
 
@@ -519,21 +692,13 @@ impl TextInput {
     fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
         let start = self.offset_from_utf16(range.start);
         let end = self.offset_from_utf16(range.end);
-        if end < start {
-            end..start
-        } else {
-            start..end
-        }
+        if end < start { end..start } else { start..end }
     }
 
     fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
         let start = self.offset_to_utf16(range.start);
         let end = self.offset_to_utf16(range.end);
-        if end < start {
-            end..start
-        } else {
-            start..end
-        }
+        if end < start { end..start } else { start..end }
     }
 
     fn index_for_point(&self, position: Point<Pixels>) -> Option<usize> {
@@ -597,13 +762,83 @@ impl TextInput {
         if self.disabled {
             return;
         }
-        if let Some(offset) = self.index_for_point(event.position) {
-            self.state.set_cursor(offset);
+        self.menu = None;
+        let offset = self.index_for_point(event.position);
+        self.marked_range = None;
+        if event.click_count >= 3 {
+            self.state.select_all();
+            self.dragging = false;
+        } else if event.click_count == 2 {
+            if let Some(offset) = offset {
+                let range = word_range_at(&self.state.value, offset);
+                self.state.anchor = range.start;
+                self.state.cursor = range.end;
+            }
+            self.dragging = false;
+        } else {
+            if let Some(offset) = offset {
+                if event.modifiers.shift {
+                    self.state.extend_selection_to(offset);
+                } else {
+                    self.state.set_cursor(offset);
+                }
+            }
+            self.dragging = true;
         }
-        self.dragging = true;
         window.focus(&self.focus_handle, cx);
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
+    }
+
+    /// 右键：把光标移到点击处并弹出上下文菜单。
+    fn on_mouse_down_right(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.disabled {
+            return;
+        }
+        if let Some(offset) = self.index_for_point(event.position) {
+            self.state.set_cursor(offset);
+        }
+        self.dragging = false;
+        self.marked_range = None;
+        window.focus(&self.focus_handle, cx);
+        self.menu = Some(TextContextMenu {
+            position: event.position,
+            items: menu_items(self.masked, self.state.selection().is_some()),
+        });
+        window.notify_text_selection_changed(&self.focus_handle);
+        cx.notify();
+        cx.stop_propagation();
+    }
+
+    /// 执行上下文菜单动作：与键盘快捷键等价，随后关闭菜单。
+    fn run_menu_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let clipboard = cx
+            .read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default();
+        let outcome = apply_menu_action(&mut self.state, action, &clipboard, self.masked);
+        if let Some(text) = outcome.clipboard_write {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        if outcome.changed {
+            self.marked_range = None;
+            self.last_layout = None;
+            self.notify_changed(window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn on_mouse_move(
@@ -637,6 +872,12 @@ impl TextInput {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.disabled {
+            return;
+        }
+        if event.keystroke.key == "escape" && self.menu.is_some() {
+            self.menu = None;
+            cx.notify();
+            cx.stop_propagation();
             return;
         }
         let keystroke = &event.keystroke;
@@ -879,9 +1120,7 @@ impl EntityInputHandler for TextInput {
                 let start_byte = self
                     .offset_from_utf16(start_utf16)
                     .clamp(normalized.start, new_end);
-                let end_byte = self
-                    .offset_from_utf16(end_utf16)
-                    .clamp(start_byte, new_end);
+                let end_byte = self.offset_from_utf16(end_utf16).clamp(start_byte, new_end);
                 self.state.cursor = end_byte;
                 self.state.anchor = end_byte;
             }
@@ -975,7 +1214,9 @@ fn build_text_runs(
         let end = range.end.min(text_len).max(start);
         start..end
     };
-    let marked = marked.map(clamp_range).filter(|range| range.end > range.start);
+    let marked = marked
+        .map(clamp_range)
+        .filter(|range| range.end > range.start);
     let selection = selection
         .map(clamp_range)
         .filter(|range| range.end > range.start);
@@ -1185,6 +1426,10 @@ impl Render for TextInput {
             .key_context("TextInput")
             .focus(move |style| style.border_color(palette.accent))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down_right))
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                this.close_menu(cx);
+            }))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_action(cx.listener(Self::on_undo_action))
@@ -1193,6 +1438,69 @@ impl Render for TextInput {
             .child(TextElement { input: cx.entity() });
         if let Some(group) = &self.group {
             root = root.group(group.clone());
+        }
+        if let Some(menu) = &self.menu {
+            let mut menu_view = div()
+                .id("text-input-context-menu")
+                .occlude()
+                .absolute()
+                .rounded_md()
+                .border_1()
+                .border_color(palette.border)
+                .bg(palette.panel)
+                .shadow_lg()
+                .py_1()
+                .min_w(px(140.0));
+            for item in &menu.items {
+                let action = MenuAction::from_id(item.id);
+                let enabled = item.enabled;
+                let mut row = div()
+                    .id(item.id)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .px_3()
+                    .py_1()
+                    .gap_4()
+                    .text_sm()
+                    .text_color(if enabled {
+                        palette.text
+                    } else {
+                        palette.text_muted
+                    });
+                if enabled {
+                    row = row
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(palette.surface))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                                if let Some(action) = action {
+                                    this.run_menu_action(action, window, cx);
+                                }
+                            }),
+                        );
+                }
+                menu_view = menu_view.child(
+                    row.child(item.label).child(
+                        div()
+                            .text_xs()
+                            .text_color(palette.text_muted)
+                            .child(item.shortcut),
+                    ),
+                );
+            }
+            root = root.child(
+                deferred(
+                    anchored()
+                        .position(menu.position)
+                        .snap_to_window_with_margin(px(8.0))
+                        .child(menu_view),
+                )
+                .with_priority(20),
+            );
         }
         root
     }

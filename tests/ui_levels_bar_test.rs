@@ -1,7 +1,11 @@
-use rustps::ui::adjust_bar::LEVELS_BAR_HEIGHT;
 use rustps::ui::levels_bar::{
-    LEVEL_TRACK_WIDTH, LEVEL_VALUE_WIDTH, black_from_fraction, fraction_from_black,
-    fraction_from_gamma, fraction_from_white, gamma_from_fraction, white_from_fraction,
+    black_from_fraction, fraction_from_black, fraction_from_gamma, fraction_from_white,
+    gamma_from_fraction, white_from_fraction,
+};
+
+use rustps::ui::control_row::{
+    PANEL_INNER_WIDTH, ROW_GAP, ROW_HEIGHT, ROW_LABEL_WIDTH, ROW_TRACK_WIDTH, ROW_VALUE_WIDTH,
+    panel_height, row_total_width,
 };
 
 fn assert_close(actual: f32, expected: f32, tolerance: f32, message: &str) {
@@ -13,29 +17,15 @@ fn assert_close(actual: f32, expected: f32, tolerance: f32, message: &str) {
 
 #[test]
 fn levels_tab_fits_minimum_window() {
-    assert!(LEVEL_TRACK_WIDTH <= 64.0);
-    assert!(LEVEL_VALUE_WIDTH <= 44.0);
-    assert_eq!(LEVELS_BAR_HEIGHT, 84.0);
-
-    let tabs = (28.0 + 16.0 + 2.0)
-        + (42.0 + 16.0 + 2.0)
-        + (28.0 + 16.0 + 2.0)
-        + (28.0 + 16.0 + 2.0)
-        + 3.0 * 4.0;
-    assert_eq!(tabs, 210.0);
-    let content = 28.0
-        + LEVEL_TRACK_WIDTH
-        + LEVEL_VALUE_WIDTH
-        + 12.0
-        + 28.0
-        + LEVEL_TRACK_WIDTH
-        + LEVEL_VALUE_WIDTH;
-    assert_eq!(content, 284.0);
-    let total = 32.0 + tabs + 12.0 + content;
-    assert!(
-        total <= 644.0,
-        "adjust bar width {total} exceeds minimum preview column 644"
+    // 单列面板：标签 + 滑块 + 数值恰好铺满内容宽度
+    assert_eq!(row_total_width(), PANEL_INNER_WIDTH);
+    assert_eq!(
+        ROW_LABEL_WIDTH + ROW_GAP * 2.0 + ROW_TRACK_WIDTH + ROW_VALUE_WIDTH,
+        PANEL_INNER_WIDTH
     );
+    // 3 行参数各占一行，高度由行数推导
+    assert_eq!(panel_height(3), 3.0 * ROW_HEIGHT + 2.0 * ROW_GAP);
+    assert!(panel_height(3) < 644.0, "panel height must fit window");
 }
 
 #[test]

@@ -185,7 +185,7 @@ pub fn session_messages_from_chat(messages: &[UiChatMessage]) -> Vec<SessionMess
         .collect()
 }
 
-/// 把会话消息还原为对话面板消息。
+/// 把会话消息还原为对话面板消息（推理文本不持久化，还原时为空）。
 pub fn chat_messages_from_session(messages: &[SessionMessage]) -> Vec<UiChatMessage> {
     messages
         .iter()
@@ -197,6 +197,7 @@ pub fn chat_messages_from_session(messages: &[SessionMessage]) -> Vec<UiChatMess
             },
             content: message.content.clone(),
             steps: message.steps.iter().map(ExecutedStep::from).collect(),
+            reasoning: None,
         })
         .collect()
 }
@@ -208,9 +209,7 @@ pub fn llm_history_from_session(messages: &[SessionMessage]) -> Vec<LlmChatMessa
         .filter_map(|message| match message.role {
             SessionRole::System => None,
             SessionRole::User => Some(LlmChatMessage::user(message.content.clone())),
-            SessionRole::Assistant => {
-                Some(LlmChatMessage::assistant_text(message.content.clone()))
-            }
+            SessionRole::Assistant => Some(LlmChatMessage::assistant_text(message.content.clone())),
         })
         .collect()
 }

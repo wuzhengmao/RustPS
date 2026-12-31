@@ -1,26 +1,24 @@
-use rustps::ui::adjust_bar::ADJUST_BAR_HEIGHT;
 use rustps::ui::face_shape_bar::{
-    FACE_BAR_HEIGHT, FACE_TRACK_WIDTH, FACE_VALUE_WIDTH, chin_from_fraction, format_chin,
-    format_unit, fraction_from_chin, fraction_from_unit, unit_from_fraction,
+    chin_from_fraction, format_chin, format_unit, fraction_from_chin, fraction_from_unit,
+    unit_from_fraction,
+};
+
+use rustps::ui::control_row::{
+    PANEL_INNER_WIDTH, ROW_GAP, ROW_HEIGHT, ROW_LABEL_WIDTH, ROW_TRACK_WIDTH, ROW_VALUE_WIDTH,
+    panel_height, row_total_width,
 };
 
 #[test]
 fn face_shape_tab_fits_minimum_window() {
-    assert_eq!(FACE_TRACK_WIDTH, 28.0);
-    assert_eq!(FACE_VALUE_WIDTH, 36.0);
-    assert_eq!(FACE_BAR_HEIGHT, 112.0);
-    assert_eq!(ADJUST_BAR_HEIGHT, 48.0);
-
-    let tabs = 10.0 * 30.0 + 44.0 + 10.0 * 4.0;
-    assert_eq!(tabs, 384.0);
-    let content = 2.0 * (28.0 + 4.0 + FACE_TRACK_WIDTH + 4.0 + FACE_VALUE_WIDTH) + 8.0;
-    assert_eq!(content, 208.0);
-    let total = 32.0 + tabs + 12.0 + content;
-    assert_eq!(total, 636.0);
-    assert!(
-        total <= 644.0,
-        "adjust bar width {total} exceeds minimum preview column 644"
+    // 单列面板：标签 + 滑块 + 数值恰好铺满内容宽度
+    assert_eq!(row_total_width(), PANEL_INNER_WIDTH);
+    assert_eq!(
+        ROW_LABEL_WIDTH + ROW_GAP * 2.0 + ROW_TRACK_WIDTH + ROW_VALUE_WIDTH,
+        PANEL_INNER_WIDTH
     );
+    // 4 行参数各占一行，高度由行数推导
+    assert_eq!(panel_height(4), 4.0 * ROW_HEIGHT + 3.0 * ROW_GAP);
+    assert!(panel_height(4) < 644.0, "panel height must fit window");
 }
 
 #[test]

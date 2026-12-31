@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -8,10 +9,10 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Point,
-    Pixels, Render, RenderImage, ScrollDelta, ScrollEvent, Subscription, WeakEntity, Window,
-    actions, div, px,
+    AnyElement, Bounds, ClipboardItem, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
+    Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, ScrollHandle, Subscription,
+    WeakEntity, Window, actions, div, px,
 };
 
 use crate::chat_sessions::{
@@ -19,8 +20,9 @@ use crate::chat_sessions::{
     session_messages_from_chat,
 };
 use crate::engine::{
-    Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion, FaceShape, FilterPreset,
-    ImageDocument, Levels, MAX_REGION_LAYERS, RegionLayer, RegionShape, SkinBeauty, ToneMapping,
+    Crop, Curve, Cutout, Detail, EditCheckpoint, EditParams, EditSession, EraseRegion, FaceShape,
+    FilterPreset, ImageDocument, Levels, MAX_REGION_LAYERS, RegionLayer, RegionShape, SkinBeauty,
+    ToneMapping,
 };
 use crate::llm::{
     ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models, load_memory,
@@ -32,6 +34,7 @@ use crate::settings::{
 };
 use crate::ui::ai_settings::AiSettingsDraft;
 use crate::ui::chat::{self, ChatState};
+use crate::ui::control_row::{self, RowContext, SliderSlots, ValueField};
 use crate::ui::crop_tool::{self, CropRatio};
 use crate::ui::save as save_helpers;
 use crate::ui::settings as settings_ui;
@@ -40,13 +43,15 @@ use crate::ui::sidebar::{self, SidebarCategory};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
 use crate::ui::{
-    adjust_bar, beauty_bar, curve_bar, cutout_bar, detail_bar, face_shape_bar, levels_bar,
-    preview, region_bar, status_bar, title_bar, tone_bar, toolbar, white_balance_bar,
+    adjust_bar, beauty_bar, curve_bar, cutout_bar, detail_bar, face_shape_bar, levels_bar, preview,
+    region_bar, status_bar, title_bar, tone_bar, toolbar, white_balance_bar,
 };
 
 actions!(rustps, [OpenImage, SaveImage, Undo, Redo]);
 
 const APP_NAME: &str = "RustPS";
+/// 撤回快照上限：超过时丢弃最旧的一轮。
+const MAX_TURN_CHECKPOINTS: usize = 16;
 #[cfg(target_os = "linux")]
 const TITLEBAR_DRAG_THRESHOLD: f32 = 4.0;
 
@@ -63,6 +68,7 @@ struct PreviewTexture {
 /// 后台流式对话任务发回界面线程的事件。
 enum ChatStreamEvent {
     Delta(String),
+    Reasoning(String),
     Done(std::result::Result<(String, Vec<ExecutedStep>), String>),
 }
 
@@ -92,6 +98,10 @@ pub struct App {
     ai_api_key_input: Entity<TextInput>,
     /// 长期记忆输入框（每行一条偏好）。
     ai_memory_input: Entity<TextInput>,
+    /// 单次用户消息的模型请求上限输入框。
+    ai_max_requests_input: Entity<TextInput>,
+    /// 当前生效的模型请求上限。
+    max_model_requests: usize,
     /// 模型档案列表与当前选中档案。
     pub model_settings: ModelSettings,
     /// 对话面板模型菜单是否展开。
@@ -107,39 +117,27 @@ pub struct App {
     focus_handle: FocusHandle,
     preview: preview::PreviewState,
     preview_texture: Option<PreviewTexture>,
-    exposure_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    exposure_dragging: bool,
     angle_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     angle_dragging: bool,
     adjust_tab: adjust_bar::AdjustTab,
-    wb_temperature_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    wb_temperature_dragging: bool,
-    wb_tint_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    wb_tint_dragging: bool,
-    levels_black_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    levels_black_dragging: bool,
-    levels_white_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    levels_white_dragging: bool,
-    levels_gamma_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    levels_gamma_dragging: bool,
-    curve_shadows_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    curve_shadows_dragging: bool,
-    curve_midtones_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    curve_midtones_dragging: bool,
-    curve_highlights_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    curve_highlights_dragging: bool,
-    detail_sharpen_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    detail_sharpen_dragging: bool,
-    detail_denoise_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    detail_denoise_dragging: bool,
-    cutout_tolerance_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    cutout_tolerance_dragging: bool,
-    cutout_feather_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    cutout_feather_dragging: bool,
-    tone_shadows_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    tone_shadows_dragging: bool,
-    tone_highlights_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    tone_highlights_dragging: bool,
+    /// 各参数滑块轨道的 bounds 采集槽（按 `ValueField` 索引）。
+    slider_slots: SliderSlots,
+    /// 当前正在拖动的滑块字段（同一时刻最多一个）。
+    dragging_field: Option<ValueField>,
+    /// 正在手动输入数值的字段（同一时刻最多一个）。
+    value_edit_field: Option<ValueField>,
+    /// 数值编辑输入框（id `value-edit-input`）。
+    value_edit_input: Entity<TextInput>,
+    /// 左侧栏是否收折。
+    sidebar_collapsed: bool,
+    /// 右侧 AI 面板是否收折。
+    chat_collapsed: bool,
+    /// 对话消息区滚动句柄。
+    chat_scroll: ScrollHandle,
+    /// 已展开工具调用/思考过程的助手消息下标。
+    chat_steps_open: HashSet<usize>,
+    /// 每轮用户消息对应的编辑状态快照（下标, 快照）。
+    turn_checkpoints: Vec<(usize, EditCheckpoint)>,
     crop_mode: bool,
     crop_selection: Option<Crop>,
     crop_anchor: Option<(f32, f32)>,
@@ -154,26 +152,6 @@ pub struct App {
     region_anchor: Option<(f32, f32)>,
     region_dragging: bool,
     region_index: usize,
-    region_exposure_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    region_feather_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    region_exposure_dragging: bool,
-    region_feather_dragging: bool,
-    beauty_smooth_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    beauty_smooth_dragging: bool,
-    beauty_whiten_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    beauty_whiten_dragging: bool,
-    beauty_tone_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    beauty_tone_dragging: bool,
-    beauty_blemish_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    beauty_blemish_dragging: bool,
-    face_slim_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    face_slim_dragging: bool,
-    face_eyes_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    face_eyes_dragging: bool,
-    face_nose_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    face_nose_dragging: bool,
-    face_chin_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
-    face_chin_dragging: bool,
     document_revision: u64,
     status_message: Option<String>,
     window_title: String,
@@ -237,6 +215,7 @@ impl App {
             Box::new(OpenAiClient::new()),
             Box::new(SessionToolExecutor::new(session.clone())),
         )));
+        let max_model_requests = settings::load_max_model_requests();
         {
             let mut controller = chat_controller
                 .lock()
@@ -244,6 +223,7 @@ impl App {
             controller.set_skills(initial_skills);
             controller.set_memory(initial_memory.clone());
             controller.set_history(initial_history);
+            controller.set_max_requests(max_model_requests);
         }
 
         let settings = settings::load();
@@ -260,6 +240,23 @@ impl App {
                     let weak = chat_weak.clone();
                     window.defer(cx, move |window, cx| {
                         let _ = weak.update(cx, |app, cx| app.send_chat(window, cx));
+                    });
+                },
+            );
+            input.set_palette(palette, cx);
+            input
+        });
+
+        let value_weak = app_weak.clone();
+        let value_edit_input = cx.new(|cx| {
+            let mut input = TextInput::new(
+                cx,
+                control_row::VALUE_INPUT_ID,
+                "数值",
+                move |window, cx| {
+                    let weak = value_weak.clone();
+                    window.defer(cx, move |_window, cx| {
+                        let _ = weak.update(cx, |app, cx| app.commit_value_edit(cx));
                     });
                 },
             );
@@ -317,6 +314,15 @@ impl App {
             &initial_memory,
             false,
             palette,
+            app_weak.clone(),
+        );
+        let ai_max_requests_input = make_ai_input(
+            cx,
+            "ai-max-requests-input",
+            "8",
+            &max_model_requests.to_string(),
+            false,
+            palette,
             app_weak,
         );
 
@@ -335,6 +341,8 @@ impl App {
             ai_model_input,
             ai_api_key_input,
             ai_memory_input,
+            ai_max_requests_input,
+            max_model_requests,
             model_settings,
             model_menu_open: false,
             ai_models: Vec::new(),
@@ -345,39 +353,18 @@ impl App {
             focus_handle: cx.focus_handle(),
             preview: preview::PreviewState::new(),
             preview_texture: None,
-            exposure_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            exposure_dragging: false,
             angle_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             angle_dragging: false,
             adjust_tab: adjust_bar::AdjustTab::Exposure,
-            wb_temperature_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            wb_temperature_dragging: false,
-            wb_tint_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            wb_tint_dragging: false,
-            levels_black_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            levels_black_dragging: false,
-            levels_white_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            levels_white_dragging: false,
-            levels_gamma_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            levels_gamma_dragging: false,
-            curve_shadows_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            curve_shadows_dragging: false,
-            curve_midtones_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            curve_midtones_dragging: false,
-            curve_highlights_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            curve_highlights_dragging: false,
-            detail_sharpen_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            detail_sharpen_dragging: false,
-            detail_denoise_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            detail_denoise_dragging: false,
-            cutout_tolerance_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            cutout_tolerance_dragging: false,
-            cutout_feather_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            cutout_feather_dragging: false,
-            tone_shadows_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            tone_shadows_dragging: false,
-            tone_highlights_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            tone_highlights_dragging: false,
+            slider_slots: SliderSlots::new(),
+            dragging_field: None,
+            value_edit_field: None,
+            value_edit_input,
+            sidebar_collapsed: false,
+            chat_collapsed: false,
+            chat_scroll: ScrollHandle::new(),
+            chat_steps_open: HashSet::new(),
+            turn_checkpoints: Vec::new(),
             crop_mode: false,
             crop_selection: None,
             crop_anchor: None,
@@ -392,26 +379,6 @@ impl App {
             region_anchor: None,
             region_dragging: false,
             region_index: 0,
-            region_exposure_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            region_feather_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            region_exposure_dragging: false,
-            region_feather_dragging: false,
-            beauty_smooth_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            beauty_smooth_dragging: false,
-            beauty_whiten_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            beauty_whiten_dragging: false,
-            beauty_tone_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            beauty_tone_dragging: false,
-            beauty_blemish_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            beauty_blemish_dragging: false,
-            face_slim_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            face_slim_dragging: false,
-            face_eyes_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            face_eyes_dragging: false,
-            face_nose_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            face_nose_dragging: false,
-            face_chin_slider_bounds: Rc::new(Cell::new(Bounds::default())),
-            face_chin_dragging: false,
             document_revision: 0,
             status_message: None,
             window_title: APP_NAME.to_string(),
@@ -452,6 +419,8 @@ impl App {
         let palette = self.effective_theme();
         self.chat_input
             .update(cx, |input, cx| input.set_palette(palette, cx));
+        self.value_edit_input
+            .update(cx, |input, cx| input.set_palette(palette, cx));
         self.ai_profile_name_input
             .update(cx, |input, cx| input.set_palette(palette, cx));
         self.ai_base_url_input
@@ -461,6 +430,8 @@ impl App {
         self.ai_api_key_input
             .update(cx, |input, cx| input.set_palette(palette, cx));
         self.ai_memory_input
+            .update(cx, |input, cx| input.set_palette(palette, cx));
+        self.ai_max_requests_input
             .update(cx, |input, cx| input.set_palette(palette, cx));
     }
 
@@ -509,6 +480,9 @@ impl App {
             .update(cx, |input, cx| input.set_value(&profile.model, cx));
         self.ai_api_key_input
             .update(cx, |input, cx| input.set_value(&profile.api_key, cx));
+        self.ai_max_requests_input.update(cx, |input, cx| {
+            input.set_value(&self.max_model_requests.to_string(), cx)
+        });
         self.ai_vision_enabled = profile.supports_vision;
     }
 
@@ -522,9 +496,8 @@ impl App {
 
     /// 重新解析生效配置并更新对话控制器。
     fn apply_effective_model_config(&self) {
-        let effective = settings::effective_model_config(&self.model_settings, |key| {
-            std::env::var_os(key)
-        });
+        let effective =
+            settings::effective_model_config(&self.model_settings, |key| std::env::var_os(key));
         self.chat_controller
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -591,7 +564,10 @@ impl App {
             cx.notify();
             return;
         }
-        let Some(active_id) = self.model_settings.active().map(|profile| profile.id.clone())
+        let Some(active_id) = self
+            .model_settings
+            .active()
+            .map(|profile| profile.id.clone())
         else {
             self.ai_save_status = Some(Err("至少保留一个模型档案".to_string()));
             cx.notify();
@@ -665,6 +641,25 @@ impl App {
     }
 
     pub(crate) fn save_ai_settings(&mut self, cx: &mut Context<Self>) {
+        let max_requests_text = self
+            .ai_max_requests_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let max_requests = match max_requests_text.parse::<usize>() {
+            Ok(value)
+                if (settings::MIN_MAX_MODEL_REQUESTS..=settings::MAX_MAX_MODEL_REQUESTS)
+                    .contains(&value) =>
+            {
+                value
+            }
+            _ => {
+                self.status_message = Some("模型请求上限需为 1–100 的整数".to_string());
+                cx.notify();
+                return;
+            }
+        };
         let draft = self.current_ai_draft(cx);
         let config = match draft.validate() {
             Ok(config) => config,
@@ -702,18 +697,28 @@ impl App {
         match settings::save_model_settings(&self.model_settings) {
             Ok(()) => {
                 self.apply_effective_model_config();
+                self.max_model_requests = max_requests;
                 self.reload_ai_inputs(cx);
+                self.chat_controller
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .set_max_requests(max_requests);
                 let notes = self.ai_memory_input.read(cx).value().trim().to_string();
-                match memory::save_memory(&notes) {
-                    Ok(()) => {
-                        self.chat_controller
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner())
-                            .set_memory(notes);
-                        self.ai_save_status = Some(Ok(()));
-                    }
+                match settings::save_max_model_requests(max_requests) {
+                    Ok(()) => match memory::save_memory(&notes) {
+                        Ok(()) => {
+                            self.chat_controller
+                                .lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .set_memory(notes);
+                            self.ai_save_status = Some(Ok(()));
+                        }
+                        Err(error) => {
+                            self.ai_save_status = Some(Err(format!("保存记忆失败：{error}")));
+                        }
+                    },
                     Err(error) => {
-                        self.ai_save_status = Some(Err(format!("保存记忆失败：{error}")));
+                        self.ai_save_status = Some(Err(format!("保存模型请求上限失败：{error}")));
                     }
                 }
             }
@@ -785,11 +790,13 @@ impl App {
         };
         [
             &self.chat_input,
+            &self.value_edit_input,
             &self.ai_profile_name_input,
             &self.ai_base_url_input,
             &self.ai_model_input,
             &self.ai_api_key_input,
             &self.ai_memory_input,
+            &self.ai_max_requests_input,
         ]
         .into_iter()
         .any(|input| input.read(cx).handle() == focused)
@@ -887,7 +894,8 @@ impl App {
             .as_ref()
             .and_then(|session| session.original().path.clone());
         let fallback_dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let (dir, name) = save_helpers::save_dialog_defaults(original_path.as_deref(), &fallback_dir);
+        let (dir, name) =
+            save_helpers::save_dialog_defaults(original_path.as_deref(), &fallback_dir);
         let prompt = cx.prompt_for_new_path(&dir, Some(&name));
         let session = Arc::clone(&self.session);
         cx.spawn_in(window, async move |this, cx| {
@@ -945,10 +953,26 @@ impl App {
             .chat_sessions
             .session_for(&self.chat_session_key)
             .is_none_or(|session| session.messages.is_empty());
+        if self.value_edit_field.is_some() {
+            self.commit_value_edit(cx);
+        }
+        // 在追加用户消息之前记录编辑状态快照，用于撤回该轮对话时回退图片修改。
+        let turn_index = self.chat.messages.len();
+        let checkpoint = self.lock_session().as_ref().map(EditSession::checkpoint);
+        if let Some(checkpoint) = checkpoint {
+            self.turn_checkpoints.push((turn_index, checkpoint));
+            if self.turn_checkpoints.len() > MAX_TURN_CHECKPOINTS {
+                let excess = self.turn_checkpoints.len() - MAX_TURN_CHECKPOINTS;
+                self.turn_checkpoints.drain(0..excess);
+            }
+        }
         self.chat.push_user(text.clone());
+        self.follow_chat_scroll();
         if first_message {
             let title = ChatSessions::auto_title(&text);
-            self.chat_sessions.ensure_session(&self.chat_session_key).title = title;
+            self.chat_sessions
+                .ensure_session(&self.chat_session_key)
+                .title = title;
         }
         self.write_chat_to_current_session();
         self.save_chat_sessions_best_effort();
@@ -987,11 +1011,14 @@ impl App {
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     let sent_image = image_url.is_some();
                     let outcome = guard
-                        .send_stream_with_image(
+                        .send_stream_with_image_events(
                             &text,
                             image_url.as_deref(),
                             &mut |delta| {
                                 let _ = tx.send(ChatStreamEvent::Delta(delta.to_string()));
+                            },
+                            &mut |delta| {
+                                let _ = tx.send(ChatStreamEvent::Reasoning(delta.to_string()));
                             },
                             &|| cancel.load(Ordering::SeqCst),
                         )
@@ -1013,6 +1040,19 @@ impl App {
                             if this
                                 .update_in(cx, |app, _window, cx| {
                                     app.chat.append_streaming(&delta);
+                                    app.follow_chat_scroll();
+                                    cx.notify();
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        ChatStreamEvent::Reasoning(delta) => {
+                            if this
+                                .update_in(cx, |app, _window, cx| {
+                                    app.chat.append_reasoning(&delta);
+                                    app.follow_chat_scroll();
                                     cx.notify();
                                 })
                                 .is_err()
@@ -1051,23 +1091,115 @@ impl App {
         let handle = self.chat_input.read(cx).handle();
         window.focus(&handle, cx);
         let _ = self.chat.take_streaming();
+        let reasoning = self.chat.take_reasoning();
+        let reasoning = if reasoning.trim().is_empty() {
+            None
+        } else {
+            Some(reasoning)
+        };
         match result {
-            Ok((text, steps)) => self.chat.push_assistant(text, steps),
+            Ok((text, steps)) => self
+                .chat
+                .push_assistant_with_reasoning(text, steps, reasoning),
             Err(error) => self.chat.push_system(error),
         }
         self.write_chat_to_current_session();
         self.save_chat_sessions_best_effort();
         self.sync_preview_from_session();
+        self.follow_chat_scroll();
         cx.notify();
     }
 
-    /// 把当前面板消息写回当前键对应的会话（只在消息非空时创建会话记录）。
-    fn write_chat_to_current_session(&mut self) {
-        if self.chat.messages.is_empty() {
+    /// 新消息到达时，若滚动位置本就靠近底部则自动滚到底部。
+    fn follow_chat_scroll(&self) {
+        let offset_y = -f32::from(self.chat_scroll.offset().y);
+        let viewport_height = f32::from(self.chat_scroll.bounds().size.height);
+        let content_height = f32::from(self.chat_scroll.max_offset().y) + viewport_height;
+        if chat::should_follow_scroll(offset_y, content_height, viewport_height) {
+            self.chat_scroll.scroll_to_bottom();
+        }
+    }
+
+    /// 复制指定消息的正文到系统剪贴板并提示状态栏。
+    pub(crate) fn copy_message(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(message) = self.chat.messages.get(index) else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(message.content.clone()));
+        self.status_message = Some("已复制消息内容".to_string());
+        cx.notify();
+    }
+
+    /// 展开/收起指定助手消息的工具调用与思考过程。
+    pub(crate) fn toggle_chat_steps(&mut self, index: usize, cx: &mut Context<Self>) {
+        if !self.chat_steps_open.remove(&index) {
+            self.chat_steps_open.insert(index);
+        }
+        cx.notify();
+    }
+
+    /// 撤回指定用户消息及其后的对话，并回退该轮期间的图片修改与撤销栈。
+    pub(crate) fn retract_turn(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.chat.is_busy {
             return;
         }
+        if self.chat.retract_at(index).is_none() {
+            return;
+        }
+        let checkpoint = self
+            .turn_checkpoints
+            .iter()
+            .position(|(turn, _)| *turn == index)
+            .map(|position| self.turn_checkpoints.remove(position));
+        self.turn_checkpoints.retain(|(turn, _)| *turn < index);
+        self.chat_steps_open.clear();
+        if let Some((_, checkpoint)) = checkpoint {
+            let mut guard = self.lock_session();
+            if let Some(session) = guard.as_mut() {
+                session.restore_checkpoint(checkpoint);
+            }
+        }
+        self.write_chat_to_current_session();
+        self.save_chat_sessions_best_effort();
+        let history = self
+            .chat_sessions
+            .session_for(&self.chat_session_key)
+            .map(|session| llm_history_from_session(&session.messages))
+            .unwrap_or_default();
+        self.chat_controller
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .set_history(history);
+        self.sync_preview_from_session();
+        self.status_message = Some("已撤回该轮对话与相关修改".to_string());
+        cx.notify();
+    }
+
+    /// 收折/展开左侧栏（收折前提交正在进行的数值编辑）。
+    pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        if self.value_edit_field.is_some() {
+            self.commit_value_edit(cx);
+        }
+        self.sidebar_collapsed = !self.sidebar_collapsed;
+        cx.notify();
+    }
+
+    /// 收折/展开右侧 AI 面板（收折前提交正在进行的数值编辑）。
+    pub(crate) fn toggle_chat(&mut self, cx: &mut Context<Self>) {
+        if self.value_edit_field.is_some() {
+            self.commit_value_edit(cx);
+        }
+        self.chat_collapsed = !self.chat_collapsed;
+        cx.notify();
+    }
+
+    /// 把当前面板消息写回当前键对应的会话（消息为空且尚无会话记录时不创建空会话）。
+    fn write_chat_to_current_session(&mut self) {
         let key = self.chat_session_key.clone();
         let messages = session_messages_from_chat(&self.chat.messages);
+        if messages.is_empty() && self.chat_sessions.session_for(&key).is_none() {
+            return;
+        }
         self.chat_sessions.ensure_session(&key).messages = messages;
     }
 
@@ -1082,6 +1214,9 @@ impl App {
         };
         self.chat.messages = messages;
         self.chat.streaming.clear();
+        self.chat.streaming_reasoning.clear();
+        self.turn_checkpoints.clear();
+        self.chat_steps_open.clear();
         self.chat_controller
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1107,32 +1242,8 @@ impl App {
         self.region_selection = None;
         self.region_anchor = None;
         self.region_dragging = false;
-        self.region_exposure_dragging = false;
-        self.region_feather_dragging = false;
         self.angle_dragging = false;
-        self.exposure_dragging = false;
-        self.wb_temperature_dragging = false;
-        self.wb_tint_dragging = false;
-        self.levels_black_dragging = false;
-        self.levels_white_dragging = false;
-        self.levels_gamma_dragging = false;
-        self.curve_shadows_dragging = false;
-        self.curve_midtones_dragging = false;
-        self.curve_highlights_dragging = false;
-        self.detail_sharpen_dragging = false;
-        self.detail_denoise_dragging = false;
-        self.cutout_tolerance_dragging = false;
-        self.cutout_feather_dragging = false;
-        self.tone_shadows_dragging = false;
-        self.tone_highlights_dragging = false;
-        self.beauty_smooth_dragging = false;
-        self.beauty_whiten_dragging = false;
-        self.beauty_tone_dragging = false;
-        self.beauty_blemish_dragging = false;
-        self.face_slim_dragging = false;
-        self.face_eyes_dragging = false;
-        self.face_nose_dragging = false;
-        self.face_chin_dragging = false;
+        self.dragging_field = None;
         self.reset_sidebar_after_mode_exit();
     }
 
@@ -1155,6 +1266,9 @@ impl App {
         category: SidebarCategory,
         cx: &mut Context<Self>,
     ) {
+        if self.value_edit_field.is_some() {
+            self.commit_value_edit(cx);
+        }
         match category {
             SidebarCategory::Crop => {
                 self.enter_crop_mode(cx);
@@ -1271,7 +1385,12 @@ impl App {
         .detach();
     }
 
-    fn finish_open(&mut self, result: Result<ImageDocument>, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_open(
+        &mut self,
+        result: Result<ImageDocument>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         match result {
             Ok(document) => {
                 let key = document
@@ -1292,31 +1411,8 @@ impl App {
                     .image
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
-                self.exposure_dragging = false;
                 self.angle_dragging = false;
                 self.adjust_tab = adjust_bar::AdjustTab::Exposure;
-                self.wb_temperature_dragging = false;
-                self.wb_tint_dragging = false;
-                self.levels_black_dragging = false;
-                self.levels_white_dragging = false;
-                self.levels_gamma_dragging = false;
-                self.curve_shadows_dragging = false;
-                self.curve_midtones_dragging = false;
-                self.curve_highlights_dragging = false;
-                self.detail_sharpen_dragging = false;
-                self.detail_denoise_dragging = false;
-                self.cutout_tolerance_dragging = false;
-                self.cutout_feather_dragging = false;
-                self.tone_shadows_dragging = false;
-                self.tone_highlights_dragging = false;
-                self.beauty_smooth_dragging = false;
-                self.beauty_whiten_dragging = false;
-                self.beauty_tone_dragging = false;
-                self.beauty_blemish_dragging = false;
-                self.face_slim_dragging = false;
-                self.face_eyes_dragging = false;
-                self.face_nose_dragging = false;
-                self.face_chin_dragging = false;
                 self.crop_mode = false;
                 self.crop_selection = None;
                 self.crop_anchor = None;
@@ -1331,8 +1427,6 @@ impl App {
                 self.region_anchor = None;
                 self.region_dragging = false;
                 self.region_index = 0;
-                self.region_exposure_dragging = false;
-                self.region_feather_dragging = false;
                 self.document_revision = self.document_revision.wrapping_add(1);
                 self.preview.reset_view();
                 if let Some(old) = self.preview_texture.take() {
@@ -1373,7 +1467,7 @@ impl App {
     }
 
     pub(crate) fn reset_exposure(&mut self, cx: &mut Context<Self>) {
-        self.exposure_dragging = false;
+        self.dragging_field = None;
         self.set_exposure(0.0, cx);
     }
 
@@ -1420,10 +1514,7 @@ impl App {
     }
 
     pub(crate) fn rotate_by(&mut self, delta: f32, cx: &mut Context<Self>) {
-        let Some(current) = self
-            .session_params()
-            .map(|params| params.rotation_degrees)
-        else {
+        let Some(current) = self.session_params().map(|params| params.rotation_degrees) else {
             return;
         };
         self.set_rotation_degrees(current + delta, cx);
@@ -1536,12 +1627,8 @@ impl App {
             let Some(session) = guard.as_mut() else {
                 return;
             };
-            let region = EraseRegion::new(
-                selection.x,
-                selection.y,
-                selection.width,
-                selection.height,
-            );
+            let region =
+                EraseRegion::new(selection.x, selection.y, selection.width, selection.height);
             match session.set_erase(Some(region)) {
                 Ok(()) => Ok(session.render()),
                 Err(error) => Err(format!("擦除失败：{error}")),
@@ -1839,54 +1926,362 @@ impl App {
         }
     }
 
-    pub(crate) fn on_exposure_slider_mouse_down(
+    /// 读取指定参数字段的当前值（无会话时为默认值）。
+    fn field_value(&self, field: ValueField) -> f32 {
+        let Some(params) = self.session_params() else {
+            return 0.0;
+        };
+        let layer = params.regions[self.region_index.min(MAX_REGION_LAYERS - 1)];
+        match field {
+            ValueField::Exposure => params.exposure_ev,
+            ValueField::Temperature => params.temperature_k,
+            ValueField::Tint => params.tint,
+            ValueField::LevelsBlack => params.levels.black_point,
+            ValueField::LevelsWhite => params.levels.white_point,
+            ValueField::LevelsGamma => params.levels.gamma,
+            ValueField::CurveShadows => params.curve.shadows,
+            ValueField::CurveMidtones => params.curve.midtones,
+            ValueField::CurveHighlights => params.curve.highlights,
+            ValueField::DetailSharpen => params.detail.sharpen_amount,
+            ValueField::DetailDenoise => params.detail.denoise_strength,
+            ValueField::CutoutTolerance => params.cutout.tolerance,
+            ValueField::CutoutFeather => params.cutout.feather,
+            ValueField::ToneShadows => params.tone.shadows,
+            ValueField::ToneHighlights => params.tone.highlights,
+            ValueField::RegionExposure => layer.exposure_ev,
+            ValueField::RegionFeather => layer.feather,
+            ValueField::BeautySmooth => params.beauty.smooth,
+            ValueField::BeautyWhiten => params.beauty.whiten,
+            ValueField::BeautyTone => params.beauty.tone,
+            ValueField::BeautyBlemish => params.beauty.blemish,
+            ValueField::FaceSlim => params.face_shape.slim_face,
+            ValueField::FaceEyes => params.face_shape.big_eyes,
+            ValueField::FaceNose => params.face_shape.slim_nose,
+            ValueField::FaceChin => params.face_shape.chin,
+        }
+    }
+
+    /// 把滑块位置比例换算为该字段的实际参数值（与各 bar 的纯函数一致）。
+    fn value_from_fraction(field: ValueField, fraction: f32) -> f32 {
+        match field {
+            ValueField::Exposure => adjust_bar::ev_from_fraction(fraction),
+            ValueField::Temperature => white_balance_bar::temperature_from_fraction(fraction),
+            ValueField::Tint => white_balance_bar::tint_from_fraction(fraction),
+            ValueField::LevelsBlack => levels_bar::black_from_fraction(fraction),
+            ValueField::LevelsWhite => levels_bar::white_from_fraction(fraction),
+            ValueField::LevelsGamma => levels_bar::gamma_from_fraction(fraction),
+            ValueField::CurveShadows | ValueField::CurveMidtones | ValueField::CurveHighlights => {
+                curve_bar::curve_value_from_fraction(fraction)
+            }
+            ValueField::DetailSharpen => detail_bar::sharpen_from_fraction(fraction),
+            ValueField::DetailDenoise => detail_bar::denoise_from_fraction(fraction),
+            ValueField::CutoutTolerance => cutout_bar::tolerance_from_fraction(fraction),
+            ValueField::CutoutFeather => cutout_bar::feather_from_fraction(fraction),
+            ValueField::ToneShadows | ValueField::ToneHighlights => {
+                tone_bar::tone_from_fraction(fraction)
+            }
+            ValueField::RegionExposure => region_bar::region_exposure_from_fraction(fraction),
+            ValueField::RegionFeather => region_bar::region_feather_from_fraction(fraction),
+            ValueField::BeautySmooth | ValueField::BeautyWhiten | ValueField::BeautyBlemish => {
+                beauty_bar::beauty_from_fraction(fraction)
+            }
+            ValueField::BeautyTone => beauty_bar::tone_from_fraction(fraction),
+            ValueField::FaceSlim | ValueField::FaceEyes | ValueField::FaceNose => {
+                face_shape_bar::unit_from_fraction(fraction)
+            }
+            ValueField::FaceChin => face_shape_bar::chin_from_fraction(fraction),
+        }
+    }
+
+    /// 把参数值写入编辑会话：复用各页签既有的 `set_*` 入口（历史与预览刷新一致）。
+    pub(crate) fn apply_field(&mut self, field: ValueField, value: f32, cx: &mut Context<Self>) {
+        let Some(params) = self.session_params() else {
+            return;
+        };
+        let layer = params.regions[self.region_index.min(MAX_REGION_LAYERS - 1)];
+        match field {
+            ValueField::Exposure => self.set_exposure(value, cx),
+            ValueField::Temperature => self.set_white_balance(value, params.tint, cx),
+            ValueField::Tint => self.set_white_balance(params.temperature_k, value, cx),
+            ValueField::LevelsBlack => self.set_levels(
+                Levels {
+                    black_point: value,
+                    ..params.levels
+                },
+                cx,
+            ),
+            ValueField::LevelsWhite => self.set_levels(
+                Levels {
+                    white_point: value,
+                    ..params.levels
+                },
+                cx,
+            ),
+            ValueField::LevelsGamma => self.set_levels(
+                Levels {
+                    gamma: value,
+                    ..params.levels
+                },
+                cx,
+            ),
+            ValueField::CurveShadows => self.set_curve(
+                Curve {
+                    shadows: value,
+                    ..params.curve
+                },
+                cx,
+            ),
+            ValueField::CurveMidtones => self.set_curve(
+                Curve {
+                    midtones: value,
+                    ..params.curve
+                },
+                cx,
+            ),
+            ValueField::CurveHighlights => self.set_curve(
+                Curve {
+                    highlights: value,
+                    ..params.curve
+                },
+                cx,
+            ),
+            ValueField::DetailSharpen => self.set_detail(
+                Detail {
+                    sharpen_amount: value,
+                    ..params.detail
+                },
+                cx,
+            ),
+            ValueField::DetailDenoise => self.set_detail(
+                Detail {
+                    denoise_strength: value,
+                    ..params.detail
+                },
+                cx,
+            ),
+            ValueField::CutoutTolerance => self.set_cutout(
+                Cutout {
+                    tolerance: value,
+                    ..params.cutout
+                },
+                cx,
+            ),
+            ValueField::CutoutFeather => self.set_cutout(
+                Cutout {
+                    feather: value,
+                    ..params.cutout
+                },
+                cx,
+            ),
+            ValueField::ToneShadows => self.set_tone_mapping(
+                ToneMapping {
+                    shadows: value,
+                    ..params.tone
+                },
+                cx,
+            ),
+            ValueField::ToneHighlights => self.set_tone_mapping(
+                ToneMapping {
+                    highlights: value,
+                    ..params.tone
+                },
+                cx,
+            ),
+            ValueField::RegionExposure => self.set_region_layer(
+                RegionLayer {
+                    exposure_ev: value,
+                    ..layer
+                },
+                cx,
+            ),
+            ValueField::RegionFeather => self.set_region_layer(
+                RegionLayer {
+                    feather: value,
+                    ..layer
+                },
+                cx,
+            ),
+            ValueField::BeautySmooth => self.set_beauty(
+                SkinBeauty {
+                    smooth: value,
+                    ..params.beauty
+                },
+                cx,
+            ),
+            ValueField::BeautyWhiten => self.set_beauty(
+                SkinBeauty {
+                    whiten: value,
+                    ..params.beauty
+                },
+                cx,
+            ),
+            ValueField::BeautyTone => self.set_beauty(
+                SkinBeauty {
+                    tone: value,
+                    ..params.beauty
+                },
+                cx,
+            ),
+            ValueField::BeautyBlemish => self.set_beauty(
+                SkinBeauty {
+                    blemish: value,
+                    ..params.beauty
+                },
+                cx,
+            ),
+            ValueField::FaceSlim => self.set_face_shape(
+                FaceShape {
+                    slim_face: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::FaceEyes => self.set_face_shape(
+                FaceShape {
+                    big_eyes: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::FaceNose => self.set_face_shape(
+                FaceShape {
+                    slim_nose: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::FaceChin => self.set_face_shape(
+                FaceShape {
+                    chin: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+        }
+    }
+
+    /// 点击/拖动某字段的滑块：先提交进行中的数值编辑，再按轨道 bounds 换算并应用。
+    pub(crate) fn on_field_slider_mouse_down(
         &mut self,
+        field: ValueField,
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
         if !self.has_session() {
             return;
         }
-        if event.click_count >= 2 {
-            self.reset_exposure(cx);
-            return;
+        if self.value_edit_field.is_some() {
+            self.commit_value_edit(cx);
         }
-        self.exposure_dragging = true;
+        // 双击滑块轨道复位（与旧行为一致：曝光归零、色温回中性、色调回零）。
+        if event.click_count >= 2 {
+            let reset = match field {
+                ValueField::Exposure => Some(0.0),
+                ValueField::Temperature => Some(white_balance_bar::TEMPERATURE_NEUTRAL_K),
+                ValueField::Tint => Some(0.0),
+                _ => None,
+            };
+            if let Some(value) = reset {
+                self.dragging_field = None;
+                self.apply_field(field, value, cx);
+                return;
+            }
+        }
+        self.dragging_field = Some(field);
         self.begin_session_interaction();
-        let ev = adjust_bar::ev_at_position(self.exposure_slider_bounds.get(), event.position.x);
-        self.set_exposure(ev, cx);
+        let bounds = self.slider_slots.get(field).get();
+        let fraction = control_row::fraction_in_bounds(bounds, event.position.x);
+        let value = Self::value_from_fraction(field, fraction);
+        self.apply_field(field, value, cx);
     }
 
-    pub(crate) fn on_exposure_mouse_move(
+    /// 滑块拖动中的鼠标移动：保持字段不变，按轨道 bounds 更新参数。
+    pub(crate) fn on_field_mouse_move(
         &mut self,
         event: &MouseMoveEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.exposure_dragging {
+        let Some(field) = self.dragging_field else {
             return;
-        }
+        };
         if !event.dragging() {
-            self.exposure_dragging = false;
+            self.dragging_field = None;
             self.end_session_interaction();
             return;
         }
-        let ev = adjust_bar::ev_at_position(self.exposure_slider_bounds.get(), event.position.x);
-        self.set_exposure(ev, cx);
+        let bounds = self.slider_slots.get(field).get();
+        let fraction = control_row::fraction_in_bounds(bounds, event.position.x);
+        let value = Self::value_from_fraction(field, fraction);
+        self.apply_field(field, value, cx);
     }
 
-    pub(crate) fn on_exposure_mouse_up(
+    /// 松开鼠标：结束滑块拖动并提交一条交互历史。
+    pub(crate) fn on_field_mouse_up(
         &mut self,
         _event: &MouseUpEvent,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) {
-        self.exposure_dragging = false;
-        self.end_session_interaction();
+        if self.dragging_field.take().is_some() {
+            self.end_session_interaction();
+        }
+    }
+
+    /// 进入某字段的手动数值编辑态：预填纯数字并全选聚焦。
+    pub(crate) fn begin_value_edit(
+        &mut self,
+        field: ValueField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.value_edit_field == Some(field) {
+            let handle = self.value_edit_input.read(cx).handle();
+            window.focus(&handle, cx);
+            return;
+        }
+        if self.value_edit_field.is_some() {
+            self.commit_value_edit(cx);
+        }
+        let text = control_row::number_input_text(field, self.field_value(field));
+        self.value_edit_input.update(cx, |input, cx| {
+            input.set_value(&text, cx);
+            input.select_all(cx);
+        });
+        self.value_edit_field = Some(field);
+        let handle = self.value_edit_input.read(cx).handle();
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// 提交手动输入的数值：合法则走对应 setter 并进历史，非法时在状态栏提示。
+    pub(crate) fn commit_value_edit(&mut self, cx: &mut Context<Self>) {
+        let Some(field) = self.value_edit_field.take() else {
+            return;
+        };
+        let text = self.value_edit_input.read(cx).value().to_string();
+        let (min, max, step) = control_row::value_range(field);
+        match control_row::parse_number(&text, min, max, step) {
+            Some(value) => self.apply_field(field, value, cx),
+            None => {
+                self.status_message = Some(control_row::value_hint_text(field));
+                cx.notify();
+            }
+        }
+    }
+
+    /// 取消手动输入，不改变当前参数值。
+    pub(crate) fn cancel_value_edit(&mut self, cx: &mut Context<Self>) {
+        if self.value_edit_field.take().is_some() {
+            cx.notify();
+        }
     }
 
     /// 切换调整栏页签（不修改任何编辑参数）。
     pub(crate) fn set_adjust_tab(&mut self, tab: adjust_bar::AdjustTab, cx: &mut Context<Self>) {
+        if self.value_edit_field.is_some() {
+            self.commit_value_edit(cx);
+        }
         if self.adjust_tab == tab {
             return;
         }
@@ -1963,8 +2358,6 @@ impl App {
     }
 
     pub(crate) fn reset_white_balance(&mut self, cx: &mut Context<Self>) {
-        self.wb_temperature_dragging = false;
-        self.wb_tint_dragging = false;
         self.set_white_balance(6500.0, 0.0, cx);
     }
 
@@ -1995,118 +2388,6 @@ impl App {
                 cx.notify();
             }
         }
-    }
-
-    pub(crate) fn on_temperature_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        if event.click_count >= 2 {
-            self.wb_temperature_dragging = false;
-            self.set_white_balance(6500.0, current.tint, cx);
-            return;
-        }
-        self.wb_temperature_dragging = true;
-        self.begin_session_interaction();
-        let temperature = white_balance_bar::temperature_at_position(
-            self.wb_temperature_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_white_balance(temperature, current.tint, cx);
-    }
-
-    pub(crate) fn on_wb_temperature_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.wb_temperature_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.wb_temperature_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let temperature = white_balance_bar::temperature_at_position(
-            self.wb_temperature_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_white_balance(temperature, current.tint, cx);
-    }
-
-    pub(crate) fn on_wb_temperature_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.wb_temperature_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_tint_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        if event.click_count >= 2 {
-            self.wb_tint_dragging = false;
-            self.set_white_balance(current.temperature_k, 0.0, cx);
-            return;
-        }
-        self.wb_tint_dragging = true;
-        self.begin_session_interaction();
-        let tint = white_balance_bar::tint_at_position(
-            self.wb_tint_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_white_balance(current.temperature_k, tint, cx);
-    }
-
-    pub(crate) fn on_wb_tint_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.wb_tint_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.wb_tint_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let tint = white_balance_bar::tint_at_position(
-            self.wb_tint_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_white_balance(current.temperature_k, tint, cx);
-    }
-
-    pub(crate) fn on_wb_tint_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.wb_tint_dragging = false;
-        self.end_session_interaction();
     }
 
     /// 把色阶参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
@@ -2142,9 +2423,6 @@ impl App {
 
     /// 重置色阶为默认参数并刷新预览；无变化时也刷新界面。
     pub(crate) fn reset_levels(&mut self, cx: &mut Context<Self>) {
-        self.levels_black_dragging = false;
-        self.levels_white_dragging = false;
-        self.levels_gamma_dragging = false;
         let outcome: std::result::Result<Option<ImageDocument>, String> = {
             let mut guard = self.lock_session();
             let Some(session) = guard.as_mut() else {
@@ -2203,198 +2481,6 @@ impl App {
         }
     }
 
-    pub(crate) fn on_levels_black_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.levels_black_dragging = true;
-        self.begin_session_interaction();
-        let black_point = levels_bar::black_at_position(
-            self.levels_black_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_levels(
-            Levels {
-                black_point,
-                ..current.levels
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_levels_black_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.levels_black_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.levels_black_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let black_point = levels_bar::black_at_position(
-            self.levels_black_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_levels(
-            Levels {
-                black_point,
-                ..current.levels
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_levels_black_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.levels_black_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_levels_white_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.levels_white_dragging = true;
-        self.begin_session_interaction();
-        let white_point = levels_bar::white_at_position(
-            self.levels_white_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_levels(
-            Levels {
-                white_point,
-                ..current.levels
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_levels_white_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.levels_white_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.levels_white_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let white_point = levels_bar::white_at_position(
-            self.levels_white_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_levels(
-            Levels {
-                white_point,
-                ..current.levels
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_levels_white_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.levels_white_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_levels_gamma_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.levels_gamma_dragging = true;
-        self.begin_session_interaction();
-        let gamma = levels_bar::gamma_at_position(
-            self.levels_gamma_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_levels(
-            Levels {
-                gamma,
-                ..current.levels
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_levels_gamma_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.levels_gamma_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.levels_gamma_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let gamma = levels_bar::gamma_at_position(
-            self.levels_gamma_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_levels(
-            Levels {
-                gamma,
-                ..current.levels
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_levels_gamma_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.levels_gamma_dragging = false;
-        self.end_session_interaction();
-    }
-
     /// 把细节参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
     pub(crate) fn set_detail(&mut self, detail: Detail, cx: &mut Context<Self>) {
         let outcome: std::result::Result<ImageDocument, String> = {
@@ -2428,8 +2514,6 @@ impl App {
 
     /// 重置细节为默认参数并刷新预览；无变化时也刷新界面。
     pub(crate) fn reset_detail(&mut self, cx: &mut Context<Self>) {
-        self.detail_sharpen_dragging = false;
-        self.detail_denoise_dragging = false;
         let outcome: std::result::Result<Option<ImageDocument>, String> = {
             let mut guard = self.lock_session();
             let Some(session) = guard.as_mut() else {
@@ -2457,134 +2541,6 @@ impl App {
                 cx.notify();
             }
         }
-    }
-
-    pub(crate) fn on_detail_sharpen_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.detail_sharpen_dragging = true;
-        self.begin_session_interaction();
-        let sharpen_amount = detail_bar::sharpen_at_position(
-            self.detail_sharpen_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_detail(
-            Detail {
-                sharpen_amount,
-                ..current.detail
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_detail_sharpen_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.detail_sharpen_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.detail_sharpen_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let sharpen_amount = detail_bar::sharpen_at_position(
-            self.detail_sharpen_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_detail(
-            Detail {
-                sharpen_amount,
-                ..current.detail
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_detail_sharpen_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.detail_sharpen_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_detail_denoise_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.detail_denoise_dragging = true;
-        self.begin_session_interaction();
-        let denoise_strength = detail_bar::denoise_at_position(
-            self.detail_denoise_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_detail(
-            Detail {
-                denoise_strength,
-                ..current.detail
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_detail_denoise_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.detail_denoise_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.detail_denoise_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let denoise_strength = detail_bar::denoise_at_position(
-            self.detail_denoise_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_detail(
-            Detail {
-                denoise_strength,
-                ..current.detail
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_detail_denoise_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.detail_denoise_dragging = false;
-        self.end_session_interaction();
     }
 
     /// 把抠图参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
@@ -2634,8 +2590,6 @@ impl App {
 
     /// 重置抠图为默认参数并刷新预览；无变化时也刷新界面。
     pub(crate) fn reset_cutout(&mut self, cx: &mut Context<Self>) {
-        self.cutout_tolerance_dragging = false;
-        self.cutout_feather_dragging = false;
         let outcome: std::result::Result<Option<ImageDocument>, String> = {
             let mut guard = self.lock_session();
             let Some(session) = guard.as_mut() else {
@@ -2663,134 +2617,6 @@ impl App {
                 cx.notify();
             }
         }
-    }
-
-    pub(crate) fn on_cutout_tolerance_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.cutout_tolerance_dragging = true;
-        self.begin_session_interaction();
-        let tolerance = cutout_bar::tolerance_at_position(
-            self.cutout_tolerance_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_cutout(
-            Cutout {
-                tolerance,
-                ..current.cutout
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_cutout_tolerance_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.cutout_tolerance_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.cutout_tolerance_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let tolerance = cutout_bar::tolerance_at_position(
-            self.cutout_tolerance_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_cutout(
-            Cutout {
-                tolerance,
-                ..current.cutout
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_cutout_tolerance_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.cutout_tolerance_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_cutout_feather_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.cutout_feather_dragging = true;
-        self.begin_session_interaction();
-        let feather = cutout_bar::feather_at_position(
-            self.cutout_feather_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_cutout(
-            Cutout {
-                feather,
-                ..current.cutout
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_cutout_feather_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.cutout_feather_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.cutout_feather_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let feather = cutout_bar::feather_at_position(
-            self.cutout_feather_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_cutout(
-            Cutout {
-                feather,
-                ..current.cutout
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_cutout_feather_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.cutout_feather_dragging = false;
-        self.end_session_interaction();
     }
 
     /// 把影调参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
@@ -2826,8 +2652,6 @@ impl App {
 
     /// 重置影调为默认参数并刷新预览；无变化时也刷新界面。
     pub(crate) fn reset_tone_mapping(&mut self, cx: &mut Context<Self>) {
-        self.tone_shadows_dragging = false;
-        self.tone_highlights_dragging = false;
         let outcome: std::result::Result<Option<ImageDocument>, String> = {
             let mut guard = self.lock_session();
             let Some(session) = guard.as_mut() else {
@@ -2855,246 +2679,6 @@ impl App {
                 cx.notify();
             }
         }
-    }
-
-    pub(crate) fn on_tone_shadows_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.tone_shadows_dragging = true;
-        self.begin_session_interaction();
-        let shadows = tone_bar::tone_at_position(
-            self.tone_shadows_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_tone_mapping(
-            ToneMapping {
-                shadows,
-                ..current.tone
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_tone_shadows_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.tone_shadows_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.tone_shadows_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let shadows = tone_bar::tone_at_position(
-            self.tone_shadows_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_tone_mapping(
-            ToneMapping {
-                shadows,
-                ..current.tone
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_tone_shadows_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.tone_shadows_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_tone_highlights_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.tone_highlights_dragging = true;
-        self.begin_session_interaction();
-        let highlights = tone_bar::tone_at_position(
-            self.tone_highlights_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_tone_mapping(
-            ToneMapping {
-                highlights,
-                ..current.tone
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_tone_highlights_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.tone_highlights_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.tone_highlights_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let highlights = tone_bar::tone_at_position(
-            self.tone_highlights_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_tone_mapping(
-            ToneMapping {
-                highlights,
-                ..current.tone
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_tone_highlights_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.tone_highlights_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_region_exposure_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let index = self.region_index.min(MAX_REGION_LAYERS - 1);
-        let layer = current.regions[index];
-        self.region_exposure_dragging = true;
-        self.begin_session_interaction();
-        let exposure_ev = region_bar::region_exposure_at_position(
-            self.region_exposure_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_region_layer(RegionLayer { exposure_ev, ..layer }, cx);
-    }
-
-    pub(crate) fn on_region_exposure_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.region_exposure_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.region_exposure_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let index = self.region_index.min(MAX_REGION_LAYERS - 1);
-        let layer = current.regions[index];
-        let exposure_ev = region_bar::region_exposure_at_position(
-            self.region_exposure_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_region_layer(RegionLayer { exposure_ev, ..layer }, cx);
-    }
-
-    pub(crate) fn on_region_exposure_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.region_exposure_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_region_feather_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let index = self.region_index.min(MAX_REGION_LAYERS - 1);
-        let layer = current.regions[index];
-        self.region_feather_dragging = true;
-        self.begin_session_interaction();
-        let feather = region_bar::region_feather_at_position(
-            self.region_feather_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_region_layer(RegionLayer { feather, ..layer }, cx);
-    }
-
-    pub(crate) fn on_region_feather_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.region_feather_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.region_feather_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let index = self.region_index.min(MAX_REGION_LAYERS - 1);
-        let layer = current.regions[index];
-        let feather = region_bar::region_feather_at_position(
-            self.region_feather_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_region_layer(RegionLayer { feather, ..layer }, cx);
-    }
-
-    pub(crate) fn on_region_feather_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.region_feather_dragging = false;
-        self.end_session_interaction();
     }
 
     /// 把美颜参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
@@ -3130,10 +2714,6 @@ impl App {
 
     /// 重置美颜参数为默认值并刷新预览；无变化时也刷新界面。
     pub(crate) fn reset_beauty(&mut self, cx: &mut Context<Self>) {
-        self.beauty_smooth_dragging = false;
-        self.beauty_whiten_dragging = false;
-        self.beauty_tone_dragging = false;
-        self.beauty_blemish_dragging = false;
         let outcome: std::result::Result<Option<ImageDocument>, String> = {
             let mut guard = self.lock_session();
             let Some(session) = guard.as_mut() else {
@@ -3203,262 +2783,6 @@ impl App {
         }
     }
 
-    pub(crate) fn on_beauty_smooth_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.beauty_smooth_dragging = true;
-        self.begin_session_interaction();
-        let smooth = beauty_bar::beauty_at_position(
-            self.beauty_smooth_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_beauty(
-            SkinBeauty {
-                smooth,
-                ..current.beauty
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_beauty_smooth_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.beauty_smooth_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.beauty_smooth_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let smooth = beauty_bar::beauty_at_position(
-            self.beauty_smooth_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_beauty(
-            SkinBeauty {
-                smooth,
-                ..current.beauty
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_beauty_smooth_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.beauty_smooth_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_beauty_whiten_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.beauty_whiten_dragging = true;
-        self.begin_session_interaction();
-        let whiten = beauty_bar::beauty_at_position(
-            self.beauty_whiten_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_beauty(
-            SkinBeauty {
-                whiten,
-                ..current.beauty
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_beauty_whiten_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.beauty_whiten_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.beauty_whiten_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let whiten = beauty_bar::beauty_at_position(
-            self.beauty_whiten_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_beauty(
-            SkinBeauty {
-                whiten,
-                ..current.beauty
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_beauty_whiten_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.beauty_whiten_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_beauty_tone_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.beauty_tone_dragging = true;
-        self.begin_session_interaction();
-        let tone = beauty_bar::tone_at_position(
-            self.beauty_tone_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_beauty(
-            SkinBeauty {
-                tone,
-                ..current.beauty
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_beauty_tone_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.beauty_tone_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.beauty_tone_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let tone = beauty_bar::tone_at_position(
-            self.beauty_tone_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_beauty(
-            SkinBeauty {
-                tone,
-                ..current.beauty
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_beauty_tone_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.beauty_tone_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_beauty_blemish_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.beauty_blemish_dragging = true;
-        self.begin_session_interaction();
-        let blemish = beauty_bar::beauty_at_position(
-            self.beauty_blemish_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_beauty(
-            SkinBeauty {
-                blemish,
-                ..current.beauty
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_beauty_blemish_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.beauty_blemish_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.beauty_blemish_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let blemish = beauty_bar::beauty_at_position(
-            self.beauty_blemish_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_beauty(
-            SkinBeauty {
-                blemish,
-                ..current.beauty
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_beauty_blemish_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.beauty_blemish_dragging = false;
-        self.end_session_interaction();
-    }
-
     /// 把脸型参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
     pub(crate) fn set_face_shape(&mut self, shape: FaceShape, cx: &mut Context<Self>) {
         let outcome: std::result::Result<ImageDocument, String> = {
@@ -3492,10 +2816,6 @@ impl App {
 
     /// 重置脸型参数为默认值并刷新预览；无变化时也刷新界面。
     pub(crate) fn reset_face_shape(&mut self, cx: &mut Context<Self>) {
-        self.face_slim_dragging = false;
-        self.face_eyes_dragging = false;
-        self.face_nose_dragging = false;
-        self.face_chin_dragging = false;
         let outcome: std::result::Result<Option<ImageDocument>, String> = {
             let mut guard = self.lock_session();
             let Some(session) = guard.as_mut() else {
@@ -3527,262 +2847,6 @@ impl App {
                 cx.notify();
             }
         }
-    }
-
-    pub(crate) fn on_face_slim_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.face_slim_dragging = true;
-        self.begin_session_interaction();
-        let slim_face = face_shape_bar::unit_at_position(
-            self.face_slim_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_face_shape(
-            FaceShape {
-                slim_face,
-                ..current.face_shape
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_face_slim_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.face_slim_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.face_slim_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let slim_face = face_shape_bar::unit_at_position(
-            self.face_slim_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_face_shape(
-            FaceShape {
-                slim_face,
-                ..current.face_shape
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_face_slim_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.face_slim_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_face_eyes_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.face_eyes_dragging = true;
-        self.begin_session_interaction();
-        let big_eyes = face_shape_bar::unit_at_position(
-            self.face_eyes_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_face_shape(
-            FaceShape {
-                big_eyes,
-                ..current.face_shape
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_face_eyes_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.face_eyes_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.face_eyes_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let big_eyes = face_shape_bar::unit_at_position(
-            self.face_eyes_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_face_shape(
-            FaceShape {
-                big_eyes,
-                ..current.face_shape
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_face_eyes_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.face_eyes_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_face_nose_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.face_nose_dragging = true;
-        self.begin_session_interaction();
-        let slim_nose = face_shape_bar::unit_at_position(
-            self.face_nose_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_face_shape(
-            FaceShape {
-                slim_nose,
-                ..current.face_shape
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_face_nose_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.face_nose_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.face_nose_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let slim_nose = face_shape_bar::unit_at_position(
-            self.face_nose_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_face_shape(
-            FaceShape {
-                slim_nose,
-                ..current.face_shape
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_face_nose_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.face_nose_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_face_chin_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.face_chin_dragging = true;
-        self.begin_session_interaction();
-        let chin = face_shape_bar::chin_at_position(
-            self.face_chin_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_face_shape(
-            FaceShape {
-                chin,
-                ..current.face_shape
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_face_chin_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.face_chin_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.face_chin_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let chin = face_shape_bar::chin_at_position(
-            self.face_chin_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_face_shape(
-            FaceShape {
-                chin,
-                ..current.face_shape
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_face_chin_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.face_chin_dragging = false;
-        self.end_session_interaction();
     }
 
     /// 把曲线参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
@@ -3818,9 +2882,6 @@ impl App {
 
     /// 重置曲线为默认参数并刷新预览；无变化时也刷新界面。
     pub(crate) fn reset_curve(&mut self, cx: &mut Context<Self>) {
-        self.curve_shadows_dragging = false;
-        self.curve_midtones_dragging = false;
-        self.curve_highlights_dragging = false;
         let outcome: std::result::Result<Option<ImageDocument>, String> = {
             let mut guard = self.lock_session();
             let Some(session) = guard.as_mut() else {
@@ -3850,199 +2911,12 @@ impl App {
         }
     }
 
-    pub(crate) fn on_curve_shadows_slider_mouse_down(
+    fn on_canvas_scroll(
         &mut self,
-        event: &MouseDownEvent,
+        event: &ScrollEvent,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.curve_shadows_dragging = true;
-        self.begin_session_interaction();
-        let shadows = curve_bar::value_at_position(
-            self.curve_shadows_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_curve(
-            Curve {
-                shadows,
-                ..current.curve
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_curve_shadows_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.curve_shadows_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.curve_shadows_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let shadows = curve_bar::value_at_position(
-            self.curve_shadows_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_curve(
-            Curve {
-                shadows,
-                ..current.curve
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_curve_shadows_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.curve_shadows_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_curve_midtones_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.curve_midtones_dragging = true;
-        self.begin_session_interaction();
-        let midtones = curve_bar::value_at_position(
-            self.curve_midtones_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_curve(
-            Curve {
-                midtones,
-                ..current.curve
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_curve_midtones_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.curve_midtones_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.curve_midtones_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let midtones = curve_bar::value_at_position(
-            self.curve_midtones_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_curve(
-            Curve {
-                midtones,
-                ..current.curve
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_curve_midtones_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.curve_midtones_dragging = false;
-        self.end_session_interaction();
-    }
-
-    pub(crate) fn on_curve_highlights_slider_mouse_down(
-        &mut self,
-        event: &MouseDownEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        self.curve_highlights_dragging = true;
-        self.begin_session_interaction();
-        let highlights = curve_bar::value_at_position(
-            self.curve_highlights_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_curve(
-            Curve {
-                highlights,
-                ..current.curve
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_curve_highlights_mouse_move(
-        &mut self,
-        event: &MouseMoveEvent,
-        _window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.curve_highlights_dragging {
-            return;
-        }
-        if !event.dragging() {
-            self.curve_highlights_dragging = false;
-            self.end_session_interaction();
-            return;
-        }
-        let Some(current) = self.session_params() else {
-            return;
-        };
-        let highlights = curve_bar::value_at_position(
-            self.curve_highlights_slider_bounds.get(),
-            event.position.x,
-        );
-        self.set_curve(
-            Curve {
-                highlights,
-                ..current.curve
-            },
-            cx,
-        );
-    }
-
-    pub(crate) fn on_curve_highlights_mouse_up(
-        &mut self,
-        _event: &MouseUpEvent,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
-    ) {
-        self.curve_highlights_dragging = false;
-        self.end_session_interaction();
-    }
-
-    fn on_canvas_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(image_size) = self.image_size() else {
             return;
         };
@@ -4182,7 +3056,8 @@ impl App {
                 rect,
                 image_size,
             );
-            self.region_selection = crop_tool::selection_from_drag(anchor, cursor, image_size, None);
+            self.region_selection =
+                crop_tool::selection_from_drag(anchor, cursor, image_size, None);
             cx.notify();
             return;
         }
@@ -4295,6 +3170,11 @@ impl App {
 
     fn on_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.key != "escape" {
+            return;
+        }
+        if self.value_edit_field.is_some() {
+            self.cancel_value_edit(cx);
+            cx.stop_propagation();
             return;
         }
         if self.settings_open {
@@ -4441,14 +3321,23 @@ impl Render for App {
             (Some(_), None) => {}
         }
 
-        let chat_panel = chat::render(
-            &self.chat,
-            &self.chat_input,
-            &self.model_settings,
-            self.model_menu_open,
-            palette,
-            cx,
-        );
+        let chat_panel: Option<AnyElement> = if self.chat_collapsed {
+            None
+        } else {
+            Some(
+                chat::render(
+                    &self.chat,
+                    &self.chat_input,
+                    &self.model_settings,
+                    self.model_menu_open,
+                    &self.chat_scroll,
+                    &self.chat_steps_open,
+                    palette,
+                    cx,
+                )
+                .into_any_element(),
+            )
+        };
         let status = status_bar::render(document, zoom, self.status_message.as_deref(), palette);
 
         let active_category = if self.crop_mode {
@@ -4461,7 +3350,13 @@ impl Render for App {
             self.sidebar_category
         };
 
-        let panel_content: Option<AnyElement> = if document.is_some() {
+        let row_context = RowContext::new(
+            &self.slider_slots,
+            self.value_edit_field,
+            Some(&self.value_edit_input),
+        );
+
+        let panel_content: Option<AnyElement> = if document.is_some() && !self.sidebar_collapsed {
             let content: AnyElement = if self.crop_mode {
                 toolbar::render_panel(
                     toolbar::ToolbarMode::Crop {
@@ -4494,8 +3389,7 @@ impl Render for App {
                         params.regions[safe_index],
                         safe_index,
                         palette,
-                        self.region_exposure_slider_bounds.clone(),
-                        self.region_feather_slider_bounds.clone(),
+                        &row_context,
                         cx,
                     ))
                     .child(toolbar::render_panel(
@@ -4510,45 +3404,10 @@ impl Render for App {
                 adjust_bar::render_panel(
                     self.sidebar_category,
                     self.adjust_tab,
-                    params.exposure_ev,
-                    params.temperature_k,
-                    params.tint,
-                    params.filter,
-                    params.levels,
-                    params.curve,
-                    params.detail,
-                    params.cutout,
-                    params.tone,
-                    params.regions,
+                    params,
                     self.region_index,
-                    params.beauty,
-                    self.beauty_smooth_slider_bounds.clone(),
-                    self.beauty_whiten_slider_bounds.clone(),
-                    self.beauty_tone_slider_bounds.clone(),
-                    self.beauty_blemish_slider_bounds.clone(),
-                    params.face_shape,
-                    self.face_slim_slider_bounds.clone(),
-                    self.face_eyes_slider_bounds.clone(),
-                    self.face_nose_slider_bounds.clone(),
-                    self.face_chin_slider_bounds.clone(),
+                    &row_context,
                     palette,
-                    self.exposure_slider_bounds.clone(),
-                    self.wb_temperature_slider_bounds.clone(),
-                    self.wb_tint_slider_bounds.clone(),
-                    self.levels_black_slider_bounds.clone(),
-                    self.levels_white_slider_bounds.clone(),
-                    self.levels_gamma_slider_bounds.clone(),
-                    self.curve_shadows_slider_bounds.clone(),
-                    self.curve_midtones_slider_bounds.clone(),
-                    self.curve_highlights_slider_bounds.clone(),
-                    self.detail_sharpen_slider_bounds.clone(),
-                    self.detail_denoise_slider_bounds.clone(),
-                    self.cutout_tolerance_slider_bounds.clone(),
-                    self.cutout_feather_slider_bounds.clone(),
-                    self.tone_shadows_slider_bounds.clone(),
-                    self.tone_highlights_slider_bounds.clone(),
-                    self.region_exposure_slider_bounds.clone(),
-                    self.region_feather_slider_bounds.clone(),
                     cx,
                 )
                 .into_any_element()
@@ -4583,59 +3442,11 @@ impl Render for App {
             .on_action(cx.listener(Self::on_redo))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_exposure_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_field_mouse_move))
             .on_mouse_move(cx.listener(Self::on_angle_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_wb_temperature_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_wb_tint_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_levels_black_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_levels_white_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_levels_gamma_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_curve_shadows_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_curve_midtones_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_curve_highlights_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_detail_sharpen_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_detail_denoise_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_cutout_tolerance_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_cutout_feather_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_tone_shadows_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_tone_highlights_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_region_exposure_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_region_feather_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_beauty_smooth_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_beauty_whiten_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_beauty_tone_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_beauty_blemish_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_face_slim_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_face_eyes_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_face_nose_mouse_move))
-            .on_mouse_move(cx.listener(Self::on_face_chin_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_titlebar_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_exposure_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_field_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_angle_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_wb_temperature_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_wb_tint_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_levels_black_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_levels_white_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_levels_gamma_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_curve_shadows_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_curve_midtones_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_curve_highlights_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_detail_sharpen_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_detail_denoise_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_cutout_tolerance_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_cutout_feather_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_tone_shadows_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_tone_highlights_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_region_exposure_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_region_feather_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_beauty_smooth_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_beauty_whiten_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_beauty_tone_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_beauty_blemish_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_face_slim_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_face_eyes_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_face_nose_mouse_up))
-            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_face_chin_mouse_up))
             .child(title_bar::render(
                 &title,
                 palette,
@@ -4643,6 +3454,8 @@ impl Render for App {
                 document.is_some(),
                 can_undo,
                 can_redo,
+                self.sidebar_collapsed,
+                self.chat_collapsed,
                 cx,
             ));
         let mut body = div()
@@ -4657,9 +3470,11 @@ impl Render for App {
                 .child(sidebar::render_rail(active_category, palette, cx))
                 .child(panel_content);
         }
-        let root = root
-            .child(body.child(preview_column).child(chat_panel))
-            .child(status);
+        let mut root = root.child(body.child(preview_column));
+        if let Some(chat_panel) = chat_panel {
+            root = root.child(chat_panel);
+        }
+        let root = root.child(status);
 
         if self.settings_open {
             root.child(settings_ui::render(
@@ -4670,6 +3485,7 @@ impl Render for App {
                 &self.ai_model_input,
                 &self.ai_api_key_input,
                 &self.ai_memory_input,
+                &self.ai_max_requests_input,
                 self.ai_vision_enabled,
                 &self.model_settings,
                 &self.ai_models,

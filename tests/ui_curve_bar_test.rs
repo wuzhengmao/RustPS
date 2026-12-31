@@ -1,30 +1,30 @@
-use rustps::ui::adjust_bar::{ADJUST_BAR_HEIGHT, CURVE_BAR_HEIGHT};
-use rustps::ui::curve_bar::{
-    CURVE_TRACK_WIDTH, CURVE_VALUE_WIDTH, curve_value_from_fraction, fraction_from_curve_value,
+use rustps::ui::curve_bar::{curve_value_from_fraction, fraction_from_curve_value};
+
+use rustps::ui::control_row::{
+    BUTTON_ROW_HEIGHT, PANEL_INNER_WIDTH, PANEL_PADDING, ROW_GAP, ROW_HEIGHT, ROW_LABEL_WIDTH,
+    ROW_TRACK_WIDTH, ROW_VALUE_WIDTH, panel_height, row_total_width,
 };
+use rustps::ui::sidebar::SIDEBAR_PANEL_WIDTH;
 
 #[test]
 fn curve_tab_fits_minimum_window() {
-    let tabs = 46.0 + 60.0 + 46.0 + 46.0 + 46.0 + 46.0 + 5.0 * 4.0;
-    assert_eq!(tabs, 310.0);
-    let content =
-        28.0 + CURVE_TRACK_WIDTH + CURVE_VALUE_WIDTH + 12.0 + 28.0 + CURVE_TRACK_WIDTH + CURVE_VALUE_WIDTH;
-    assert_eq!(content, 284.0);
-    let total = 32.0 + tabs + 12.0 + content;
-    assert_eq!(total, 638.0);
-    assert!(
-        total <= 644.0,
-        "adjust bar width {total} exceeds minimum preview column 644"
+    // 单列面板：标签 + 滑块 + 数值恰好铺满内容宽度
+    assert_eq!(row_total_width(), PANEL_INNER_WIDTH);
+    assert_eq!(
+        ROW_LABEL_WIDTH + ROW_GAP * 2.0 + ROW_TRACK_WIDTH + ROW_VALUE_WIDTH,
+        PANEL_INNER_WIDTH
     );
-
-    assert!(CURVE_TRACK_WIDTH <= 64.0);
-    assert!(CURVE_VALUE_WIDTH <= 44.0);
-    assert_eq!(CURVE_BAR_HEIGHT, 84.0);
+    // 3 行参数各占一行，高度由行数推导
+    assert_eq!(panel_height(3), 3.0 * ROW_HEIGHT + 2.0 * ROW_GAP);
+    assert!(panel_height(3) < 644.0, "panel height must fit window");
 }
 
 #[test]
 fn curve_fraction_mapping_roundtrip() {
-    assert_eq!(curve_value_from_fraction(fraction_from_curve_value(0.0)), 0.0);
+    assert_eq!(
+        curve_value_from_fraction(fraction_from_curve_value(0.0)),
+        0.0
+    );
     assert_eq!(
         curve_value_from_fraction(fraction_from_curve_value(128.0)),
         128.0
@@ -46,8 +46,8 @@ fn curve_fraction_mapping_roundtrip() {
 
 #[test]
 fn curve_bar_constants_match_design() {
-    assert_eq!(CURVE_TRACK_WIDTH, 64.0);
-    assert_eq!(CURVE_VALUE_WIDTH, 44.0);
-    assert_eq!(CURVE_BAR_HEIGHT, 84.0);
-    assert_eq!(ADJUST_BAR_HEIGHT, 48.0);
+    assert_eq!(ROW_HEIGHT, 32.0);
+    assert_eq!(BUTTON_ROW_HEIGHT, 30.0);
+    assert_eq!(PANEL_PADDING, 12.0);
+    assert_eq!(SIDEBAR_PANEL_WIDTH - 2.0 * PANEL_PADDING, PANEL_INNER_WIDTH);
 }

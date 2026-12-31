@@ -1,4 +1,4 @@
-//! Integrated 40px title bar with quick actions and window controls.
+//! 集成在窗口顶部的 40px 标题栏：快捷操作、面板收折与窗口控制。
 
 use gpui::prelude::*;
 use gpui::{
@@ -8,6 +8,9 @@ use gpui::{
 use crate::app::App;
 use crate::ui::app_icon;
 use crate::ui::theme::Theme;
+use crate::ui::tooltip::{
+    SHORTCUT_OPEN, SHORTCUT_REDO, SHORTCUT_SAVE, SHORTCUT_UNDO, build_tooltip, tooltip_text,
+};
 
 pub const TITLE_BAR_HEIGHT: f32 = 40.0;
 
@@ -20,6 +23,10 @@ const ICON_SETTINGS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="1
 const ICON_UNDO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M5.4 3.4L2.4 6.4l3 3" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.8 6.4h5.6a4 4 0 0 1 4 4v1.4" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round"/></svg>"##;
 
 const ICON_REDO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M10.6 3.4l3 3-3 3" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M13.2 6.4H7.6a4 4 0 0 0-4 4v1.4" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round"/></svg>"##;
+
+const ICON_TOGGLE_SIDEBAR: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><rect x="2" y="2.8" width="12" height="10.4" rx="1.2" fill="none" stroke="#000" stroke-width="1.3"/><path d="M6.2 2.8v10.4" fill="none" stroke="#000" stroke-width="1.3"/></svg>"##;
+
+const ICON_TOGGLE_CHAT: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><rect x="2" y="2.8" width="12" height="10.4" rx="1.2" fill="none" stroke="#000" stroke-width="1.3"/><path d="M9.8 2.8v10.4" fill="none" stroke="#000" stroke-width="1.3"/></svg>"##;
 
 const ICON_MINIMIZE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M3 8h10" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"/></svg>"##;
 
@@ -40,6 +47,7 @@ fn icon(data: &'static str, size: f32, color: Hsla) -> impl IntoElement {
 fn control_button(
     id: &'static str,
     icon_data: &'static str,
+    tooltip: &'static str,
     palette: &'static Theme,
     area: WindowControlArea,
     hover_bg: Hsla,
@@ -56,6 +64,7 @@ fn control_button(
         .cursor_pointer()
         .window_control_area(area)
         .hover(move |style| style.bg(hover_bg))
+        .tooltip(build_tooltip(tooltip_text(tooltip, None), palette))
         .child(icon(icon_data, 15.0, palette.text));
     #[cfg(not(target_os = "windows"))]
     let button = button.on_click(on_click);
@@ -64,10 +73,11 @@ fn control_button(
     button
 }
 
-/// 32×32 图标按钮；不可用时降低不透明度且不绑定点击。
+/// 32×32 图标按钮；不可用时降低不透明度且不绑定点击（tooltip 照常显示）。
 fn icon_button(
     id: &'static str,
     icon_data: &'static str,
+    tooltip: &str,
     palette: &'static Theme,
     enabled: bool,
     cx: &mut Context<App>,
@@ -82,6 +92,7 @@ fn icon_button(
         .w(px(32.0))
         .h(px(32.0))
         .rounded_md()
+        .tooltip(build_tooltip(tooltip.to_string(), palette))
         .child(icon(icon_data, 16.0, palette.text));
     if enabled {
         button = button
@@ -97,6 +108,7 @@ fn icon_button(
 }
 
 /// Render the title bar for the main window.
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     title: &str,
     palette: &'static Theme,
@@ -104,45 +116,10 @@ pub fn render(
     has_image: bool,
     can_undo: bool,
     can_redo: bool,
+    sidebar_collapsed: bool,
+    chat_collapsed: bool,
     cx: &mut Context<App>,
 ) -> impl IntoElement {
-    let left = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .h_full()
-        .flex_shrink_1()
-        .min_w(px(0.0))
-        .overflow_hidden()
-        .pl_3()
-        .gap_2()
-        .child(app_icon::render(18.0))
-        .child(
-            div()
-                .min_w(px(0.0))
-                .truncate()
-                .pr_2()
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .child(title.to_string()),
-        )
-        .child(icon_button(
-            "titlebar-undo",
-            ICON_UNDO,
-            palette,
-            can_undo,
-            cx,
-            |this, _window, cx| this.undo(cx),
-        ))
-        .child(icon_button(
-            "titlebar-redo",
-            ICON_REDO,
-            palette,
-            can_redo,
-            cx,
-            |this, _window, cx| this.redo(cx),
-        ));
-
     let drag = div()
         .id("titlebar-drag-region")
         .flex()
@@ -166,6 +143,63 @@ pub fn render(
             }),
         );
 
+    let left = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .h_full()
+        .flex_shrink_1()
+        .min_w(px(0.0))
+        .overflow_hidden()
+        .pl_3()
+        .gap_2()
+        .child(app_icon::render(18.0))
+        .child(
+            div()
+                .min_w(px(0.0))
+                .truncate()
+                .pr_2()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .child(title.to_string()),
+        )
+        .child(icon_button(
+            "titlebar-undo",
+            ICON_UNDO,
+            &tooltip_text("撤销", Some(SHORTCUT_UNDO)),
+            palette,
+            can_undo,
+            cx,
+            |this, _window, cx| this.undo(cx),
+        ))
+        .child(icon_button(
+            "titlebar-redo",
+            ICON_REDO,
+            &tooltip_text("重做", Some(SHORTCUT_REDO)),
+            palette,
+            can_redo,
+            cx,
+            |this, _window, cx| this.redo(cx),
+        ))
+        .child(icon_button(
+            "titlebar-toggle-sidebar",
+            ICON_TOGGLE_SIDEBAR,
+            &crate::ui::layout::toggle_hint(sidebar_collapsed, "工具栏"),
+            palette,
+            true,
+            cx,
+            |this, _window, cx| this.toggle_sidebar(cx),
+        ))
+        .child(icon_button(
+            "titlebar-toggle-chat",
+            ICON_TOGGLE_CHAT,
+            &crate::ui::layout::toggle_hint(chat_collapsed, "AI 助手"),
+            palette,
+            true,
+            cx,
+            |this, _window, cx| this.toggle_chat(cx),
+        ));
+
     let mut actions = div()
         .flex()
         .flex_row()
@@ -175,6 +209,7 @@ pub fn render(
         .child(icon_button(
             "titlebar-open",
             ICON_OPEN,
+            &tooltip_text("打开图片", Some(SHORTCUT_OPEN)),
             palette,
             true,
             cx,
@@ -184,6 +219,7 @@ pub fn render(
         actions = actions.child(icon_button(
             "titlebar-save",
             ICON_SAVE,
+            &tooltip_text("保存图片", Some(SHORTCUT_SAVE)),
             palette,
             true,
             cx,
@@ -193,6 +229,7 @@ pub fn render(
     actions = actions.child(icon_button(
         "titlebar-settings",
         ICON_SETTINGS,
+        &tooltip_text("设置", None),
         palette,
         true,
         cx,
@@ -204,6 +241,7 @@ pub fn render(
     } else {
         ICON_MAXIMIZE
     };
+    let maximize_tooltip = if is_maximized { "还原" } else { "最大化" };
 
     div()
         .id("title-bar")
@@ -223,6 +261,7 @@ pub fn render(
         .child(control_button(
             "window-minimize",
             ICON_MINIMIZE,
+            "最小化",
             palette,
             WindowControlArea::Min,
             palette.surface,
@@ -231,6 +270,7 @@ pub fn render(
         .child(control_button(
             "window-maximize",
             maximize_icon,
+            maximize_tooltip,
             palette,
             WindowControlArea::Max,
             palette.surface,
@@ -239,6 +279,7 @@ pub fn render(
         .child(control_button(
             "window-close",
             ICON_CLOSE,
+            "关闭",
             palette,
             WindowControlArea::Close,
             palette.danger,

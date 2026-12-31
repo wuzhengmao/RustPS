@@ -16,8 +16,13 @@ use crate::mcp::executor::{SharedSession, execute_tool};
 use crate::mcp::tools::{is_known_tool, llm_tools};
 use crate::settings::LlmConfig;
 
-/// 每次用户消息最多发起的模型请求次数。
+/// 单次用户消息的默认模型请求上限（`Settings` 未配置时使用）。
 pub const MAX_MODEL_REQUESTS: usize = 8;
+
+/// 按实际配置生成达到上限的提示文案（保留「达到工具调用上限」子串）。
+pub fn limit_message(limit: usize) -> String {
+    format!("达到工具调用上限（每次用户消息最多 {limit} 次模型请求），已停止继续调用工具。")
+}
 
 /// 内置系统提示词：身份、工具用途、绝对参数与先查状态、语言要求。
 pub const SYSTEM_PROMPT: &str = "你是 RustPS 的 AI 修图助手。你可以通过工具对当前打开的图片进行非破坏性编辑：\
@@ -36,9 +41,6 @@ adjust_beauty 设置肤质美颜（磨皮/美白/祛斑 0–1、肤色 -1–1；
 adjust_face_shape 设置脸型五官液化变形（瘦脸/大眼/瘦鼻 0–1、下巴 -1–1，0 为不变）、\
 get_image_preview 查看当前渲染结果的缩略预览图。所有调整参数都是绝对参数（直接设定目标值，而不是在当前值上累加）；\
 调整前请先调用 get_image_state 查看当前图片状态与参数。回答要简洁清晰，并使用与用户相同的语言回复。";
-
-const LIMIT_MESSAGE: &str =
-    "达到工具调用上限（每次用户消息最多 8 次模型请求），已停止继续调用工具。";
 
 /// 可替换的工具执行器接口。
 pub trait ToolExecutor: Send + Sync {
@@ -82,8 +84,8 @@ impl ExecutedStep {
                 entries
                     .into_iter()
                     .map(|(key, value)| {
-                        let text = serde_json::to_string(value)
-                            .unwrap_or_else(|_| "null".to_string());
+                        let text =
+                            serde_json::to_string(value).unwrap_or_else(|_| "null".to_string());
                         format!("{key}={text}")
                     })
                     .collect::<Vec<_>>()
@@ -126,6 +128,8 @@ pub struct ChatController {
     steps: Vec<ExecutedStep>,
     skills: Vec<Skill>,
     memory: String,
+    /// 单次用户消息允许的最大模型请求次数（可由设置项覆盖）。
+    max_requests: usize,
 }
 
 impl ChatController {
@@ -142,11 +146,22 @@ impl ChatController {
             steps: Vec::new(),
             skills: Vec::new(),
             memory: String::new(),
+            max_requests: MAX_MODEL_REQUESTS,
         }
     }
 
     pub fn config(&self) -> &LlmConfig {
         &self.config
+    }
+
+    /// 设置单次用户消息的模型请求上限（钳制到配置允许的范围）。
+    pub fn set_max_requests(&mut self, value: usize) {
+        self.max_requests = crate::settings::clamp_max_model_requests(value);
+    }
+
+    /// 当前生效的模型请求上限。
+    pub fn get_max_requests(&self) -> usize {
+        self.max_requests
     }
 
     pub fn history(&self) -> &[ChatMessage] {
@@ -267,6 +282,24 @@ impl ChatController {
         on_delta: &mut dyn FnMut(&str),
         should_cancel: &dyn Fn() -> bool,
     ) -> Result<String, String> {
+        self.send_stream_with_image_events(
+            user_text,
+            image_url,
+            on_delta,
+            &mut |_| {},
+            should_cancel,
+        )
+    }
+
+    /// 流式发送并在工具循环中同时上报文本与推理增量。
+    pub fn send_stream_with_image_events(
+        &mut self,
+        user_text: &str,
+        image_url: Option<&str>,
+        on_delta: &mut dyn FnMut(&str),
+        on_reasoning: &mut dyn FnMut(&str),
+        should_cancel: &dyn Fn() -> bool,
+    ) -> Result<String, String> {
         self.steps.clear();
         if !self.config.is_configured() {
             self.dehydrate_images();
@@ -285,7 +318,8 @@ impl ChatController {
         };
         self.history.push(message);
         let tools = self.effective_tools();
-        for request_index in 0..MAX_MODEL_REQUESTS {
+        let limit = self.max_requests;
+        for request_index in 0..limit {
             if should_cancel() {
                 self.rollback_turn(user_text);
                 self.dehydrate_images();
@@ -313,11 +347,12 @@ impl ChatController {
                 }
             }
             self.trim_context();
-            let response: ChatResponse = match self.model.complete_stream(
+            let response: ChatResponse = match self.model.complete_stream_with_reasoning(
                 &self.config,
                 &self.history,
                 &tools,
                 on_delta,
+                on_reasoning,
                 should_cancel,
             ) {
                 Ok(response) => response,
@@ -363,15 +398,11 @@ impl ChatController {
                         if let Some(object) = for_model.as_object_mut() {
                             object.remove("image_base64");
                         }
-                        let compacted =
-                            compact_tool_result(&call.name, &for_model.to_string());
+                        let compacted = compact_tool_result(&call.name, &for_model.to_string());
                         self.history
                             .push(ChatMessage::tool_result(call.id.clone(), compacted));
                         let width = result.get("width").and_then(Value::as_u64).unwrap_or(0);
-                        let height = result
-                            .get("height")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(0);
+                        let height = result.get("height").and_then(Value::as_u64).unwrap_or(0);
                         let media_type = result
                             .get("media_type")
                             .and_then(Value::as_str)
@@ -387,13 +418,13 @@ impl ChatController {
                 self.history
                     .push(ChatMessage::tool_result(call.id.clone(), compacted));
             }
-            if request_index + 1 == MAX_MODEL_REQUESTS {
+            if request_index + 1 == limit {
                 self.dehydrate_images();
-                return Ok(LIMIT_MESSAGE.to_string());
+                return Ok(limit_message(limit));
             }
         }
         self.dehydrate_images();
-        Ok(LIMIT_MESSAGE.to_string())
+        Ok(limit_message(limit))
     }
 
     /// 把历史中所有图片用户消息脱水为纯文本用户消息。
@@ -436,9 +467,13 @@ impl ChatController {
     fn run_tool_call(&mut self, call: &ToolCall) -> Value {
         let is_skill_tool = call.name == USE_SKILL_TOOL_NAME;
         if !is_skill_tool && !is_known_tool(&call.name) {
-            let parsed = serde_json::from_str::<Value>(call.arguments.trim())
-                .unwrap_or_else(|_| json!({}));
-            let step_arguments = if parsed.is_object() { parsed } else { json!({}) };
+            let parsed =
+                serde_json::from_str::<Value>(call.arguments.trim()).unwrap_or_else(|_| json!({}));
+            let step_arguments = if parsed.is_object() {
+                parsed
+            } else {
+                json!({})
+            };
             let error = format!("未知工具：{}", call.name);
             self.steps.push(ExecutedStep {
                 tool: call.name.clone(),

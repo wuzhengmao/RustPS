@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 
+use super::ImageOperation;
 use super::beauty::{SkinBeauty, apply_beauty, validate_beauty};
 use super::crop::{Crop, Rotation, normalize_rotation, rotated_dimensions, validate_crop};
 use super::curve::{Curve, apply_curve, validate_curve};
@@ -15,12 +16,9 @@ use super::filter::{FilterPreset, apply_filter};
 use super::history::{EditHistory, HistoryEntry};
 use super::image::ImageDocument;
 use super::levels::{Levels, apply_levels, validate_levels};
-use super::region::{
-    MAX_REGION_LAYERS, RegionLayer, apply_region_layers, validate_region_layer,
-};
+use super::region::{MAX_REGION_LAYERS, RegionLayer, apply_region_layers, validate_region_layer};
 use super::tone::{ToneMapping, apply_tone_mapping, validate_tone};
 use super::white_balance::{WhiteBalance, validate_white_balance};
-use super::ImageOperation;
 
 /// 当前生效的编辑参数（绝对参数，不累加）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -79,6 +77,16 @@ impl Default for EditParams {
     }
 }
 
+/// 编辑状态快照：参数、撤销/重做栈与交互前参数，用于按对话轮次整体回退。
+///
+/// 仅回退 `params` 会让重做栈残留该轮改动，因此快照必须连历史一起保存。
+#[derive(Debug, Clone)]
+pub struct EditCheckpoint {
+    params: EditParams,
+    history: EditHistory,
+    interaction_before: Option<EditParams>,
+}
+
 /// 非破坏性编辑会话：`original` 永不修改，`render` 每次都从原图按参数重渲染。
 #[derive(Debug, Clone)]
 pub struct EditSession {
@@ -109,6 +117,22 @@ impl EditSession {
 
     pub fn history(&self) -> &EditHistory {
         &self.history
+    }
+
+    /// 导出当前状态快照（参数 + 历史 + 交互前参数），不影响会话本身。
+    pub fn checkpoint(&self) -> EditCheckpoint {
+        EditCheckpoint {
+            params: self.params,
+            history: self.history.clone(),
+            interaction_before: self.interaction_before,
+        }
+    }
+
+    /// 恢复到指定快照：整体替换参数、历史与交互状态（渲染结果由调用方同步）。
+    pub fn restore_checkpoint(&mut self, checkpoint: EditCheckpoint) {
+        self.params = checkpoint.params;
+        self.history = checkpoint.history;
+        self.interaction_before = checkpoint.interaction_before;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -479,11 +503,8 @@ impl EditSession {
             // 人脸检测失败或未检测到人脸时跳过变形，不报错。
             if let Ok(faces) = detect_faces(&rendered.pixels) {
                 if !faces.is_empty() {
-                    rendered.pixels = apply_face_shape(
-                        &rendered.pixels,
-                        &self.params.face_shape,
-                        &faces,
-                    );
+                    rendered.pixels =
+                        apply_face_shape(&rendered.pixels, &self.params.face_shape, &faces);
                 }
             }
         }

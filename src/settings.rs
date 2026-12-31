@@ -90,14 +90,12 @@ pub fn settings_path_for(
             if let Some(dir) = xdg_config_home {
                 return Some(dir.join("settings.json"));
             }
-            env("HOME")
-                .filter(|value| !value.is_empty())
-                .map(|value| {
-                    PathBuf::from(value)
-                        .join(".config")
-                        .join("rustps")
-                        .join("settings.json")
-                })
+            env("HOME").filter(|value| !value.is_empty()).map(|value| {
+                PathBuf::from(value)
+                    .join(".config")
+                    .join("rustps")
+                    .join("settings.json")
+            })
         }
     }
 }
@@ -214,10 +212,7 @@ fn env_override(env: &impl Fn(&str) -> Option<OsString>, key: &str) -> Option<St
 }
 
 /// 将环境变量覆盖应用到给定的 LLM 配置上（非空环境变量优先于配置文件值）。
-pub fn resolve_llm_config(
-    config: &LlmConfig,
-    env: impl Fn(&str) -> Option<OsString>,
-) -> LlmConfig {
+pub fn resolve_llm_config(config: &LlmConfig, env: impl Fn(&str) -> Option<OsString>) -> LlmConfig {
     LlmConfig {
         base_url: env_override(&env, LLM_BASE_URL_ENV).unwrap_or_else(|| config.base_url.clone()),
         model: env_override(&env, LLM_MODEL_ENV).unwrap_or_else(|| config.model.clone()),
@@ -362,9 +357,7 @@ impl ModelSettings {
         let Some(position) = self.profiles.iter().position(|profile| profile.id == id) else {
             return false;
         };
-        let removed_active = self
-            .active()
-            .is_some_and(|profile| profile.id == id);
+        let removed_active = self.active().is_some_and(|profile| profile.id == id);
         self.profiles.remove(position);
         if removed_active {
             self.active_id = self.profiles.first().map(|profile| profile.id.clone());
@@ -377,11 +370,7 @@ impl ModelSettings {
         let mut index = 1_u32;
         loop {
             let candidate = format!("profile-{index}");
-            if !self
-                .profiles
-                .iter()
-                .any(|profile| profile.id == candidate)
-            {
+            if !self.profiles.iter().any(|profile| profile.id == candidate) {
                 return candidate;
             }
             index += 1;
@@ -466,4 +455,63 @@ pub fn effective_model_config(
     env: impl Fn(&str) -> Option<OsString>,
 ) -> LlmConfig {
     resolve_llm_config(&settings.active_config(), env)
+}
+
+/// 单次用户消息允许的模型请求次数默认值。
+pub const DEFAULT_MAX_MODEL_REQUESTS: usize = 8;
+/// 单次用户消息允许的模型请求次数下限。
+pub const MIN_MAX_MODEL_REQUESTS: usize = 1;
+/// 单次用户消息允许的模型请求次数上限。
+pub const MAX_MAX_MODEL_REQUESTS: usize = 100;
+
+/// 把请求次数钳制到 `MIN_MAX_MODEL_REQUESTS..=MAX_MAX_MODEL_REQUESTS`（0 按下限处理）。
+pub fn clamp_max_model_requests(value: usize) -> usize {
+    value.clamp(MIN_MAX_MODEL_REQUESTS, MAX_MAX_MODEL_REQUESTS)
+}
+
+/// `settings.json` 顶层键名：单次用户消息的模型请求上限。
+const MAX_MODEL_REQUESTS_KEY: &str = "max_model_requests";
+
+/// 从指定 `settings.json` 读取模型请求上限；缺失、非整数或越界时回落到默认值。
+pub fn load_max_model_requests_from(path: &Path) -> usize {
+    read_json_object(path)
+        .get(MAX_MODEL_REQUESTS_KEY)
+        .and_then(|value| match value {
+            serde_json::Value::Number(number) if number.is_u64() || number.is_i64() => {
+                number.as_u64()
+            }
+            _ => None,
+        })
+        .map(|value| value as usize)
+        .filter(|value| (MIN_MAX_MODEL_REQUESTS..=MAX_MAX_MODEL_REQUESTS).contains(value))
+        .unwrap_or(DEFAULT_MAX_MODEL_REQUESTS)
+}
+
+/// 从平台默认 `settings.json` 读取模型请求上限。
+pub fn load_max_model_requests() -> usize {
+    settings_path()
+        .map(|path| load_max_model_requests_from(&path))
+        .unwrap_or(DEFAULT_MAX_MODEL_REQUESTS)
+}
+
+/// 把模型请求上限写入 `path` 的顶层键（钳制后保存），保留文件内其它键。
+pub fn save_max_model_requests_to(path: &Path, value: usize) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut root = read_json_object(path);
+    root.insert(
+        MAX_MODEL_REQUESTS_KEY.to_string(),
+        serde_json::Value::from(clamp_max_model_requests(value) as u64),
+    );
+    let value = serde_json::Value::Object(root);
+    let json = serde_json::to_vec_pretty(&value).map_err(io::Error::other)?;
+    fs::write(path, json)
+}
+
+/// 把模型请求上限保存到平台默认 `settings.json`。
+pub fn save_max_model_requests(value: usize) -> io::Result<()> {
+    let path = settings_path()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "settings directory unavailable"))?;
+    save_max_model_requests_to(&path, value)
 }
