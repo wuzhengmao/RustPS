@@ -13,8 +13,9 @@ use gpui::{
 use crate::app::App;
 use crate::engine::levels::Levels;
 use crate::engine::{
-    Curve, Cutout, Detail, FilterPreset, MAX_REGION_LAYERS, RegionLayer, ToneMapping,
+    Curve, Cutout, Detail, FilterPreset, MAX_REGION_LAYERS, RegionLayer, SkinBeauty, ToneMapping,
 };
+use crate::ui::beauty_bar;
 use crate::ui::curve_bar;
 use crate::ui::cutout_bar;
 use crate::ui::detail_bar;
@@ -61,6 +62,7 @@ pub enum AdjustTab {
     Cutout,
     Tone,
     Region,
+    Beauty,
 }
 
 /// 把 EV 映射到滑块位置比例（0.0..=1.0）。
@@ -119,7 +121,7 @@ fn tab_button(
         .items_center()
         .justify_center()
         .h(px(28.0))
-        .px_1()
+        .px_0p5()
         .rounded_md()
         .border_1()
         .text_sm()
@@ -264,7 +266,7 @@ fn exposure_content(
         .child(reset)
 }
 
-/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜/色阶/曲线/细节/抠图/影调）与当前页签内容。
+/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜/色阶/曲线/细节/抠图/影调/区域/美颜）与当前页签内容。
 pub fn render(
     ev: f32,
     tab: AdjustTab,
@@ -278,6 +280,11 @@ pub fn render(
     tone: ToneMapping,
     regions: [RegionLayer; MAX_REGION_LAYERS],
     region_index: usize,
+    beauty: SkinBeauty,
+    beauty_smooth_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    beauty_whiten_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    beauty_tone_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    beauty_blemish_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     palette: &'static Theme,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     temperature_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -384,11 +391,21 @@ pub fn render(
             cx,
             App::set_adjust_tab,
             AdjustTab::Region,
+        ))
+        .child(tab_button(
+            "adjust-tab-beauty",
+            "美颜",
+            tab == AdjustTab::Beauty,
+            palette,
+            cx,
+            App::set_adjust_tab,
+            AdjustTab::Beauty,
         ));
 
     let bar_height = match tab {
         AdjustTab::Levels | AdjustTab::Curve | AdjustTab::Cutout | AdjustTab::Tone => 84.0,
         AdjustTab::Region => REGION_BAR_HEIGHT,
+        AdjustTab::Beauty => beauty_bar::BEAUTY_BAR_HEIGHT,
         _ => ADJUST_BAR_HEIGHT,
     };
 
@@ -465,5 +482,14 @@ pub fn render(
                 cx,
             ))
         }
+        AdjustTab::Beauty => bar.child(beauty_bar::render(
+            beauty,
+            palette,
+            beauty_smooth_slider_bounds,
+            beauty_whiten_slider_bounds,
+            beauty_tone_slider_bounds,
+            beauty_blemish_slider_bounds,
+            cx,
+        )),
     }
 }

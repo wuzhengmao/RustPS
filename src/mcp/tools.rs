@@ -43,9 +43,11 @@ pub const TOOL_ADJUST_TONE_MAPPING: &str = "adjust_tone_mapping";
 pub const TOOL_ADJUST_REGION: &str = "adjust_region";
 /// 工具 `detect_faces` 的名称。
 pub const TOOL_DETECT_FACES: &str = "detect_faces";
+/// 工具 `adjust_beauty` 的名称。
+pub const TOOL_ADJUST_BEAUTY: &str = "adjust_beauty";
 
-/// 固定的 17 个工具名称（顺序与需求文档工具表一致）。
-pub const TOOL_NAMES: [&str; 17] = [
+/// 固定的 18 个工具名称（顺序与需求文档工具表一致）。
+pub const TOOL_NAMES: [&str; 18] = [
     TOOL_OPEN_IMAGE,
     TOOL_SAVE_IMAGE,
     TOOL_GET_IMAGE_STATE,
@@ -63,6 +65,7 @@ pub const TOOL_NAMES: [&str; 17] = [
     TOOL_ADJUST_TONE_MAPPING,
     TOOL_ADJUST_REGION,
     TOOL_DETECT_FACES,
+    TOOL_ADJUST_BEAUTY,
 ];
 
 /// Parameters for the `adjust_exposure` tool.
@@ -197,6 +200,19 @@ pub struct AdjustToneMappingParams {
     pub highlights: f32,
 }
 
+/// Parameters for the `adjust_beauty` tool.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AdjustBeautyParams {
+    /// 磨皮强度，范围 0 到 1。
+    pub smooth: f32,
+    /// 美白强度，范围 0 到 1。
+    pub whiten: f32,
+    /// 肤色（冷暖），范围 -1 到 1，0 为中性，正值偏暖、负值偏冷。
+    pub tone: f32,
+    /// 祛斑强度，范围 0 到 1。
+    pub blemish: f32,
+}
+
 fn default_region_enabled() -> bool {
     true
 }
@@ -282,7 +298,7 @@ fn empty_object_schema() -> Value {
     })
 }
 
-/// 工具注册表：17 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
+/// 工具注册表：18 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
 pub fn tool_definitions() -> &'static [ToolDefinition] {
     static DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
     DEFINITIONS.get_or_init(|| {
@@ -371,6 +387,11 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
                 name: TOOL_DETECT_FACES,
                 description: "检测当前渲染结果中的人脸，返回人脸框、置信度与 5 个关键点（右眼、左眼、鼻尖、右嘴角、左嘴角），坐标相对当前渲染结果像素。",
                 parameters: empty_object_schema(),
+            },
+            ToolDefinition {
+                name: TOOL_ADJUST_BEAUTY,
+                description: "设置肤质美颜（仅作用于皮肤像素）：磨皮（0–1）、美白（0–1）、祛斑（0–1）与肤色（-1–1，0 中性），四个参数均为必填的绝对参数。",
+                parameters: schema_for::<AdjustBeautyParams>(),
             },
         ]
     })

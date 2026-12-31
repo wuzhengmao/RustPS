@@ -1,5 +1,6 @@
 //! Image editing engine: pure operations on an [`ImageDocument`].
 
+pub mod beauty;
 pub mod crop;
 pub mod curve;
 pub mod cutout;
@@ -17,6 +18,7 @@ pub mod session;
 pub mod tone;
 pub mod white_balance;
 
+pub use beauty::{SkinBeauty, apply_beauty, validate_beauty};
 pub use crop::{Crop, Rotation};
 pub use curve::{Curve, apply_curve, build_curve_lut, validate_curve};
 pub use cutout::{

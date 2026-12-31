@@ -7,7 +7,7 @@ use rmcp::ServerHandler;
 use rustps::mcp::{RustPsServer, SharedSession, TOOL_NAMES, execute_tool, llm_tools, tool_definitions};
 use serde_json::{Value, json};
 
-const EXPECTED_TOOLS: [&str; 17] = [
+const EXPECTED_TOOLS: [&str; 18] = [
     "open_image",
     "save_image",
     "get_image_state",
@@ -25,6 +25,7 @@ const EXPECTED_TOOLS: [&str; 17] = [
     "adjust_region",
     "get_image_preview",
     "detect_faces",
+    "adjust_beauty",
 ];
 
 struct TempDir(PathBuf);

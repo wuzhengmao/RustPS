@@ -18,7 +18,7 @@ use crate::chat_sessions::{
 };
 use crate::engine::{
     Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion, FilterPreset, ImageDocument,
-    Levels, MAX_REGION_LAYERS, RegionLayer, RegionShape, ToneMapping,
+    Levels, MAX_REGION_LAYERS, RegionLayer, RegionShape, SkinBeauty, ToneMapping,
 };
 use crate::llm::{
     ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models, load_memory,
@@ -36,8 +36,8 @@ pub use crate::ui::settings::SettingsCategory;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
 use crate::ui::{
-    adjust_bar, curve_bar, cutout_bar, detail_bar, history_panel, levels_bar, preview, region_bar,
-    status_bar, title_bar, tone_bar, toolbar, white_balance_bar,
+    adjust_bar, beauty_bar, curve_bar, cutout_bar, detail_bar, history_panel, levels_bar, preview,
+    region_bar, status_bar, title_bar, tone_bar, toolbar, white_balance_bar,
 };
 
 actions!(rustps, [OpenImage, Undo, Redo]);
@@ -154,6 +154,14 @@ pub struct App {
     region_feather_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     region_exposure_dragging: bool,
     region_feather_dragging: bool,
+    beauty_smooth_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    beauty_smooth_dragging: bool,
+    beauty_whiten_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    beauty_whiten_dragging: bool,
+    beauty_tone_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    beauty_tone_dragging: bool,
+    beauty_blemish_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    beauty_blemish_dragging: bool,
     document_revision: u64,
     status_message: Option<String>,
     window_title: String,
@@ -376,6 +384,14 @@ impl App {
             region_feather_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             region_exposure_dragging: false,
             region_feather_dragging: false,
+            beauty_smooth_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            beauty_smooth_dragging: false,
+            beauty_whiten_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            beauty_whiten_dragging: false,
+            beauty_tone_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            beauty_tone_dragging: false,
+            beauty_blemish_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            beauty_blemish_dragging: false,
             document_revision: 0,
             status_message: None,
             window_title: APP_NAME.to_string(),
@@ -1055,6 +1071,10 @@ impl App {
         self.cutout_feather_dragging = false;
         self.tone_shadows_dragging = false;
         self.tone_highlights_dragging = false;
+        self.beauty_smooth_dragging = false;
+        self.beauty_whiten_dragging = false;
+        self.beauty_tone_dragging = false;
+        self.beauty_blemish_dragging = false;
     }
 
     fn sync_preview_from_session(&mut self) {
@@ -1177,6 +1197,10 @@ impl App {
                 self.cutout_feather_dragging = false;
                 self.tone_shadows_dragging = false;
                 self.tone_highlights_dragging = false;
+                self.beauty_smooth_dragging = false;
+                self.beauty_whiten_dragging = false;
+                self.beauty_tone_dragging = false;
+                self.beauty_blemish_dragging = false;
                 self.crop_mode = false;
                 self.crop_selection = None;
                 self.crop_anchor = None;
@@ -2946,6 +2970,368 @@ impl App {
         self.end_session_interaction();
     }
 
+    /// 把美颜参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
+    pub(crate) fn set_beauty(&mut self, beauty: SkinBeauty, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if session.params().beauty == beauty {
+                return;
+            }
+            match session.set_beauty(beauty) {
+                Ok(()) => Ok(session.render()),
+                Err(error) => Err(format!("美颜设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 重置美颜参数为默认值并刷新预览；无变化时也刷新界面。
+    pub(crate) fn reset_beauty(&mut self, cx: &mut Context<Self>) {
+        self.beauty_smooth_dragging = false;
+        self.beauty_whiten_dragging = false;
+        self.beauty_tone_dragging = false;
+        self.beauty_blemish_dragging = false;
+        let outcome: std::result::Result<Option<ImageDocument>, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let changed = session.params().beauty != SkinBeauty::default();
+            match session.set_beauty(SkinBeauty::default()) {
+                Ok(()) if changed => Ok(Some(session.render())),
+                Ok(()) => Ok(None),
+                Err(error) => Err(format!("美颜设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(Some(rendered)) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.status_message = Some("已重置美颜".to_string());
+                cx.notify();
+            }
+            Ok(None) => {
+                self.status_message = Some("已重置美颜".to_string());
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 套用一键美颜预设并刷新预览；无变化时也刷新界面。
+    pub(crate) fn apply_beauty_preset(&mut self, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<Option<ImageDocument>, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let preset = SkinBeauty::preset();
+            let changed = session.params().beauty != preset;
+            match session.set_beauty(preset) {
+                Ok(()) if changed => Ok(Some(session.render())),
+                Ok(()) => Ok(None),
+                Err(error) => Err(format!("美颜设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(Some(rendered)) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.status_message = Some("已套用一键美颜".to_string());
+                cx.notify();
+            }
+            Ok(None) => {
+                self.status_message = Some("已套用一键美颜".to_string());
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn on_beauty_smooth_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.beauty_smooth_dragging = true;
+        self.begin_session_interaction();
+        let smooth = beauty_bar::beauty_at_position(
+            self.beauty_smooth_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_beauty(
+            SkinBeauty {
+                smooth,
+                ..current.beauty
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_beauty_smooth_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.beauty_smooth_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.beauty_smooth_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let smooth = beauty_bar::beauty_at_position(
+            self.beauty_smooth_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_beauty(
+            SkinBeauty {
+                smooth,
+                ..current.beauty
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_beauty_smooth_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.beauty_smooth_dragging = false;
+        self.end_session_interaction();
+    }
+
+    pub(crate) fn on_beauty_whiten_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.beauty_whiten_dragging = true;
+        self.begin_session_interaction();
+        let whiten = beauty_bar::beauty_at_position(
+            self.beauty_whiten_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_beauty(
+            SkinBeauty {
+                whiten,
+                ..current.beauty
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_beauty_whiten_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.beauty_whiten_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.beauty_whiten_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let whiten = beauty_bar::beauty_at_position(
+            self.beauty_whiten_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_beauty(
+            SkinBeauty {
+                whiten,
+                ..current.beauty
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_beauty_whiten_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.beauty_whiten_dragging = false;
+        self.end_session_interaction();
+    }
+
+    pub(crate) fn on_beauty_tone_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.beauty_tone_dragging = true;
+        self.begin_session_interaction();
+        let tone = beauty_bar::tone_at_position(
+            self.beauty_tone_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_beauty(
+            SkinBeauty {
+                tone,
+                ..current.beauty
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_beauty_tone_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.beauty_tone_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.beauty_tone_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let tone = beauty_bar::tone_at_position(
+            self.beauty_tone_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_beauty(
+            SkinBeauty {
+                tone,
+                ..current.beauty
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_beauty_tone_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.beauty_tone_dragging = false;
+        self.end_session_interaction();
+    }
+
+    pub(crate) fn on_beauty_blemish_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.beauty_blemish_dragging = true;
+        self.begin_session_interaction();
+        let blemish = beauty_bar::beauty_at_position(
+            self.beauty_blemish_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_beauty(
+            SkinBeauty {
+                blemish,
+                ..current.beauty
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_beauty_blemish_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.beauty_blemish_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.beauty_blemish_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let blemish = beauty_bar::beauty_at_position(
+            self.beauty_blemish_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_beauty(
+            SkinBeauty {
+                blemish,
+                ..current.beauty
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_beauty_blemish_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.beauty_blemish_dragging = false;
+        self.end_session_interaction();
+    }
+
     /// 把曲线参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
     pub(crate) fn set_curve(&mut self, curve: Curve, cx: &mut Context<Self>) {
         let outcome: std::result::Result<ImageDocument, String> = {
@@ -3641,6 +4027,11 @@ impl Render for App {
                 params.tone,
                 params.regions,
                 self.region_index,
+                params.beauty,
+                self.beauty_smooth_slider_bounds.clone(),
+                self.beauty_whiten_slider_bounds.clone(),
+                self.beauty_tone_slider_bounds.clone(),
+                self.beauty_blemish_slider_bounds.clone(),
                 palette,
                 self.exposure_slider_bounds.clone(),
                 self.wb_temperature_slider_bounds.clone(),
@@ -3696,6 +4087,10 @@ impl Render for App {
             .on_mouse_move(cx.listener(Self::on_tone_highlights_mouse_move))
             .on_mouse_move(cx.listener(Self::on_region_exposure_mouse_move))
             .on_mouse_move(cx.listener(Self::on_region_feather_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_beauty_smooth_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_beauty_whiten_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_beauty_tone_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_beauty_blemish_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_titlebar_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_exposure_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_angle_mouse_up))
@@ -3715,6 +4110,10 @@ impl Render for App {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_tone_highlights_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_region_exposure_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_region_feather_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_beauty_smooth_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_beauty_whiten_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_beauty_tone_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_beauty_blemish_mouse_up))
             .child(title_bar::render(&title, palette, is_maximized, cx));
         if document.is_some() {
             let toolbar_mode = if self.crop_mode {

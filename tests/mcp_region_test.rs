@@ -87,7 +87,7 @@ fn state_params(session: &SharedSession) -> Value {
 #[test]
 fn mcp_tools_list_contains_adjust_region() {
     assert!(TOOL_NAMES.contains(&"adjust_region"));
-    assert_eq!(TOOL_NAMES.len(), 17);
+    assert_eq!(TOOL_NAMES.len(), 18);
     assert_eq!(tool_definitions().len(), TOOL_NAMES.len());
     assert_eq!(llm_tools().len(), TOOL_NAMES.len());
 

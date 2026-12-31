@@ -2,6 +2,7 @@
 
 use anyhow::Result;
 
+use super::beauty::{SkinBeauty, apply_beauty, validate_beauty};
 use super::crop::{Crop, Rotation, normalize_rotation, rotated_dimensions, validate_crop};
 use super::curve::{Curve, apply_curve, validate_curve};
 use super::cutout::{Cutout, apply_cutout, validate_cutout};
@@ -48,6 +49,8 @@ pub struct EditParams {
     pub tone: ToneMapping,
     /// 区域蒙版图层（最多 4 层），默认全为默认层。
     pub regions: [RegionLayer; MAX_REGION_LAYERS],
+    /// 肤质美颜参数，默认全 0（恒等）。
+    pub beauty: SkinBeauty,
 }
 
 impl Default for EditParams {
@@ -66,6 +69,7 @@ impl Default for EditParams {
             erase: None,
             tone: ToneMapping::default(),
             regions: [RegionLayer::default(); MAX_REGION_LAYERS],
+            beauty: SkinBeauty::default(),
         }
     }
 }
@@ -393,6 +397,18 @@ impl EditSession {
         Ok(())
     }
 
+    /// 设置肤质美颜参数：先校验，非法时返回错误且不改状态不记历史；值相同不记历史。
+    pub fn set_beauty(&mut self, beauty: SkinBeauty) -> std::result::Result<(), String> {
+        validate_beauty(&beauty)?;
+        if self.params.beauty == beauty {
+            return Ok(());
+        }
+        let before = self.params;
+        self.params.beauty = beauty;
+        self.record_change(before);
+        Ok(())
+    }
+
     /// 清空全部区域图层；全默认时不记历史。
     pub fn clear_regions(&mut self) {
         if self.params.regions == [RegionLayer::default(); MAX_REGION_LAYERS] {
@@ -438,6 +454,9 @@ impl EditSession {
         }
         if !self.params.detail.is_identity() {
             rendered.pixels = apply_detail(&rendered.pixels, &self.params.detail);
+        }
+        if !self.params.beauty.is_identity() {
+            rendered.pixels = apply_beauty(&rendered.pixels, &self.params.beauty);
         }
         if !self.params.cutout.is_identity() {
             rendered.pixels = apply_cutout(&rendered.pixels, &self.params.cutout);

@@ -3,6 +3,7 @@
 pub mod adjust_bar;
 pub mod ai_settings;
 pub mod app_icon;
+pub mod beauty_bar;
 pub mod chat;
 pub mod crop_tool;
 pub mod curve_bar;

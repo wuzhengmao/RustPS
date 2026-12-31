@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.2 | 最后更新：2026-12-31
+> 版本：v0.2.3 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -887,6 +887,30 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **测试更新（由 lead 完成）**：`tests/mcp_tools_test.rs` 的 `EXPECTED_TOOLS` 加入 `detect_faces`（17 个）；`tests/mcp_preview_test.rs` 两处 `16` 改为 `17`；`tests/mcp_erase_test.rs:85`、`tests/mcp_tone_test.rs:89`、`tests/mcp_region_test.rs:90` 的 `TOOL_NAMES.len(), 16` 改为 `17`；CC 不得修改既有测试文件。
 - **无界面变化**：本版不改调整栏、画布、工具条；不新增 §4 交互条目。
 
+### 3.27 肤质美颜（v0.2.3）
+
+- **引擎模块**（`src/engine/beauty.rs`，纯函数、无 GPUI 依赖）：
+  - `pub struct SkinBeauty { pub smooth: f32, pub whiten: f32, pub tone: f32, pub blemish: f32 }`（derive `Debug, Clone, Copy, PartialEq, Default`）
+  - `impl SkinBeauty { pub fn is_identity(&self) -> bool; pub fn preset() -> Self }`：`is_identity` 四值全 0；`preset()` 返回 `{ smooth: 0.50, whiten: 0.30, tone: 0.10, blemish: 0.40 }`
+  - `pub fn validate_beauty(beauty: &SkinBeauty) -> Result<(), String>`：消息见 §2.29（非有限→「美颜参数必须是有限数值」；磨皮/美白/祛斑越界→「磨皮强度 {v} 超出允许范围 [0, 1]」等；肤色→「肤色 {v} 超出允许范围 [-1, 1]」）
+  - `pub fn apply_beauty(image: &RgbaImage, beauty: &SkinBeauty) -> RgbaImage`：恒等返回 `image.clone()`；`skin_mask(image)`（`crate::engine::portrait::skin_mask`）得到 mask；按 §2.29 四个 pass 顺序处理并写回，每个 pass 用一帧新副本、只改 `mask == 255` 的像素；窗口均值用重复计算（小图像足够）或卷积辅助均可，但必须按图像边界裁剪、只统计 mask==255 的邻居
+- **参数与会话**：`EditParams` 增加 `beauty: SkinBeauty`（默认全 0）；`EditSession::set_beauty(&mut self, beauty: SkinBeauty) -> Result<(), String>`：`validate_beauty` → 与当前值相同返回 `Ok(())` 不记历史 → 变化时 `record_change(before)` 后写入；`render()` 在 `apply_detail` 之后、`apply_cutout` 之前调用 `apply_beauty`（仅非恒等时）；`history::describe_change` 在 `detail` 之后增加「美颜」标签（`before.beauty != after.beauty`）。
+- **MCP 工具**：`src/mcp/tools.rs` 增加 `TOOL_ADJUST_BEAUTY = "adjust_beauty"` 与 `AdjustBeautyParams { smooth: f32, whiten: f32, tone: f32, blemish: f32 }`（均必填），`TOOL_NAMES` 扩为 18 个（追加在末尾，即 `detect_faces` 之后）；`tool_definitions` 增加 `adjust_beauty` 中文描述（磨皮/美白/祛斑 0–1、肤色 -1–1）；`src/mcp/executor.rs`：`execute_tool` 分发 `TOOL_ADJUST_BEAUTY => execute_adjust_beauty`（parse_params → 取会话 → `set_beauty` → 失败 `error_result(format!("美颜调整失败：{error}"))` → 成功 `before_after`）；`params_json` 增加 `"beauty": {"smooth":…,"whiten":…,"tone":…,"blemish":…}`；`src/llm/controller.rs` 的 `SYSTEM_PROMPT` 增加 `adjust_beauty` 一句（含一键美颜参考值 0.50/0.30/0.10/0.40）。
+- **界面**（`src/ui/beauty_bar.rs`，新文件）：
+  - 常量：`pub const BEAUTY_TRACK_WIDTH: f32 = 28.0`、`pub const BEAUTY_VALUE_WIDTH: f32 = 36.0`
+  - 纯函数：`fraction_from_beauty(value: f32) -> f32`（`value.clamp(0,1)`）、`beauty_from_fraction(fraction: f32) -> f32`（clamp 后 `(fraction * 20.0).round() / 20.0`）、`fraction_from_tone(value: f32) -> f32`（`((value + 1.0) / 2.0).clamp(0,1)`）、`tone_from_fraction(fraction: f32) -> f32`（`raw = fraction.clamp(0,1) * 2.0 - 1.0`，`(raw * 20.0).round() / 20.0`）、`format_beauty(value: f32) -> String`（`{:.2}`）、`format_tone(value: f32) -> String`（同 `tone_bar::format_tone`：`0.00`/`+0.50`/`-0.25`）、`beauty_at_position(bounds: Bounds<Pixels>, mouse_x: Pixels) -> f32`、`tone_at_position(...) -> f32`
+  - `render(beauty: SkinBeauty, palette, smooth_bounds, whiten_bounds, tone_bounds, blemish_bounds, cx) -> impl IntoElement`：三行；行 1 磨皮、美白；行 2 肤色、祛斑；行 3 「一键美颜」（`beauty-preset` → `App::apply_beauty_preset`）与「重置」（`beauty-reset` → `App::reset_beauty`）；滑块仅 `.on_mouse_down(MouseButton::Left, ...)`，move/up 由 App 根元素注册；滑块 id `beauty-<name>-slider`、数值 id `beauty-<name>-value`（name ∈ smooth/whiten/tone/blemish）
+- **调整栏**：`src/ui/adjust_bar.rs`：`AdjustTab` 增加 `Beauty`；`tab_button` 内边距由 `px_1()` 改为 `px_0p5()`；`bar_height` 对 `Beauty` 返回 `BEAUTY_BAR_HEIGHT`（在 `beauty_bar.rs` 中导出 `pub const BEAUTY_BAR_HEIGHT: f32 = 112.0`；`adjust_bar` 可在 `BAR_HEIGHT` 匹配里直接写 112.0 或引用该常量，但 `Beauty` 高度必须为 112）；页签「美颜」id `adjust-tab-beauty`、位于第 10 位；`render` 签名追加 `beauty: SkinBeauty` 与 `beauty_smooth_slider_bounds`、`beauty_whiten_slider_bounds`、`beauty_tone_slider_bounds`、`beauty_blemish_slider_bounds` 四个 `Rc<Cell<Bounds<Pixels>>>`（顺序放在 region 参数之后、palette 之前，须与 `app.rs` 调用一致）。
+- **App**（`src/app.rs`）：新增字段 `beauty_smooth_slider_bounds`、`beauty_smooth_dragging`、`beauty_whiten_slider_bounds`、`beauty_whiten_dragging`、`beauty_tone_slider_bounds`、`beauty_tone_dragging`、`beauty_blemish_slider_bounds`、`beauty_blemish_dragging`（`Rc<Cell<Bounds<Pixels>>>` 初始 `Rc::new(Cell::new(Bounds::default()))`，bool 初始 false）；`finish_open` 及其它重置拖动标志处补齐；新增 `set_beauty(beauty, cx)`（锁会话→值相同 return→`session.set_beauty`→render 写回共享 image、`document_revision+1`、notify；Err → 状态「美颜设置失败：{error}」）、`reset_beauty(cx)`（归零，成功后状态「已重置美颜」）、`apply_beauty_preset(cx)`（套用 `SkinBeauty::preset()`，成功后状态「已套用一键美颜」）、`on_beauty_{smooth,whiten,tone,blemish}_slider_mouse_down/mouse_move/mouse_up`；根元素 `on_mouse_move`/`on_mouse_up` 注册八个新 handler；`adjust_bar::render` 调用传入 `params.beauty` 与四个新 bounds。
+- **测试更新（由 lead 完成）**：`tests/mcp_tools_test.rs` 的 `EXPECTED_TOOLS` 加入 `adjust_beauty`（18 个）；`tests/mcp_preview_test.rs` 两处 `17` 改为 `18` 并加 `assert!(TOOL_NAMES.contains(&"adjust_beauty"))`；`tests/mcp_erase_test.rs:85`、`tests/mcp_tone_test.rs:89`、`tests/mcp_region_test.rs:90` 的 `TOOL_NAMES.len(), 17` 改为 `18`；`tests/mcp_face_test.rs` 的 `TOOL_NAMES.len(), 17` 改为 `18` 且 `TOOL_NAMES[TOOL_NAMES.len() - 1] == "detect_faces"` 改为 `TOOL_NAMES[TOOL_NAMES.len() - 2] == "detect_faces"`；CC 不得修改既有测试文件。
+
+### 4.20 美颜页签交互（v0.2.3）
+
+- **页签**：位于第 10 位（id `adjust-tab-beauty`），页签按钮内边距 `px_0p5()`（2px）；最小窗口宽度预算：页签 `9×34 + 48 + 9×4 = 390`，内容 `2×(28 + 4 + 28 + 4 + 36) + 8 = 208`，总宽 `32 + 390 + 12 + 208 = 642 ≤ 644`。
+- **三行布局（112px）**：第 1 行磨皮（`beauty-smooth-slider`/`beauty-smooth-value`）与美白（`beauty-whiten-slider`/`beauty-whiten-value`）；第 2 行肤色（`beauty-tone-slider`/`beauty-tone-value`）与祛斑（`beauty-blemish-slider`/`beauty-blemish-value`）；第 3 行「一键美颜」（`beauty-preset`）与「重置」（`beauty-reset`）。滑块轨道 28px、数值宽 36px，每组「标签 + 滑块 + 数值」宽 100px，两列间距 8px。
+- **拖动**：四个滑块按下设置 dragging 并 `begin_session_interaction`，移动更新对应参数（`..current.beauty` 保留其它字段），松开或 `!event.dragging()` 时 `end_session_interaction`；历史合并规则同其它滑块。
+- **按钮**：一键美颜把四参数设为预设值并记一条历史，状态提示「已套用一键美颜」；重置归零并记一条历史，状态提示「已重置美颜」。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -1006,6 +1030,11 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 文本选区模型 | `TextInputState` 增加 `anchor`，选区为 `anchor` 与 `cursor` 之间的升序区间；无选区 `anchor == cursor` | 与常见编辑器一致；无选区时既有测试行为完全不变 |
 | 粘贴清洗 | 单行输入：`\r\n`/`\r`/`\n` 替换为空格、移除其它控制字符 | 避免多行或控制字符破坏单行布局，贴近浏览器单行输入行为 |
 | 应用图标资源与嵌入 | 矢量 SVG 为源、`tools/gen_icon.py`（仅标准库）生成 PNG/ICO 并入库；运行时 `include_bytes!` 内嵌 PNG；Windows exe 图标由 `build.rs` 在能定位 windres 时链接 | 离线可复现、跨平台一致；找不到资源工具链时跳过而不阻断构建（本机交叉编译有 `x86_64-w64-mingw32-windres`） |
+| 皮肤蒙版来源 | 肤质美颜直接复用 `portrait::skin_mask`（YCbCr 阈值）作为作用区域 | 不依赖模型权重、离线确定、测试可控；后续版本可替换为人像/人脸分割 |
+| 美颜 pass 顺序 | 磨皮→祛斑→美白→肤色，每个 pass 读写独立副本，仅改 `mask == 255` 像素 | 先平滑再补瑕疵最后调色，避免美白后目标被磨皮淡化；逐 pass 确定可测 |
+| 美颜在流水线中的位置 | 细节之后、抠图之前 | 肤质修整在全局色调与锐化降噪之后、背景透明化之前 |
+| 页签内边距收紧 | `tab_button` 内边距 4px→2px（`px_0p5()`），10 个页签总宽 390px | 容纳第 10 个「美颜」页签后仍满足 644px 最小窗口宽度预算（总计 642px） |
+| 美颜页签布局 | 三行 112px 两列：磨皮/美白、肤色/祛斑、一键美颜/重置；轨道 28px 数值 36px | 与区域页签同高保持调整栏稳定；一屏展示全部四个参数与预设入口 |
 
 ---
 
