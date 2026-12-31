@@ -8,5 +8,6 @@ pub use client::{
     parse_chat_response,
 };
 pub use controller::{
-    ChatController, MAX_MODEL_REQUESTS, SessionToolExecutor, SYSTEM_PROMPT, ToolExecutor,
+    ChatController, ExecutedStep, MAX_MODEL_REQUESTS, SessionToolExecutor, SYSTEM_PROMPT,
+    ToolExecutor,
 };

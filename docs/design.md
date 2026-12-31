@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.0.5 | 最后更新：2026-12-31
+> 版本：v0.0.7 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -98,9 +98,14 @@ main.rs
         ├── ui/crop_tool.rs  (裁剪选区数学与遮罩渲染，v0.0.4)
         ├── ui/adjust_bar.rs (调整栏：页签与曝光滑块等手动调整)
         ├── ui/white_balance_bar.rs (调整栏白平衡控件与映射纯函数，v0.0.5)
-        ├── ui/chat.rs       (对话面板)
+        ├── ui/chat.rs       (对话面板与 ChatState，v0.0.7)
+        ├── ui/text_input.rs (文本输入组件：纯状态 TextInputState + GPUI 实体，支持输入法组合，v0.0.7)
+        ├── ui/ai_settings.rs(AI 设置草稿/校验/密文/环境变量提示纯函数，v0.0.7)
         ├── ui/theme.rs      (主题/样式)
         ├── settings.rs      (主题模式与配置持久化)
+        ├── llm/             (LLM 客户端与对话控制器，v0.0.6)
+        │     ├── client.rs
+        │     └── controller.rs
         ├── engine/          (修图引擎)
         │     ├── image.rs
         │     ├── session.rs (非破坏性编辑会话)
@@ -109,6 +114,7 @@ main.rs
         │     └── white_balance.rs
         └── mcp/             (MCP 通信)
               ├── server.rs
+              ├── executor.rs (共享会话执行器，v0.0.6)
               └── tools.rs
 ```
 
@@ -240,6 +246,21 @@ struct CropParams {
 
 ---
 
+### 3.6 对话面板、AI 设置与共享编辑会话（v0.0.7）
+
+- **共享编辑会话**：`App.session` 改为 `SharedSession`（`Arc<Mutex<Option<EditSession>>>`），与 `SessionToolExecutor` 共享同一实例；手动调整（曝光/旋转/裁剪/白平衡）在锁内修改会话并渲染。`SharedImage`（`App.image`）仍是预览源的共享文档。`--mcp` 进程不受影响。
+- **对话控制器扩展**（`src/llm/controller.rs`）：
+  - `#[derive(Debug, Clone, PartialEq)] pub struct ExecutedStep { pub tool: String, pub arguments: Value, pub ok: bool, pub error: Option<String> }`
+  - `impl ExecutedStep { pub fn summary(&self) -> String }`：无参数 `"{tool}() · 成功"`；有参数 `"{tool}(k=JSON, ...) · 成功"`（键按升序，值 `serde_json::to_string`）；失败时把 ` · 成功` 换成 ` · 失败：{error}`（`error` 为 `None` 时取空串）。
+  - `ChatController::steps(&self) -> &[ExecutedStep]`：**最近一次 `send`** 的步骤，`send` 开始时清空；`set_config(&mut self, config: LlmConfig)` 更换配置并保留历史；其余行为与 §3.5 一致。
+- **对话状态**（`src/ui/chat.rs`，类型从 `app.rs` 移入）：`ChatRole { User, Assistant, System }`；`ChatMessage { role, content, steps: Vec<ExecutedStep> }`；`ChatState { messages: Vec<ChatMessage>, is_busy: bool }`，`ChatState::push_user/push_assistant/push_system` 追加消息（`push_assistant` 带走 `steps`）。
+- **文本输入组件**（`src/ui/text_input.rs`）：`TextInputState { value: String, cursor: usize }`（`cursor` 为字节下标且总在字符边界）提供纯方法 `new()`, `value() -> &str`, `set_value(&str)`（光标移到末尾）, `insert(&str)`, `backspace()`, `delete()`, `move_left()`, `move_right()`, `home()`, `end()`, `clear()`, `text_range() -> Range<usize>`（恒为 `cursor..cursor`）, `replace_range(range, text)`（用于输入法组合与粘贴，`range` 越界或不在字符边界时按空范围插入到尾部/就近处理，不得 panic）, `backspace`/`delete`/移动不得跨字符边界 panic。`pub struct TextInput` 为 GPUI 实体，封装 `TextInputState` 并实现 `EntityInputHandler`（`text_for_range`、`selected_text_range`、`marked_text_range`、`replace_text_in_range`、`unmark_text`、`bounds_for_range`、`character_index_for_point`），渲染文本与闪烁光标，`id/group` 可传入，`Enter` 触发构建时传入的回调，`set_value`/`value` 读写状态并 `cx.notify()`。输入框视觉：高约 32px、圆角、`surface` 背景、`border` 边框，聚焦时 `accent` 边框。
+- **AI 设置纯逻辑**（`src/ui/ai_settings.rs`）：`AiSettingsDraft { base_url, model, api_key }`，`from_llm_config(&LlmConfig)`、`validate(&self) -> Result<LlmConfig, String>`（trim 三个字段；错误文案分别为「Base URL 不能为空」「Base URL 必须以 http:// 或 https:// 开头」「模型名称不能为空」；`api_key` 可为空）；`mask_secret(&str) -> String`（每个字符替换为一个 `•`）；`env_override_hint(env: &impl Fn(&str) -> Option<OsString>) -> Option<&'static str>`（三个 `RUSTPS_LLM_*` 任一非空时返回「部分配置由环境变量覆盖，保存后仅对未被覆盖的项生效」）。
+- **App 集成**：`App.chat` 保存对话状态；`App.chat_input: Entity<TextInput>` 单行输入；`App.chat_controller: Arc<Mutex<ChatController>>`（`OpenAiClient` + `SessionToolExecutor(shared_session)`，配置取自 `settings::effective_llm_config`）。发送流程：`trim` 后为空或 `is_busy` 则忽略；否则 `push_user`、`is_busy = true`、清空输入框、`cx.notify()`；把控制器取出到后台任务（`cx.background_executor().spawn` 或 std 线程 + GPUI 定时器轮询，二者任选）执行 `send`；回到界面线程后按成功/失败更新 `ChatState`，写入当前会话步骤，再同步预览（见 §4.5）。后台执行期间不得持有 `SharedSession` 锁跨越 `send` 调用；界面渲染只在取参数时短暂加锁。
+- **AI 设置弹窗**：`ui/settings.rs` 分类导航「外观」「AI」，`App.settings_category: SettingsCategory { Appearance, Ai }`；AI 页由三个 `TextInput` 实体承载 Base URL / 模型 / API Key（API Key 以 `mask_secret` 渲染），底部「保存」按钮调用 `AiSettingsDraft::validate`，成功后 `settings::save_llm_config` 写入配置文件、用 `settings::effective_llm_config` 调用 `chat_controller.lock().unwrap().set_config(...)`，并显示「已保存」或错误文案。打开设置弹窗时三个输入框以当前配置文件值（`settings::load_llm_config`）重新填充。
+
+---
+
 ## 四、UI 布局
 
 ```
@@ -339,6 +360,19 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 
 ---
 
+### 4.5 对话面板与 AI 设置交互（v0.0.7）
+
+- **对话面板**：位于预览列右侧，宽 380px，背景 `panel`，左边框 `border`。顶部标题「AI 助手」（text_lg）；中部消息列表（`flex_1`，`overflow_hidden` 或可滚动）；底部输入区：输入框（`chat-input`）+「发送」按钮（`chat-send`）。消息块：角色标签（text_xs：`你` 前缀 `accent`、`AI` 前缀 `text_muted`、`系统` 前缀 `danger`）+ 正文（text_sm，`text`）；AI 消息若有步骤，则在其下方逐行列出 `ExecutedStep::summary()`（text_xs，`text_muted`，失败行 `danger`）。`is_busy` 时消息列表末尾显示「思考中…」，发送按钮显示「发送中…」且不可点击。空对话引导语「描述你想怎么修图，例如“把照片调亮一点”」。
+- **输入与发送**：输入框获得焦点时键入文字（含输入法组合），`Enter` 或点击「发送」触发发送；发送后输入框清空并保持焦点；`is_busy` 时不响应发送。未打开图片时允许发送（由模型根据 `get_image_state` 的 `open:false` 自行处理）。
+- **后台执行与回填**：见 §3.6。成功后 AI 消息正文取 `send` 返回文本，步骤取 `ChatController::steps` 的克隆；失败时追加 `系统` 消息（错误文本），不追加 AI 消息。
+- **预览刷新规则**：对话结束（成功或失败）后，App 取共享会话最新 `render()` 结果与 `params`：
+  - 若共享文档为 `None` 而会话已有图片（AI 调用了 `open_image`）：放入渲染结果、重置视图、退出裁剪模式、`document_revision += 1`；
+  - 若渲染结果尺寸与原共享文档不同：替换文档、`preview.reset_view()`、退出裁剪模式、`document_revision += 1`；
+  - 尺寸相同但参数或像素已变（与上次记录比较 `params` 或直接比较修订）：替换文档、`document_revision += 1`（不重置视图）；
+  - 无变化则不替换。
+  所有手动控件（调整栏数值、工具条角度、白平衡页签）在 `render()` 中从共享会话参数读取，保证与 AI 修改同步。
+- **AI 设置页**：左侧分类按钮「外观」「AI」（选中项 `accent` 边框/背景高亮，样式同主题选项卡片）；右侧 AI 页从上到下为 `Base URL` 标签 + 输入框、`模型` 标签 + 输入框、`API Key` 标签 + 输入框（密文显示）、环境变量提示（若适用，text_xs `text_muted`）、「保存」按钮（样式同「重置」按钮，id `ai-settings-save`）与保存状态文本（成功「已保存」，失败 `danger` 色显示校验错误）。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -370,6 +404,10 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | LLM HTTP 客户端 | 基于 rustls 的 `ureq` 或 `reqwest`，禁用 native-tls | 跨平台无系统 OpenSSL 依赖；单二进制发布 |
 | 对话循环上限 | 每次用户消息最多 8 次模型请求 | 防止模型反复调用工具导致无限循环与费用失控 |
 | 测试离线化 | LLM 测试用 `127.0.0.1` 假 HTTP 服务与假模型/假工具，不访问外网 | 可重复、无密钥依赖、CI 友好 |
+| 应用内对话与手动操作共享会话 | `App.session` 改为 `SharedSession`，对话工具执行器与界面共用同一 `EditSession` | AI 修改必须反映到预览与控件，手动修改也对 AI 可见 |
+| 对话后台执行 | `ChatController::send` 在后台线程运行，完成后回界面线程更新状态并同步预览 | 网络请求耗时不可阻塞 GPUI 事件循环 |
+| 文本输入实现 | 自建轻量 `TextInput` 实体实现 GPUI `EntityInputHandler`（参考 gpui 自带示例思路，不引入第三方组件库） | 支持中文输入法组合、无额外依赖、可控样式与可单测的纯状态 |
+| AI 设置保存语义 | 只把用户输入值写入 settings.json，生效配置再由环境变量覆盖得到 | 环境变量不被固化为配置，提示清晰 |
 
 ---
 

@@ -1,15 +1,25 @@
-//! In-app settings dialog: centered modal with category navigation and theme options.
+//! 应用内设置弹窗：分类导航（外观 / AI）、主题选项与 AI 配置。
 
 use gpui::prelude::*;
 use gpui::{
-    ClickEvent, Context, FontWeight, Hsla, IntoElement, MouseButton, div, px, svg,
+    ClickEvent, Context, Entity, FontWeight, Hsla, IntoElement, MouseButton, div, px, svg,
 };
 
 use crate::app::App;
 use crate::settings::ThemeMode;
+use crate::ui::ai_settings::env_override_hint;
+use crate::ui::text_input::TextInput;
 use crate::ui::theme::Theme;
 
 const ICON_CLOSE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"/></svg>"##;
+
+/// 设置弹窗左侧分类。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SettingsCategory {
+    #[default]
+    Appearance,
+    Ai,
+}
 
 fn icon(data: &'static str, size: f32, color: Hsla) -> impl IntoElement {
     svg()
@@ -19,6 +29,45 @@ fn icon(data: &'static str, size: f32, color: Hsla) -> impl IntoElement {
         .text_color(color)
 }
 
+fn category_button(
+    id: &'static str,
+    label: &'static str,
+    category: SettingsCategory,
+    current: SettingsCategory,
+    palette: &'static Theme,
+    cx: &mut Context<App>,
+) -> impl IntoElement + use<> {
+    let selected = category == current;
+    let mut button = div()
+        .id(id)
+        .flex()
+        .items_center()
+        .w_full()
+        .px_3()
+        .py_2()
+        .rounded_md()
+        .border_1()
+        .text_sm()
+        .cursor_pointer();
+    if selected {
+        button = button
+            .border_color(palette.accent)
+            .bg(palette.surface)
+            .text_color(palette.accent);
+    } else {
+        button = button
+            .border_color(palette.border)
+            .bg(palette.panel)
+            .text_color(palette.text)
+            .hover(move |style| style.bg(palette.surface));
+    }
+    button
+        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+            this.set_settings_category(category, cx);
+        }))
+        .child(label)
+}
+
 fn theme_option(
     id: &'static str,
     label: &'static str,
@@ -26,7 +75,7 @@ fn theme_option(
     current: ThemeMode,
     palette: &'static Theme,
     cx: &mut Context<App>,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let selected = mode == current;
     let border = if selected {
         palette.accent
@@ -85,12 +134,35 @@ fn theme_option(
         .child(div().text_sm().child(label))
 }
 
-/// Render the settings modal overlay.
+fn labeled_input(
+    label: &'static str,
+    input: &Entity<TextInput>,
+    palette: &'static Theme,
+) -> impl IntoElement + use<> {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(
+            div()
+                .text_sm()
+                .text_color(palette.text_muted)
+                .child(label),
+        )
+        .child(input.clone())
+}
+
+/// 渲染设置弹窗遮罩。
 pub fn render(
     current: ThemeMode,
+    category: SettingsCategory,
+    base_url_input: &Entity<TextInput>,
+    model_input: &Entity<TextInput>,
+    api_key_input: &Entity<TextInput>,
+    ai_status: Option<&std::result::Result<(), String>>,
     palette: &'static Theme,
     cx: &mut Context<App>,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let scrim = palette.background.opacity(0.65);
 
     let nav = div()
@@ -111,20 +183,29 @@ pub fn render(
                 .text_color(palette.text_muted)
                 .child("设置"),
         )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .px_3()
-                .py_2()
-                .rounded_md()
-                .bg(palette.panel)
-                .text_sm()
-                .text_color(palette.accent)
-                .child("外观"),
-        );
+        .child(category_button(
+            "settings-category-appearance",
+            "外观",
+            SettingsCategory::Appearance,
+            category,
+            palette,
+            cx,
+        ))
+        .child(category_button(
+            "settings-category-ai",
+            "AI",
+            SettingsCategory::Ai,
+            category,
+            palette,
+            cx,
+        ));
 
-    let content = div()
+    let title = match category {
+        SettingsCategory::Appearance => "外观",
+        SettingsCategory::Ai => "AI",
+    };
+
+    let mut content = div()
         .flex()
         .flex_col()
         .flex_1()
@@ -132,6 +213,7 @@ pub fn render(
         .h_full()
         .p_6()
         .gap_4()
+        .overflow_hidden()
         .child(
             div()
                 .flex()
@@ -142,7 +224,7 @@ pub fn render(
                     div()
                         .text_lg()
                         .font_weight(FontWeight::MEDIUM)
-                        .child("外观"),
+                        .child(title),
                 )
                 .child(
                     div()
@@ -160,43 +242,92 @@ pub fn render(
                         }))
                         .child(icon(ICON_CLOSE, 14.0, palette.text)),
                 ),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(palette.text_muted)
-                .child("主题"),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(theme_option(
-                    "theme-option-light",
-                    "浅色",
-                    ThemeMode::Light,
-                    current,
-                    palette,
-                    cx,
-                ))
-                .child(theme_option(
-                    "theme-option-dark",
-                    "深色",
-                    ThemeMode::Dark,
-                    current,
-                    palette,
-                    cx,
-                ))
-                .child(theme_option(
-                    "theme-option-system",
-                    "跟随系统",
-                    ThemeMode::System,
-                    current,
-                    palette,
-                    cx,
-                )),
         );
+
+    match category {
+        SettingsCategory::Appearance => {
+            content = content
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(palette.text_muted)
+                        .child("主题"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(theme_option(
+                            "theme-option-light",
+                            "浅色",
+                            ThemeMode::Light,
+                            current,
+                            palette,
+                            cx,
+                        ))
+                        .child(theme_option(
+                            "theme-option-dark",
+                            "深色",
+                            ThemeMode::Dark,
+                            current,
+                            palette,
+                            cx,
+                        ))
+                        .child(theme_option(
+                            "theme-option-system",
+                            "跟随系统",
+                            ThemeMode::System,
+                            current,
+                            palette,
+                            cx,
+                        )),
+                );
+        }
+        SettingsCategory::Ai => {
+            content = content
+                .child(labeled_input("Base URL", base_url_input, palette))
+                .child(labeled_input("模型", model_input, palette))
+                .child(labeled_input("API Key", api_key_input, palette));
+            let env = |key: &str| std::env::var_os(key);
+            if let Some(hint) = env_override_hint(&env) {
+                content = content.child(
+                    div()
+                        .text_xs()
+                        .text_color(palette.text_muted)
+                        .child(hint),
+                );
+            }
+            let save_button = div()
+                .id("ai-settings-save")
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(28.0))
+                .px_3()
+                .rounded_md()
+                .bg(palette.surface)
+                .border_1()
+                .border_color(palette.border)
+                .text_sm()
+                .text_color(palette.text)
+                .cursor_pointer()
+                .hover(move |style| style.border_color(palette.accent).bg(palette.panel))
+                .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                    this.save_ai_settings(cx);
+                }))
+                .child("保存");
+            let mut row = div().flex().flex_row().items_center().gap_3().child(save_button);
+            if let Some(status) = ai_status {
+                let (text, color) = match status {
+                    Ok(()) => ("已保存".to_string(), palette.accent),
+                    Err(error) => (error.clone(), palette.danger),
+                };
+                row = row.child(div().text_sm().text_color(color).child(text));
+            }
+            content = content.child(row);
+        }
+    }
 
     let dialog = div()
         .id("settings-dialog")

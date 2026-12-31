@@ -5,46 +5,29 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use gpui::prelude::*;
 use gpui::{
-    Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
+    Bounds, Context, Entity, FocusHandle, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseExitEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions, Point, Pixels, Render,
-    RenderImage, ScrollDelta, ScrollEvent, Subscription, Window, actions, div, px,
+    RenderImage, ScrollDelta, ScrollEvent, Subscription, WeakEntity, Window, actions, div, px,
 };
 
 use crate::engine::{Crop, EditParams, EditSession, ImageDocument};
-use crate::mcp::SharedImage;
+use crate::llm::{ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor};
+use crate::mcp::{SharedImage, SharedSession};
 use crate::settings::{self, Settings, ThemeMode};
+use crate::ui::ai_settings::AiSettingsDraft;
+use crate::ui::chat::{self, ChatState};
 use crate::ui::crop_tool::{self, CropRatio};
 use crate::ui::settings as settings_ui;
+pub use crate::ui::settings::SettingsCategory;
+use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
-use crate::ui::{adjust_bar, chat, preview, status_bar, title_bar, toolbar, white_balance_bar};
+use crate::ui::{adjust_bar, preview, status_bar, title_bar, toolbar, white_balance_bar};
 
 actions!(rustps, [OpenImage]);
 
 const APP_NAME: &str = "RustPS";
 #[cfg(target_os = "linux")]
 const TITLEBAR_DRAG_THRESHOLD: f32 = 4.0;
-
-/// Who authored a chat message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChatRole {
-    User,
-    Assistant,
-}
-
-/// A single message in the conversation with the AI.
-#[derive(Debug, Clone)]
-pub struct ChatMessage {
-    pub role: ChatRole,
-    pub content: String,
-}
-
-/// Conversation state shown in the chat panel.
-#[derive(Debug, Default)]
-pub struct ChatState {
-    pub messages: Vec<ChatMessage>,
-    pub input: String,
-    pub is_busy: bool,
-}
 
 /// GPU texture cached for the document currently shown in the preview.
 struct PreviewTexture {
@@ -56,17 +39,26 @@ struct PreviewTexture {
     image: Arc<RenderImage>,
 }
 
-/// Root application view: owns the image state and the chat state.
+/// Root application view: owns the image state, shared edit session and chat state.
 pub struct App {
-    /// Currently opened image document, shared with the MCP server so AI tool
-    /// calls edit the same document the preview shows.
+    /// Currently opened image document shown in the preview.
     pub image: SharedImage,
+    /// Non-destructive edit session shared with the chat tool executor.
+    pub session: SharedSession,
     /// Chat history and input state for the AI assistant.
     pub chat: ChatState,
+    /// Controller running LLM tool loops in the background.
+    pub chat_controller: Arc<Mutex<ChatController>>,
+    /// Single-line chat input.
+    pub chat_input: Entity<TextInput>,
+    ai_base_url_input: Entity<TextInput>,
+    ai_model_input: Entity<TextInput>,
+    ai_api_key_input: Entity<TextInput>,
+    pub settings_category: SettingsCategory,
+    ai_save_status: Option<std::result::Result<(), String>>,
     focus_handle: FocusHandle,
     preview: preview::PreviewState,
     preview_texture: Option<PreviewTexture>,
-    session: Option<EditSession>,
     exposure_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     exposure_dragging: bool,
     angle_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -91,16 +83,105 @@ pub struct App {
     _appearance_subscription: Option<Subscription>,
 }
 
+fn make_ai_input(
+    cx: &mut Context<App>,
+    id: &'static str,
+    placeholder: &'static str,
+    initial: &str,
+    masked: bool,
+    palette: &'static Theme,
+    app_weak: WeakEntity<App>,
+) -> Entity<TextInput> {
+    let initial = initial.to_string();
+    cx.new(|cx| {
+        let mut input = TextInput::new(cx, id, placeholder, move |window, cx| {
+            let weak = app_weak.clone();
+            window.defer(cx, move |_window, cx| {
+                let _ = weak.update(cx, |app, cx| app.save_ai_settings(cx));
+            });
+        })
+        .with_masked(masked);
+        input.set_value(&initial, cx);
+        input.set_palette(palette, cx);
+        input
+    })
+}
+
 impl App {
     pub fn new(cx: &mut Context<Self>, system_dark: bool) -> Self {
         let image: SharedImage = Arc::new(Mutex::new(None));
+        let session: SharedSession = Arc::new(Mutex::new(None));
+        let llm_config = settings::effective_llm_config(|key| std::env::var_os(key));
+        let chat_controller = Arc::new(Mutex::new(ChatController::new(
+            llm_config,
+            Box::new(OpenAiClient::new()),
+            Box::new(SessionToolExecutor::new(session.clone())),
+        )));
+
+        let settings = settings::load();
+        let palette = theme::resolve(settings.theme, system_dark);
+        let app_weak = cx.weak_entity();
+
+        let chat_weak = app_weak.clone();
+        let chat_input = cx.new(|cx| {
+            let mut input = TextInput::new(
+                cx,
+                "chat-input",
+                "描述你想怎么修图…",
+                move |window, cx| {
+                    let weak = chat_weak.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = weak.update(cx, |app, cx| app.send_chat(window, cx));
+                    });
+                },
+            );
+            input.set_palette(palette, cx);
+            input
+        });
+
+        let initial_llm = settings::load_llm_config();
+        let ai_base_url_input = make_ai_input(
+            cx,
+            "ai-base-url-input",
+            "https://api.openai.com/v1",
+            &initial_llm.base_url,
+            false,
+            palette,
+            app_weak.clone(),
+        );
+        let ai_model_input = make_ai_input(
+            cx,
+            "ai-model-input",
+            "gpt-4o-mini",
+            &initial_llm.model,
+            false,
+            palette,
+            app_weak.clone(),
+        );
+        let ai_api_key_input = make_ai_input(
+            cx,
+            "ai-api-key-input",
+            "API Key",
+            &initial_llm.api_key,
+            true,
+            palette,
+            app_weak,
+        );
+
         Self {
             image,
+            session,
             chat: ChatState::default(),
+            chat_controller,
+            chat_input,
+            ai_base_url_input,
+            ai_model_input,
+            ai_api_key_input,
+            settings_category: SettingsCategory::default(),
+            ai_save_status: None,
             focus_handle: cx.focus_handle(),
             preview: preview::PreviewState::new(),
             preview_texture: None,
-            session: None,
             exposure_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             exposure_dragging: false,
             angle_slider_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -118,7 +199,7 @@ impl App {
             document_revision: 0,
             status_message: None,
             window_title: APP_NAME.to_string(),
-            settings: settings::load(),
+            settings,
             system_dark,
             settings_open: false,
             titlebar_drag_origin: None,
@@ -139,6 +220,7 @@ impl App {
             }
             this.system_dark = system_dark;
             if this.settings.theme == ThemeMode::System {
+                this.sync_input_palettes(cx);
                 cx.notify();
             }
         });
@@ -149,8 +231,28 @@ impl App {
         theme::resolve(self.settings.theme, self.system_dark)
     }
 
+    fn sync_input_palettes(&self, cx: &mut Context<Self>) {
+        let palette = self.effective_theme();
+        self.chat_input
+            .update(cx, |input, cx| input.set_palette(palette, cx));
+        self.ai_base_url_input
+            .update(cx, |input, cx| input.set_palette(palette, cx));
+        self.ai_model_input
+            .update(cx, |input, cx| input.set_palette(palette, cx));
+        self.ai_api_key_input
+            .update(cx, |input, cx| input.set_palette(palette, cx));
+    }
+
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = true;
+        let config = settings::load_llm_config();
+        self.ai_base_url_input
+            .update(cx, |input, cx| input.set_value(&config.base_url, cx));
+        self.ai_model_input
+            .update(cx, |input, cx| input.set_value(&config.model, cx));
+        self.ai_api_key_input
+            .update(cx, |input, cx| input.set_value(&config.api_key, cx));
+        self.ai_save_status = None;
         cx.notify();
     }
 
@@ -159,11 +261,51 @@ impl App {
         cx.notify();
     }
 
+    pub(crate) fn set_settings_category(
+        &mut self,
+        category: SettingsCategory,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_category == category {
+            return;
+        }
+        self.settings_category = category;
+        cx.notify();
+    }
+
+    pub(crate) fn save_ai_settings(&mut self, cx: &mut Context<Self>) {
+        let draft = AiSettingsDraft {
+            base_url: self.ai_base_url_input.read(cx).value().to_string(),
+            model: self.ai_model_input.read(cx).value().to_string(),
+            api_key: self.ai_api_key_input.read(cx).value().to_string(),
+        };
+        match draft.validate() {
+            Ok(config) => match settings::save_llm_config(&config) {
+                Ok(()) => {
+                    let effective = settings::effective_llm_config(|key| std::env::var_os(key));
+                    self.chat_controller
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .set_config(effective);
+                    self.ai_save_status = Some(Ok(()));
+                }
+                Err(error) => {
+                    self.ai_save_status = Some(Err(format!("保存配置失败：{error}")));
+                }
+            },
+            Err(message) => {
+                self.ai_save_status = Some(Err(message));
+            }
+        }
+        cx.notify();
+    }
+
     pub(crate) fn set_theme_mode(&mut self, mode: ThemeMode, cx: &mut Context<Self>) {
         self.settings.theme = mode;
         if let Err(error) = settings::save(&self.settings) {
             self.status_message = Some(format!("保存设置失败：{error}"));
         }
+        self.sync_input_palettes(cx);
         cx.notify();
     }
 
@@ -173,6 +315,136 @@ impl App {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         guard.as_ref().map(ImageDocument::dimensions)
+    }
+
+    fn lock_session(&self) -> std::sync::MutexGuard<'_, Option<EditSession>> {
+        self.session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn session_params(&self) -> Option<EditParams> {
+        let guard = self.lock_session();
+        guard.as_ref().map(EditSession::params)
+    }
+
+    fn has_session(&self) -> bool {
+        self.lock_session().as_ref().is_some()
+    }
+
+    pub(crate) fn send_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat.is_busy {
+            return;
+        }
+        let text = self.chat_input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.chat.push_user(text.clone());
+        self.chat.is_busy = true;
+        self.chat_input.update(cx, |input, cx| {
+            input.set_value("", cx);
+            input.set_disabled(true, cx);
+        });
+        let handle = self.chat_input.read(cx).handle();
+        window.focus(&handle, cx);
+        cx.notify();
+
+        let controller = Arc::clone(&self.chat_controller);
+        cx.spawn_in(window, async move |this, cx| {
+            let (outcome, steps) = cx
+                .background_executor()
+                .spawn(async move {
+                    let mut guard = controller
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let outcome = guard.send(&text);
+                    let steps = guard.steps().to_vec();
+                    (outcome, steps)
+                })
+                .await;
+            this.update_in(cx, |app, window, cx| {
+                app.finish_chat((outcome, steps), window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn finish_chat(
+        &mut self,
+        result: (std::result::Result<String, String>, Vec<ExecutedStep>),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.chat.is_busy = false;
+        self.chat_input
+            .update(cx, |input, cx| input.set_disabled(false, cx));
+        let handle = self.chat_input.read(cx).handle();
+        window.focus(&handle, cx);
+        let (outcome, steps) = result;
+        match outcome {
+            Ok(text) => self.chat.push_assistant(text, steps),
+            Err(error) => self.chat.push_system(error),
+        }
+        self.sync_preview_from_session();
+        cx.notify();
+    }
+
+    fn exit_crop_mode(&mut self) {
+        self.crop_mode = false;
+        self.crop_selection = None;
+        self.crop_anchor = None;
+        self.crop_dragging = false;
+        self.crop_ratio = CropRatio::Free;
+        self.angle_dragging = false;
+        self.exposure_dragging = false;
+        self.wb_temperature_dragging = false;
+        self.wb_tint_dragging = false;
+    }
+
+    fn sync_preview_from_session(&mut self) {
+        let (params, rendered) = {
+            let guard = self.lock_session();
+            match guard.as_ref() {
+                Some(session) => (session.params(), session.render()),
+                None => return,
+            }
+        };
+        let rendered_size = rendered.dimensions();
+        let params_changed = self
+            .preview_texture
+            .as_ref()
+            .is_none_or(|cached| cached.params != params);
+        let (replace, reset_view) = {
+            let mut guard = self
+                .image
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let (replace, reset_view) = match guard.as_ref() {
+                None => (true, true),
+                Some(existing) if existing.dimensions() != rendered_size => (true, true),
+                Some(existing)
+                    if params_changed
+                        || existing.name != rendered.name
+                        || existing.pixels.as_raw() != rendered.pixels.as_raw() =>
+                {
+                    (true, false)
+                }
+                Some(_) => (false, false),
+            };
+            if replace {
+                *guard = Some(rendered);
+            }
+            (replace, reset_view)
+        };
+        if replace {
+            self.document_revision = self.document_revision.wrapping_add(1);
+            if reset_view {
+                self.preview.reset_view();
+                self.exit_crop_mode();
+            }
+        }
     }
 
     fn open_image(&mut self, _: &OpenImage, window: &mut Window, cx: &mut Context<Self>) {
@@ -219,11 +491,14 @@ impl App {
                 self.status_message = None;
                 let session = EditSession::new(document);
                 let rendered = session.render();
+                {
+                    let mut guard = self.lock_session();
+                    *guard = Some(session);
+                }
                 *self
                     .image
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
-                self.session = Some(session);
                 self.exposure_dragging = false;
                 self.angle_dragging = false;
                 self.adjust_tab = adjust_bar::AdjustTab::Exposure;
@@ -249,16 +524,19 @@ impl App {
 
     /// 把新的曝光值写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
     pub(crate) fn set_exposure(&mut self, ev: f32, cx: &mut Context<Self>) {
-        let Some(session) = self.session.as_mut() else {
-            return;
+        let rendered = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if session.params().exposure_ev == ev {
+                return;
+            }
+            if session.set_exposure(ev).is_err() {
+                return;
+            }
+            session.render()
         };
-        if session.params().exposure_ev == ev {
-            return;
-        }
-        if session.set_exposure(ev).is_err() {
-            return;
-        }
-        let rendered = session.render();
         *self
             .image
             .lock()
@@ -292,7 +570,8 @@ impl App {
     /// 设置旋转角度并重渲染：替换共享文档、递增修订号并重置视图。
     pub(crate) fn set_rotation_degrees(&mut self, degrees: f32, cx: &mut Context<Self>) {
         let rendered = {
-            let Some(session) = self.session.as_mut() else {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
                 return;
             };
             let before = session.params();
@@ -312,9 +591,8 @@ impl App {
 
     pub(crate) fn rotate_by(&mut self, delta: f32, cx: &mut Context<Self>) {
         let Some(current) = self
-            .session
-            .as_ref()
-            .map(|session| session.params().rotation_degrees)
+            .session_params()
+            .map(|params| params.rotation_degrees)
         else {
             return;
         };
@@ -326,7 +604,7 @@ impl App {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
-        if self.session.is_none() {
+        if !self.has_session() {
             return;
         }
         self.angle_dragging = true;
@@ -361,7 +639,7 @@ impl App {
     }
 
     pub(crate) fn enter_crop_mode(&mut self, cx: &mut Context<Self>) {
-        if self.session.is_none() {
+        if !self.has_session() {
             return;
         }
         self.crop_mode = true;
@@ -392,7 +670,7 @@ impl App {
     }
 
     pub(crate) fn confirm_crop(&mut self, cx: &mut Context<Self>) {
-        if self.session.is_none() {
+        if !self.has_session() {
             return;
         }
         let Some(selection) = self.crop_selection else {
@@ -401,7 +679,8 @@ impl App {
             return;
         };
         let outcome: std::result::Result<ImageDocument, String> = {
-            let Some(session) = self.session.as_mut() else {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
                 return;
             };
             let params = session.params();
@@ -455,7 +734,7 @@ impl App {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
-        if self.session.is_none() {
+        if !self.has_session() {
             return;
         }
         if event.click_count >= 2 {
@@ -510,7 +789,8 @@ impl App {
         cx: &mut Context<Self>,
     ) {
         let outcome: std::result::Result<ImageDocument, String> = {
-            let Some(session) = self.session.as_mut() else {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
                 return;
             };
             let current = session.params();
@@ -547,7 +827,8 @@ impl App {
     /// 基于原图自动估算白平衡并应用；失败时在状态栏提示且不改参数。
     pub(crate) fn auto_white_balance(&mut self, cx: &mut Context<Self>) {
         let outcome: std::result::Result<ImageDocument, ()> = {
-            let Some(session) = self.session.as_mut() else {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
                 return;
             };
             match session.auto_white_balance() {
@@ -577,7 +858,7 @@ impl App {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
-        let Some(current) = self.session.as_ref().map(|session| session.params()) else {
+        let Some(current) = self.session_params() else {
             return;
         };
         if event.click_count >= 2 {
@@ -606,7 +887,7 @@ impl App {
             self.wb_temperature_dragging = false;
             return;
         }
-        let Some(current) = self.session.as_ref().map(|session| session.params()) else {
+        let Some(current) = self.session_params() else {
             return;
         };
         let temperature = white_balance_bar::temperature_at_position(
@@ -630,7 +911,7 @@ impl App {
         event: &MouseDownEvent,
         cx: &mut Context<Self>,
     ) {
-        let Some(current) = self.session.as_ref().map(|session| session.params()) else {
+        let Some(current) = self.session_params() else {
             return;
         };
         if event.click_count >= 2 {
@@ -659,7 +940,7 @@ impl App {
             self.wb_tint_dragging = false;
             return;
         }
-        let Some(current) = self.session.as_ref().map(|session| session.params()) else {
+        let Some(current) = self.session_params() else {
             return;
         };
         let tint = white_balance_bar::tint_at_position(
@@ -877,11 +1158,7 @@ impl Render for App {
             self.window_title = title.clone();
         }
 
-        let params = self
-            .session
-            .as_ref()
-            .map(EditSession::params)
-            .unwrap_or_default();
+        let params = self.session_params().unwrap_or_default();
         let revision = self.document_revision;
         let fingerprint = document.map(|document| {
             (
@@ -977,7 +1254,8 @@ impl Render for App {
             (Some(_), None) => {}
         }
 
-        let chat_panel = chat::render(&self.chat, palette);
+        let chat_panel =
+            chat::render(&self.chat, &self.chat_input, palette, cx);
         let status = status_bar::render(document, zoom, self.status_message.as_deref(), palette);
 
         let mut preview_column = div()
@@ -1057,7 +1335,16 @@ impl Render for App {
             .child(status);
 
         if self.settings_open {
-            root.child(settings_ui::render(self.settings.theme, palette, cx))
+            root.child(settings_ui::render(
+                self.settings.theme,
+                self.settings_category,
+                &self.ai_base_url_input,
+                &self.ai_model_input,
+                &self.ai_api_key_input,
+                self.ai_save_status.as_ref(),
+                palette,
+                cx,
+            ))
         } else {
             root
         }

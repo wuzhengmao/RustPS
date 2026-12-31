@@ -43,8 +43,58 @@ impl ToolExecutor for SessionToolExecutor {
     }
 }
 
+/// 一次用户消息中执行的单个工具调用记录。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExecutedStep {
+    pub tool: String,
+    pub arguments: Value,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
+impl ExecutedStep {
+    /// 生成步骤摘要：`工具名(参数摘要) · 成功` 或 `工具名(参数摘要) · 失败：错误`。
+    pub fn summary(&self) -> String {
+        let args = match &self.arguments {
+            Value::Object(map) => {
+                let mut entries: Vec<(&String, &Value)> = map.iter().collect();
+                entries.sort_by(|left, right| left.0.cmp(right.0));
+                entries
+                    .into_iter()
+                    .map(|(key, value)| {
+                        let text = serde_json::to_string(value)
+                            .unwrap_or_else(|_| "null".to_string());
+                        format!("{key}={text}")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+            Value::Null => String::new(),
+            other => serde_json::to_string(other).unwrap_or_default(),
+        };
+        if self.ok {
+            format!("{}({args}) · 成功", self.tool)
+        } else {
+            let error = self.error.as_deref().unwrap_or("");
+            format!("{}({args}) · 失败：{error}", self.tool)
+        }
+    }
+}
+
 fn tool_error(message: impl Into<String>) -> Value {
     json!({ "ok": false, "error": message.into() })
+}
+
+fn interpret_tool_result(result: &Value) -> (bool, Option<String>) {
+    if matches!(result.get("ok"), Some(Value::Bool(false))) {
+        let error = result
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        (false, error)
+    } else {
+        (true, None)
+    }
 }
 
 /// 同步驱动的对话控制器：持有历史、生效 LLM 配置、模型客户端与工具执行器。
@@ -53,6 +103,7 @@ pub struct ChatController {
     model: Box<dyn ChatModel>,
     executor: Box<dyn ToolExecutor>,
     history: Vec<ChatMessage>,
+    steps: Vec<ExecutedStep>,
 }
 
 impl ChatController {
@@ -66,6 +117,7 @@ impl ChatController {
             model,
             executor,
             history: vec![ChatMessage::system(SYSTEM_PROMPT)],
+            steps: Vec::new(),
         }
     }
 
@@ -77,8 +129,19 @@ impl ChatController {
         &self.history
     }
 
+    /// 最近一次 `send` 中执行过的工具调用步骤。
+    pub fn steps(&self) -> &[ExecutedStep] {
+        &self.steps
+    }
+
+    /// 替换生效配置，保留对话历史与步骤记录。
+    pub fn set_config(&mut self, config: LlmConfig) {
+        self.config = config;
+    }
+
     /// 发送一条用户消息并运行工具调用循环，返回助手最终文本或错误。
     pub fn send(&mut self, user_text: &str) -> Result<String, String> {
+        self.steps.clear();
         if !self.config.is_configured() {
             return Err(
                 "未配置 LLM API Key：请在设置中填写 API Key，或设置环境变量 RUSTPS_LLM_API_KEY"
@@ -111,9 +174,19 @@ impl ChatController {
         Ok(LIMIT_MESSAGE.to_string())
     }
 
-    fn run_tool_call(&self, call: &ToolCall) -> Value {
+    fn run_tool_call(&mut self, call: &ToolCall) -> Value {
         if !is_known_tool(&call.name) {
-            return tool_error(format!("未知工具：{}", call.name));
+            let parsed = serde_json::from_str::<Value>(call.arguments.trim())
+                .unwrap_or_else(|_| json!({}));
+            let step_arguments = if parsed.is_object() { parsed } else { json!({}) };
+            let error = format!("未知工具：{}", call.name);
+            self.steps.push(ExecutedStep {
+                tool: call.name.clone(),
+                arguments: step_arguments,
+                ok: false,
+                error: Some(error.clone()),
+            });
+            return tool_error(error);
         }
         let trimmed = call.arguments.trim();
         let arguments: Value = if trimmed.is_empty() {
@@ -122,16 +195,38 @@ impl ChatController {
             match serde_json::from_str::<Value>(trimmed) {
                 Ok(value) => value,
                 Err(error) => {
-                    return tool_error(format!("工具参数不是合法 JSON：{error}"));
+                    let error = format!("工具参数不是合法 JSON：{error}");
+                    self.steps.push(ExecutedStep {
+                        tool: call.name.clone(),
+                        arguments: json!({}),
+                        ok: false,
+                        error: Some(error.clone()),
+                    });
+                    return tool_error(error);
                 }
             }
         };
         if !arguments.is_object() {
-            return tool_error("工具参数必须是 JSON 对象");
+            let error = "工具参数必须是 JSON 对象".to_string();
+            self.steps.push(ExecutedStep {
+                tool: call.name.clone(),
+                arguments: arguments.clone(),
+                ok: false,
+                error: Some(error.clone()),
+            });
+            return tool_error(error);
         }
-        match self.executor.execute(&call.name, &arguments) {
+        let result = match self.executor.execute(&call.name, &arguments) {
             Ok(result) => result,
             Err(error) => tool_error(format!("工具执行失败：{error}")),
-        }
+        };
+        let (ok, error) = interpret_tool_result(&result);
+        self.steps.push(ExecutedStep {
+            tool: call.name.clone(),
+            arguments,
+            ok,
+            error,
+        });
+        result
     }
 }
