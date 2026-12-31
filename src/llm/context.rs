@@ -17,6 +17,7 @@ pub fn estimate_message_chars(message: &ChatMessage) -> usize {
         ChatMessage::System { content } | ChatMessage::User { content } => {
             content.chars().count() + 8
         }
+        ChatMessage::UserWithImage { content, .. } => content.chars().count() + 64 + 8,
         ChatMessage::Assistant {
             content,
             tool_calls,
@@ -88,8 +89,16 @@ pub fn trim_history(history: &mut Vec<ChatMessage>, budget_chars: usize) -> usiz
     if history.len() > sys_len {
         if start >= history.len() {
             start = history.len() - 1;
-        } else if !matches!(history[start], ChatMessage::User { .. }) {
-            match (start..history.len()).find(|&index| matches!(history[index], ChatMessage::User { .. })) {
+        } else if !matches!(
+            history[start],
+            ChatMessage::User { .. } | ChatMessage::UserWithImage { .. }
+        ) {
+            match (start..history.len()).find(|&index| {
+                matches!(
+                    history[index],
+                    ChatMessage::User { .. } | ChatMessage::UserWithImage { .. }
+                )
+            }) {
                 Some(user_index) => start = user_index,
                 None => start = history.len() - 1,
             }

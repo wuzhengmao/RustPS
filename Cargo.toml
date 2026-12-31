@@ -1,6 +1,6 @@
 [package]
 name = "rustps"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 description = "AI natural-language photo editor: chat with an AI that drives the editing engine over MCP, with a live GPUI preview."
 license = "Apache-2.0"
@@ -50,3 +50,6 @@ serde_json = "1"
 # HTTP client for the LLM integration: rustls with the ring provider only
 # (no native-tls / openssl / aws-lc-rs).
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
+
+# Base64 for image preview payloads sent to vision models and MCP clients.
+base64 = "0.22"

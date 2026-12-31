@@ -1,5 +1,8 @@
 //! 对话会话模型、UI / LLM 消息转换与 `sessions.json` 持久化。
+//!
+//! v0.1.2 起会话以图片路径为键（空串表示未打开图片），移除手动多会话管理。
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -64,85 +67,60 @@ pub struct SessionMessage {
     pub steps: Vec<SessionStep>,
 }
 
-/// 单个对话会话。
+/// 单个对话会话（以图片路径为键）。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ChatSession {
-    pub id: String,
+    pub image_path: String,
     pub title: String,
     pub messages: Vec<SessionMessage>,
 }
 
-/// 持久化到 `sessions.json` 的会话集合与当前会话 id。
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// 持久化到 `sessions.json` 的会话集合。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(default)]
 pub struct ChatSessions {
     pub sessions: Vec<ChatSession>,
-    pub active_id: Option<String>,
-}
-
-impl Default for ChatSessions {
-    fn default() -> Self {
-        Self {
-            sessions: vec![ChatSession {
-                id: "session-1".to_string(),
-                title: "新会话".to_string(),
-                messages: Vec::new(),
-            }],
-            active_id: Some("session-1".to_string()),
-        }
-    }
 }
 
 impl ChatSessions {
-    pub fn active(&self) -> Option<&ChatSession> {
-        if let Some(id) = self.active_id.as_deref() {
-            if let Some(session) = self.sessions.iter().find(|session| session.id == id) {
-                return Some(session);
-            }
+    /// 按图片路径查找会话。
+    pub fn session_for(&self, image_path: &str) -> Option<&ChatSession> {
+        self.sessions
+            .iter()
+            .find(|session| session.image_path == image_path)
+    }
+
+    /// 按图片路径查找可变会话。
+    pub fn session_for_mut(&mut self, image_path: &str) -> Option<&mut ChatSession> {
+        self.sessions
+            .iter_mut()
+            .find(|session| session.image_path == image_path)
+    }
+
+    /// 返回指定图片路径的会话；不存在时追加一个空会话。
+    pub fn ensure_session(&mut self, image_path: &str) -> &mut ChatSession {
+        if let Some(position) = self
+            .sessions
+            .iter()
+            .position(|session| session.image_path == image_path)
+        {
+            return &mut self.sessions[position];
         }
-        self.sessions.first()
-    }
-
-    pub fn active_id(&self) -> Option<&str> {
-        self.active_id.as_deref()
-    }
-
-    /// 切换当前会话；未知 id 返回 false 且不改变状态。
-    pub fn set_active(&mut self, id: &str) -> bool {
-        if self.sessions.iter().any(|session| session.id == id) {
-            self.active_id = Some(id.to_string());
-            true
-        } else {
-            false
-        }
-    }
-
-    /// 追加一个使用最小未占用 `session-<n>` id 的新会话并设为当前会话。
-    pub fn new_session(&mut self) -> String {
-        let mut index = 1_u32;
-        let id = loop {
-            let candidate = format!("session-{index}");
-            if !self.sessions.iter().any(|session| session.id == candidate) {
-                break candidate;
-            }
-            index += 1;
-        };
         self.sessions.push(ChatSession {
-            id: id.clone(),
+            image_path: image_path.to_string(),
             title: "新会话".to_string(),
             messages: Vec::new(),
         });
-        self.active_id = Some(id.clone());
-        id
+        self.sessions.last_mut().expect("刚追加的会话必然存在")
     }
 
-    /// 按 id 替换已有会话，否则追加。
+    /// 按图片路径替换已有会话，否则追加。
     pub fn upsert(&mut self, session: ChatSession) {
         if let Some(existing) = self
             .sessions
             .iter_mut()
-            .find(|existing| existing.id == session.id)
+            .find(|existing| existing.image_path == session.image_path)
         {
             *existing = session;
         } else {
@@ -150,50 +128,28 @@ impl ChatSessions {
         }
     }
 
-    /// 删除指定会话；删空后补默认会话，删除当前会话时回退到第一个会话。
-    pub fn remove(&mut self, id: &str) -> bool {
-        let Some(position) = self.sessions.iter().position(|session| session.id == id) else {
+    /// 删除指定图片路径的会话。
+    pub fn remove(&mut self, image_path: &str) -> bool {
+        let Some(position) = self
+            .sessions
+            .iter()
+            .position(|session| session.image_path == image_path)
+        else {
             return false;
         };
-        let removed_active = self
-            .active()
-            .is_some_and(|session| session.id == id);
         self.sessions.remove(position);
-        if self.sessions.is_empty() {
-            *self = Self::default();
-            return true;
-        }
-        if removed_active {
-            self.active_id = self.sessions.first().map(|session| session.id.clone());
-        }
         true
     }
 
-    /// 重命名指定会话；trim 后为空拒绝并返回 false。
-    pub fn rename(&mut self, id: &str, title: &str) -> bool {
-        let trimmed = title.trim();
-        if trimmed.is_empty() {
-            return false;
-        }
-        let Some(session) = self.sessions.iter_mut().find(|session| session.id == id) else {
-            return false;
-        };
-        session.title = trimmed.to_string();
-        true
-    }
-
-    /// 保证至少存在一个会话，且 active_id 指向存在的会话。
+    /// 按图片路径去重（保留第一条），空标题改为「新会话」。
     pub fn normalize(&mut self) {
-        if self.sessions.is_empty() {
-            *self = Self::default();
-            return;
-        }
-        let valid = self
-            .active_id
-            .as_deref()
-            .is_some_and(|id| self.sessions.iter().any(|session| session.id == id));
-        if !valid {
-            self.active_id = self.sessions.first().map(|session| session.id.clone());
+        let mut seen = HashSet::new();
+        self.sessions
+            .retain(|session| seen.insert(session.image_path.clone()));
+        for session in &mut self.sessions {
+            if session.title.trim().is_empty() {
+                session.title = "新会话".to_string();
+            }
         }
     }
 
@@ -298,12 +254,88 @@ fn current_platform() -> SettingsPlatform {
     }
 }
 
-/// 从指定路径加载会话；文件缺失或 JSON 非法时返回默认单会话。
-pub fn load_chat_sessions_from(path: &Path) -> ChatSessions {
-    let mut sessions = fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<ChatSessions>(&text).ok())
+/// 顶层含 `active_id`，或顶层数组任一项含 `id` 而不含 `image_path`，视为旧格式。
+fn is_legacy_sessions(value: &Value) -> bool {
+    let Some(object) = value.as_object() else {
+        return false;
+    };
+    if object.contains_key("active_id") {
+        return true;
+    }
+    object
+        .get("sessions")
+        .and_then(Value::as_array)
+        .is_some_and(|sessions| {
+            sessions.iter().any(|session| {
+                session
+                    .as_object()
+                    .is_some_and(|item| item.contains_key("id") && !item.contains_key("image_path"))
+            })
+        })
+}
+
+/// 旧格式迁移：只保留原当前会话（找不到 active_id 时取第一条），映射到空路径键。
+fn migrate_legacy_sessions(value: &Value) -> ChatSessions {
+    let Some(object) = value.as_object() else {
+        return ChatSessions::default();
+    };
+    let sessions = object
+        .get("sessions")
+        .and_then(Value::as_array)
+        .cloned()
         .unwrap_or_default();
+    if sessions.is_empty() {
+        return ChatSessions::default();
+    }
+    let active_id = object.get("active_id").and_then(Value::as_str);
+    let chosen = active_id
+        .and_then(|id| {
+            sessions
+                .iter()
+                .find(|item| item.get("id").and_then(Value::as_str) == Some(id))
+        })
+        .or_else(|| sessions.first());
+    let Some(chosen) = chosen else {
+        return ChatSessions::default();
+    };
+    let title = chosen
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let title = if title.trim().is_empty() {
+        "新会话".to_string()
+    } else {
+        title
+    };
+    let messages = chosen
+        .get("messages")
+        .cloned()
+        .and_then(|messages| serde_json::from_value::<Vec<SessionMessage>>(messages).ok())
+        .unwrap_or_default();
+    let mut migrated = ChatSessions {
+        sessions: vec![ChatSession {
+            image_path: String::new(),
+            title,
+            messages,
+        }],
+    };
+    migrated.normalize();
+    migrated
+}
+
+/// 从指定路径加载会话；文件缺失、非法或空文件时返回空会话集合；旧格式自动迁移。
+pub fn load_chat_sessions_from(path: &Path) -> ChatSessions {
+    let Ok(text) = fs::read_to_string(path) else {
+        return ChatSessions::default();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&text) else {
+        return ChatSessions::default();
+    };
+    if is_legacy_sessions(&value) {
+        return migrate_legacy_sessions(&value);
+    }
+    let mut sessions = serde_json::from_value::<ChatSessions>(value).unwrap_or_default();
     sessions.normalize();
     sessions
 }

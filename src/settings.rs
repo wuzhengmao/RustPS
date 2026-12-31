@@ -238,6 +238,11 @@ pub const DEFAULT_PROFILE_ID: &str = "default";
 /// 默认模型档案的名称。
 pub const DEFAULT_PROFILE_NAME: &str = "默认";
 
+/// 模型档案默认支持视觉输入（字段缺失时为 true）。
+pub fn default_supports_vision() -> bool {
+    true
+}
+
 /// 单套命名模型档案。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelProfile {
@@ -247,6 +252,8 @@ pub struct ModelProfile {
     pub model: String,
     #[serde(default)]
     pub api_key: String,
+    #[serde(default = "default_supports_vision")]
+    pub supports_vision: bool,
 }
 
 impl ModelProfile {
@@ -262,6 +269,7 @@ impl ModelProfile {
             base_url: config.base_url.clone(),
             model: config.model.clone(),
             api_key: config.api_key.clone(),
+            supports_vision: true,
         }
     }
 

@@ -71,6 +71,7 @@ impl ToolCall {
 pub enum ChatMessage {
     System { content: String },
     User { content: String },
+    UserWithImage { content: String, image_url: String },
     Assistant {
         content: Option<String>,
         tool_calls: Vec<ToolCall>,
@@ -88,6 +89,16 @@ impl ChatMessage {
     pub fn user(content: impl Into<String>) -> Self {
         Self::User {
             content: content.into(),
+        }
+    }
+
+    pub fn user_with_image(
+        content: impl Into<String>,
+        image_url: impl Into<String>,
+    ) -> Self {
+        Self::UserWithImage {
+            content: content.into(),
+            image_url: image_url.into(),
         }
     }
 
@@ -117,6 +128,13 @@ impl ChatMessage {
         match self {
             Self::System { content } => json!({ "role": "system", "content": content }),
             Self::User { content } => json!({ "role": "user", "content": content }),
+            Self::UserWithImage { content, image_url } => json!({
+                "role": "user",
+                "content": [
+                    { "type": "text", "text": content },
+                    { "type": "image_url", "image_url": { "url": image_url } },
+                ],
+            }),
             Self::Assistant {
                 content,
                 tool_calls,

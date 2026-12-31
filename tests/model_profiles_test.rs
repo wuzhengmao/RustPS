@@ -51,6 +51,7 @@ fn profile_with_id(id: &str) -> ModelProfile {
         base_url: format!("https://{id}.example/v1"),
         model: format!("model-{id}"),
         api_key: format!("key-{id}"),
+        supports_vision: true,
     }
 }
 
@@ -136,6 +137,7 @@ fn model_settings_save_roundtrip_syncs_llm_and_preserves_theme() {
         base_url: "https://two.example/v1".to_string(),
         model: "model-two".to_string(),
         api_key: "sk-two".to_string(),
+        supports_vision: true,
     };
     let mut settings = ModelSettings::with_default_profile(&first.to_llm_config());
     settings.upsert_profile(second.clone());
@@ -163,6 +165,7 @@ fn model_settings_set_active_drives_effective_config() {
         base_url: "https://a.example/v1".to_string(),
         model: "model-a".to_string(),
         api_key: "key-a".to_string(),
+        supports_vision: true,
     };
     let second = ModelProfile {
         id: "b".to_string(),
@@ -170,6 +173,7 @@ fn model_settings_set_active_drives_effective_config() {
         base_url: "https://b.example/v1".to_string(),
         model: "model-b".to_string(),
         api_key: "key-b".to_string(),
+        supports_vision: true,
     };
     let mut settings = ModelSettings::default();
     settings.upsert_profile(first.clone());
@@ -201,6 +205,7 @@ fn model_settings_effective_config_applies_env_overrides() {
         base_url: "https://file.example/v1".to_string(),
         model: "file-model".to_string(),
         api_key: "file-key".to_string(),
+        supports_vision: true,
     };
     let mut settings = ModelSettings::with_default_profile(&LlmConfig::default());
     settings.upsert_profile(profile.clone());
@@ -326,6 +331,7 @@ fn model_profile_summary_and_llm_config_roundtrip() {
     )
     .unwrap();
     assert_eq!(legacy.api_key, "");
+    assert!(legacy.supports_vision, "缺少 supports_vision 时默认应为 true");
     assert_eq!(legacy.summary(), "旧档案 · m");
 }
 
@@ -367,6 +373,7 @@ fn save_model_settings_keeps_other_json_keys() {
         base_url: "https://new.example/v1".to_string(),
         model: "new-model".to_string(),
         api_key: "new-key".to_string(),
+        supports_vision: true,
     };
     let mut settings = ModelSettings::with_default_profile(&LlmConfig::default());
     settings.upsert_profile(profile);

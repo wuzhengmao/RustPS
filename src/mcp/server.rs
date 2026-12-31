@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use rmcp::handler::server::router::tool::{ToolRoute, ToolRouter};
 use rmcp::model::{
-    CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig, Tool,
+    CallToolResult, ContentBlock, ImageContent, Implementation, ServerCapabilities, ServerConfig,
+    Tool,
 };
 use rmcp::{ServerHandler, ServiceExt, tool_handler};
 
@@ -18,11 +19,25 @@ pub type SharedImage = Arc<Mutex<Option<ImageDocument>>>;
 
 fn response_from_result(result: serde_json::Value) -> CallToolResult {
     let ok = result.get("ok").and_then(serde_json::Value::as_bool).unwrap_or(false);
-    let text = result.to_string();
     if ok {
-        CallToolResult::success(vec![ContentBlock::text(text)])
+        if let Some(base64) = result.get("image_base64").and_then(serde_json::Value::as_str) {
+            let media_type = result
+                .get("media_type")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("image/jpeg");
+            let mut for_text = result.clone();
+            if let Some(object) = for_text.as_object_mut() {
+                object.remove("image_base64");
+            }
+            let text = for_text.to_string();
+            return CallToolResult::success(vec![
+                ContentBlock::text(text),
+                ContentBlock::Image(ImageContent::new(base64.to_string(), media_type)),
+            ]);
+        }
+        CallToolResult::success(vec![ContentBlock::text(result.to_string())])
     } else {
-        CallToolResult::error(vec![ContentBlock::text(text)])
+        CallToolResult::error(vec![ContentBlock::text(result.to_string())])
     }
 }
 

@@ -5,6 +5,7 @@ pub mod context;
 pub mod controller;
 pub mod memory;
 pub mod skills;
+pub mod vision;
 
 pub use client::{
     CANCELED_MESSAGE, ChatMessage, ChatModel, ChatResponse, OpenAiClient, SseAccumulator,
@@ -26,4 +27,8 @@ pub use memory::{
 pub use skills::{
     Skill, USE_SKILL_TOOL_NAME, execute_skill_tool, find_skill, load_skills, load_skills_from,
     parse_skill, skill_tool_definitions, skills_dir, skills_index_prompt,
+};
+pub use vision::{
+    PREVIEW_JPEG_QUALITY, PREVIEW_MAX_EDGE, PREVIEW_MEDIA_TYPE, preview_base64, preview_data_url,
+    preview_jpeg,
 };

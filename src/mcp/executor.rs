@@ -12,12 +12,13 @@ use crate::engine::crop::rotated_dimensions;
 use crate::engine::{
     Crop, Curve, Detail, EditParams, EditSession, FilterPreset, ImageDocument, Levels,
 };
+use crate::llm::vision::{PREVIEW_MEDIA_TYPE, preview_base64};
 use crate::mcp::tools::{
     AdjustCurveParams, AdjustDetailParams, AdjustLevelsParams, ApplyFilterParams, CropParams,
     ExposureParams, OpenImageParams, RotateParams, SaveImageParams, WhiteBalanceParams,
     TOOL_ADJUST_CURVE, TOOL_ADJUST_DETAIL, TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_LEVELS,
-    TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER, TOOL_CROP, TOOL_GET_IMAGE_STATE,
-    TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
+    TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER, TOOL_CROP, TOOL_GET_IMAGE_PREVIEW,
+    TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
 };
 
 /// MCP 服务与对话控制器共享的非破坏性编辑会话句柄。
@@ -108,6 +109,7 @@ pub fn execute_tool(session: &SharedSession, name: &str, arguments: &Value) -> V
         TOOL_ADJUST_LEVELS => execute_adjust_levels(session, arguments),
         TOOL_ADJUST_DETAIL => execute_adjust_detail(session, arguments),
         TOOL_ADJUST_CURVE => execute_adjust_curve(session, arguments),
+        TOOL_GET_IMAGE_PREVIEW => execute_get_image_preview(session),
         other => error_result(format!("未知工具：{other}")),
     }
 }
@@ -407,4 +409,24 @@ fn execute_adjust_curve(session: &SharedSession, arguments: &Value) -> Value {
     }
     let after = params_json(edit_session.params());
     before_after(before, after)
+}
+
+fn execute_get_image_preview(session: &SharedSession) -> Value {
+    let rendered = {
+        let guard = lock_session(session);
+        let Some(edit_session) = guard.as_ref() else {
+            return error_result("尚未打开图片");
+        };
+        edit_session.render()
+    };
+    match preview_base64(&rendered) {
+        Ok((base64, width, height)) => json!({
+            "ok": true,
+            "media_type": PREVIEW_MEDIA_TYPE,
+            "width": width,
+            "height": height,
+            "image_base64": base64,
+        }),
+        Err(error) => error_result(error),
+    }
 }

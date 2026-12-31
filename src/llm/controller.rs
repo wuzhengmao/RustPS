@@ -22,7 +22,8 @@ adjust_exposure 设置曝光（EV）、rotate 设置顺时针旋转角度、crop
 adjust_white_balance 设置色温与色调、apply_filter 设置滤镜预设（none、black_white、sepia、warm、cool、vivid）、\
 adjust_levels 设置色阶（黑场 0–254、白场 1–255、伽马 0.1–10）、\
 adjust_detail 设置细节（锐化 0–3、降噪 0–1）、\
-adjust_curve 设置曲线（暗部、中间调、高光三个锚点输出值 0–255）。所有调整参数都是绝对参数（直接设定目标值，而不是在当前值上累加）；\
+adjust_curve 设置曲线（暗部、中间调、高光三个锚点输出值 0–255）、\
+get_image_preview 查看当前渲染结果的缩略预览图。所有调整参数都是绝对参数（直接设定目标值，而不是在当前值上累加）；\
 调整前请先调用 get_image_state 查看当前图片状态与参数。回答要简洁清晰，并使用与用户相同的语言回复。";
 
 const LIMIT_MESSAGE: &str =
@@ -214,7 +215,7 @@ impl ChatController {
         self.send_stream(user_text, &mut |_| {}, &|| false)
     }
 
-    /// 流式发送一条用户消息：文本增量经 `on_delta` 回调，请求前后与工具执行前检查取消。
+    /// 流式发送一条纯文本用户消息：文本增量经 `on_delta` 回调，请求前后与工具执行前检查取消。
     /// 取消时回滚本轮追加的历史与步骤并返回 `CANCELED_MESSAGE`。
     pub fn send_stream(
         &mut self,
@@ -222,21 +223,40 @@ impl ChatController {
         on_delta: &mut dyn FnMut(&str),
         should_cancel: &dyn Fn() -> bool,
     ) -> Result<String, String> {
+        self.send_stream_with_image(user_text, None, on_delta, should_cancel)
+    }
+
+    /// 流式发送一条用户消息，可附带图片 data URL（作为 `UserWithImage` 发送）。
+    /// 本轮所有返回路径返回前都会把历史中的图片消息脱水为纯文本用户消息。
+    pub fn send_stream_with_image(
+        &mut self,
+        user_text: &str,
+        image_url: Option<&str>,
+        on_delta: &mut dyn FnMut(&str),
+        should_cancel: &dyn Fn() -> bool,
+    ) -> Result<String, String> {
         self.steps.clear();
         if !self.config.is_configured() {
+            self.dehydrate_images();
             return Err(
                 "未配置 LLM API Key：请在设置中填写 API Key，或设置环境变量 RUSTPS_LLM_API_KEY"
                     .to_string(),
             );
         }
         if should_cancel() {
+            self.dehydrate_images();
             return Err(CANCELED_MESSAGE.to_string());
         }
-        self.history.push(ChatMessage::user(user_text));
+        let message = match image_url {
+            Some(url) => ChatMessage::user_with_image(user_text, url),
+            None => ChatMessage::user(user_text),
+        };
+        self.history.push(message);
         let tools = self.effective_tools();
         for request_index in 0..MAX_MODEL_REQUESTS {
             if should_cancel() {
                 self.rollback_turn(user_text);
+                self.dehydrate_images();
                 return Err(CANCELED_MESSAGE.to_string());
             }
             self.trim_context();
@@ -252,16 +272,19 @@ impl ChatController {
                     if error == CANCELED_MESSAGE {
                         self.rollback_turn(user_text);
                     }
+                    self.dehydrate_images();
                     return Err(error);
                 }
             };
             if should_cancel() {
                 self.rollback_turn(user_text);
+                self.dehydrate_images();
                 return Err(CANCELED_MESSAGE.to_string());
             }
             if response.tool_calls.is_empty() {
                 let text = response.content.unwrap_or_default();
                 self.history.push(ChatMessage::assistant_text(text.clone()));
+                self.dehydrate_images();
                 return Ok(text);
             }
             self.history.push(ChatMessage::Assistant {
@@ -271,18 +294,68 @@ impl ChatController {
             for call in &response.tool_calls {
                 if should_cancel() {
                     self.rollback_turn(user_text);
+                    self.dehydrate_images();
                     return Err(CANCELED_MESSAGE.to_string());
                 }
                 let result = self.run_tool_call(call);
+                if call.name == "get_image_preview"
+                    && matches!(result.get("ok"), Some(Value::Bool(true)))
+                {
+                    if let Some(base64) = result
+                        .get("image_base64")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                    {
+                        let mut for_model = result.clone();
+                        if let Some(object) = for_model.as_object_mut() {
+                            object.remove("image_base64");
+                        }
+                        let compacted =
+                            compact_tool_result(&call.name, &for_model.to_string());
+                        self.history
+                            .push(ChatMessage::tool_result(call.id.clone(), compacted));
+                        let width = result.get("width").and_then(Value::as_u64).unwrap_or(0);
+                        let height = result
+                            .get("height")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0);
+                        let media_type = result
+                            .get("media_type")
+                            .and_then(Value::as_str)
+                            .unwrap_or("image/jpeg");
+                        self.history.push(ChatMessage::user_with_image(
+                            format!("当前图片预览（{width}x{height}）"),
+                            format!("data:{media_type};base64,{base64}"),
+                        ));
+                        continue;
+                    }
+                }
                 let compacted = compact_tool_result(&call.name, &result.to_string());
                 self.history
                     .push(ChatMessage::tool_result(call.id.clone(), compacted));
             }
             if request_index + 1 == MAX_MODEL_REQUESTS {
+                self.dehydrate_images();
                 return Ok(LIMIT_MESSAGE.to_string());
             }
         }
+        self.dehydrate_images();
         Ok(LIMIT_MESSAGE.to_string())
+    }
+
+    /// 把历史中所有图片用户消息脱水为纯文本用户消息。
+    fn dehydrate_images(&mut self) {
+        for message in &mut self.history {
+            let replacement = match &*message {
+                ChatMessage::UserWithImage { content, .. } => {
+                    Some(ChatMessage::user(content.clone()))
+                }
+                _ => None,
+            };
+            if let Some(replacement) = replacement {
+                *message = replacement;
+            }
+        }
     }
 
     /// 回滚本轮对话历史与步骤记录：从末尾逐条弹出直到移除本轮用户消息。
@@ -295,10 +368,13 @@ impl ChatController {
                 .history
                 .pop()
                 .expect("已检查历史非空且末尾不是系统提示");
-            if let ChatMessage::User { content } = &popped {
-                if content == user_text {
-                    break;
-                }
+            let content = match &popped {
+                ChatMessage::User { content } => Some(content),
+                ChatMessage::UserWithImage { content, .. } => Some(content),
+                _ => None,
+            };
+            if content.is_some_and(|content| content == user_text) {
+                break;
             }
         }
         self.steps.clear();

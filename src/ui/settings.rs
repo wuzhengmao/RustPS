@@ -186,6 +186,7 @@ pub fn render(
     model_input: &Entity<TextInput>,
     api_key_input: &Entity<TextInput>,
     memory_input: &Entity<TextInput>,
+    ai_vision_enabled: bool,
     model_settings: &ModelSettings,
     ai_models: &[String],
     ai_models_error: Option<&str>,
@@ -456,6 +457,48 @@ pub fn render(
                         .child(hint),
                 );
             }
+            let vision_border = if ai_vision_enabled {
+                palette.accent
+            } else {
+                palette.border
+            };
+            let vision_background = if ai_vision_enabled {
+                palette.surface
+            } else {
+                palette.panel
+            };
+            let vision_status_color = if ai_vision_enabled {
+                palette.accent
+            } else {
+                palette.text_muted
+            };
+            content = content.child(
+                div()
+                    .id("ai-vision-toggle")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_between()
+                    .w_full()
+                    .px_4()
+                    .py_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(vision_border)
+                    .bg(vision_background)
+                    .text_sm()
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(palette.surface))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                        this.toggle_vision(cx);
+                    }))
+                    .child("支持图片输入（视觉）")
+                    .child(
+                        div()
+                            .text_color(vision_status_color)
+                            .child(if ai_vision_enabled { "开" } else { "关" }),
+                    ),
+            );
             content = content.child(labeled_input("长期记忆", memory_input, palette));
             let save_button = action_button("ai-settings-save", "保存", palette).on_click(
                 cx.listener(|this, _: &ClickEvent, _window, cx| {

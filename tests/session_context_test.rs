@@ -321,14 +321,14 @@ fn session_roundtrip_after_chat_messages() {
 
     let mut sessions = ChatSessions::default();
     sessions.upsert(ChatSession {
-        id: "session-1".to_string(),
+        image_path: String::new(),
         title: ChatSessions::auto_title("把照片调亮"),
         messages: session_messages_from_chat(&chat.messages),
     });
     save_chat_sessions_to(&path, &sessions).expect("保存会话");
 
     let loaded = load_chat_sessions_from(&path);
-    let active = loaded.active().expect("应恢复当前会话");
+    let active = loaded.session_for("").expect("应恢复当前会话");
     assert_eq!(active.title, "把照片调亮");
     assert_eq!(active.messages.len(), chat.messages.len());
 

@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.1.1 | 最后更新：2026-12-31
+> 版本：v0.1.2 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -107,9 +107,13 @@ main.rs
         ├── ui/ai_settings.rs(AI 设置草稿/校验/密文/环境变量提示纯函数，v0.0.7)
         ├── ui/theme.rs      (主题/样式)
         ├── settings.rs      (主题模式与配置持久化)
+        ├── chat_sessions.rs (按图片路径索引的会话存储，v0.1.2)
         ├── llm/             (LLM 客户端与对话控制器，v0.0.6)
         │     ├── client.rs
-        │     └── controller.rs
+        │     ├── controller.rs
+        │     ├── context.rs (上下文预算与裁剪，v0.0.11)
+        │     ├── skills.rs / memory.rs (技能与长期记忆，v0.0.12)
+        │     └── vision.rs  (缩略预览图生成与 data URL，v0.1.2)
         ├── engine/          (修图引擎)
         │     ├── image.rs
         │     ├── session.rs (非破坏性编辑会话)
@@ -324,6 +328,8 @@ struct CropParams {
 
 ### 3.10 会话管理与上下文（v0.0.11）
 
+> v0.1.2 起：多会话模型与菜单被 §3.18 替换（按图片单会话）；上下文预算、工具结果截断与裁剪逻辑（`context.rs`）继续沿用。
+
 - **会话模型**（`src/chat_sessions.rs`）：`SessionRole { User, Assistant, System }`（serde rename_all = "lowercase"）；`SessionStep { tool: String, arguments: Value, ok: bool, error: Option<String> }`；`SessionMessage { role: SessionRole, content: String, steps: Vec<SessionStep> }`；`ChatSession { id: String, title: String, messages: Vec<SessionMessage> }`；`ChatSessions { sessions: Vec<ChatSession>, active_id: Option<String> }`（serde default 容错，未知字段忽略）。
   - `ChatSessions` 方法：`Default`（单个 `session-1`/「新会话」/active）；`active() -> Option<&ChatSession>`；`active_id() -> Option<&str>`；`set_active(&mut self, id: &str) -> bool`；`new_session(&mut self) -> String`（取最小未占用 `session-<n>`，追加并设为 active）；`upsert(&mut self, session: ChatSession)`；`remove(&mut self, id: &str) -> bool`（删空则补默认会话；删 active 则 active 取第一个）；`rename(&mut self, id: &str, title: &str) -> bool`（trim 空拒绝）；`normalize(&mut self)`；`auto_title(text: &str) -> String`（trim 前 20 字符 + 「…」；空 → 「新会话」）。
   - 转换：`session_messages_from_chat`、`chat_messages_from_session`、`llm_history_from_session`（跳过 System，不重放工具步骤）。`SessionStep` 与 `ExecutedStep` 互转保留 tool/arguments/ok/error。
@@ -486,7 +492,9 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **结束状态**：成功后清除流式文本并追加 AI 消息（正文为最终文本、步骤为 `ChatController::steps`）；失败或取消后清除流式文本并追加「系统」消息（错误文本或「已取消生成」）；输入框重新启用并获得焦点。
 
 
-### 4.8 会话菜单交互（v0.0.11）
+### 4.8 会话菜单交互（v0.0.11，v0.1.2 起移除）
+
+> v0.1.2 起对话面板不再渲染会话按钮与菜单，见 §4.15。
 
 - **标题栏**：对话面板顶部左侧为会话标题按钮（id `chat-session-button`），文本「{当前会话标题} ▾」（text_sm，`palette.text_muted`，`hover` 时 `palette.hover_bg`），点击 `App::toggle_session_menu`；右侧保留模型按钮（v0.0.9）。
 - **展开菜单**：会话标题下方依次显示：会话列表（每项 id `chat-session-option-<id>`，当前项 `palette.active_bg`，显示标题，点击 `select_session`）、操作行：「新建会话」（id `chat-session-new`）、「重命名」（id `chat-session-rename`）、「删除会话」（id `chat-session-delete`）；点击「重命名」进入编辑态：`chat-session-rename-input`（预填当前标题，Enter 提交）+「确定」（id `chat-session-rename-confirm`）。
@@ -661,6 +669,38 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - 关闭：点击 `history-close` 或按 Esc（设置弹窗打开时 Esc 优先关闭设置弹窗）。
 
 
+### 3.18 按图片单会话与图片上下文（v0.1.2）
+
+- **会话存储**（重写 `src/chat_sessions.rs`）：
+  - `pub struct ChatSession { pub image_path: String, pub title: String, pub messages: Vec<SessionMessage> }`；`pub struct ChatSessions { pub sessions: Vec<ChatSession> }`，`Default` 为空列表（任意字段均 `#[serde(default)]` 容错）。
+  - 方法：`session_for(&self, image_path: &str) -> Option<&ChatSession>`；`session_for_mut(&mut self, image_path: &str) -> Option<&mut ChatSession>`；`ensure_session(&mut self, image_path: &str) -> &mut ChatSession`（不存在时追加 `{image_path, title: "新会话", messages: vec![]}`）；`upsert(&mut self, session: ChatSession)`（同 `image_path` 替换，否则追加）；`remove(&mut self, image_path: &str) -> bool`；`normalize(&mut self)`（按 `image_path` 去重保留第一条、空标题改「新会话」）；`auto_title(text) -> String` 保留。不再提供 `active`/`active_id`/`set_active`/`new_session`/`rename`。
+  - 迁移：`load_chat_sessions_from` 解析 JSON；若顶层含 `active_id` 字段或 `sessions` 数组中任一项含 `id` 而不含 `image_path`，按旧格式处理：取 `active_id` 对应会话（找不到取第一条）转为 `image_path: ""` 的会话，丢弃其余；否则按新格式解析；缺失/非法/空文件返回 `ChatSessions::default()`（空列表）。
+  - 持久化与转换函数名不变：`sessions_path_for`、`load_chat_sessions_from`、`load_chat_sessions`、`save_chat_sessions_to`、`save_chat_sessions`、`session_messages_from_chat`、`chat_messages_from_session`、`llm_history_from_session`。
+- **App 集成**（`src/app.rs`）：
+  - 字段 `chat_session_key: String`（默认空串）；删除 `session_menu_open`、`renaming_session`、`session_name_input` 字段与 `toggle_session_menu`/`select_session`/`new_chat_session`/`delete_chat_session`/`begin_rename_session`/`confirm_rename_session` 及 `chat-session-rename-input` 实体创建。
+  - 启动：`load_chat_sessions()` 后按键 `""` 装载会话消息与控制器历史。
+  - `finish_open` 成功分支：先 `write_chat_to_current_session()` 并保存（旧键）→ 取打开文档的 `path` 字符串作为新键（无则 `""`）→ `load_session_into_chat(&key)`（面板消息 + `set_history`）→ 保存。
+  - `send_chat`：若当前键 `session_for(key)` 不存在或消息原为空，则 `ensure_session(key).title = ChatSessions::auto_title(&text)`；写回会话并保存；其余流程（后台 `send_stream_with_image`、取消、30ms 轮询）不变。
+  - `finish_chat`：写回会话（仅当 `chat.messages` 非空才创建）并保存；同步预览不变。
+  - 辅助：`write_chat_to_current_session`、`load_session_into_chat(key)`、`save_chat_sessions_best_effort`。
+- **模型档案**（`src/settings.rs`）：`ModelProfile` 新增 `#[serde(default = "default_supports_vision")] pub supports_vision: bool`（缺失 → `true`；`default_supports_vision() -> bool { true }`）；`ModelProfile::from_llm_config` 设 `supports_vision: true`。`App` 新增 `ai_vision_enabled: bool`：`App::new`/`reload_ai_inputs`/`select_model_profile` 取当前档案值，`save_ai_settings` 写回 `profile.supports_vision`，`new_model_profile` 继承当前值，`toggle_vision(cx)` 翻转并 `cx.notify()`。
+- **视觉模块**（新 `src/llm/vision.rs`，`src/llm/mod.rs` 导出）：
+  - `pub const PREVIEW_MAX_EDGE: u32 = 768;`、`pub const PREVIEW_JPEG_QUALITY: u8 = 80;`、`pub const PREVIEW_MEDIA_TYPE: &str = "image/jpeg";`
+  - `pub fn preview_jpeg(document: &ImageDocument) -> Result<(Vec<u8>, u32, u32), String>`：若 `max(w,h) > 768` 按比例缩到最长边 768，另一维 `round(原尺寸 * 768 / 最长边).max(1)`；否则保持原尺寸；转 RGB8（丢弃 alpha）后以质量 80 编码 JPEG；错误映射为 `format!("生成预览图失败：{error}")`。
+  - `pub fn preview_base64(document: &ImageDocument) -> Result<(String, u32, u32), String>`：返回标准 base64（STANDARD，无换行）与宽高。
+  - `pub fn preview_data_url(document: &ImageDocument) -> Result<String, String>`：`data:image/jpeg;base64,{b64}`。
+  - `Cargo.toml` 增加 `base64 = "0.22"`（`Cargo.lock` 已有 0.22.1）。
+- **消息与预算**（`src/llm/client.rs`、`src/llm/context.rs`）：`ChatMessage::UserWithImage { content: String, image_url: String }`，`ChatMessage::user_with_image(content, image_url)`；`to_json` 生成 `{"role":"user","content":[{"type":"text","text":...},{"type":"image_url","image_url":{"url":...}}]}`；`estimate_message_chars` 对该变体按 content 字符数 + 64 + 8；`trim_history` 的 User 边界包含 `UserWithImage`。
+- **控制器**（`src/llm/controller.rs`）：`send_stream_with_image(&mut self, user_text: &str, image_url: Option<&str>, on_delta, should_cancel)`；`send_stream` 委托 `None`。所有返回路径返回前调用 `dehydrate_images()`（把 `UserWithImage` 替换为 `ChatMessage::user(content)`；取消路径先回滚再脱水）。工具结果处理：若工具为 `get_image_preview`、结果 `ok == true` 且有字符串 `image_base64`，则工具结果 JSON 删除 `image_base64` 后再 `compact_tool_result` 入历史，并追加 `ChatMessage::user_with_image(format!("当前图片预览（{w}x{h}）"), format!("data:{media_type};base64,{b64}"))`。
+- **MCP**（`src/mcp/tools.rs`、`executor.rs`、`server.rs`）：新增 `TOOL_GET_IMAGE_PREVIEW = "get_image_preview"`，`TOOL_NAMES` 12 项、`tool_definitions()`/`llm_tools()` 同步；`execute_tool` 分派 `get_image_preview`：无图 `{"ok":false,"error":"尚未打开图片"}`，成功 `{"ok":true,"media_type":"image/jpeg","width":W,"height":H,"image_base64":"..."}`，失败 `{"ok":false,"error":"生成预览图失败：..."}`；`response_from_result` 对工具结果含 `image_base64` 且 `ok` 时：文本为移除该字段后的 JSON 字符串，内容块为 `[Text, Image(ImageContent::new(base64, media_type))]`。
+- **对话面板**（`src/ui/chat.rs`）：`render` 签名移除 `chat_sessions`/`session_menu_open`/`renaming_session`/`session_name_input`，只保留 `chat`、`chat_input`、`model_settings`、`model_menu_open`、`palette`、`cx`；删除全部 `chat-session-*` 元素；保留模型按钮/菜单。
+
+### 4.15 视觉开关与对话面板调整（v0.1.2）
+
+- **对话面板头部**：只显示「AI 助手」标题（text_lg）与右侧模型按钮 `chat-model-button`（v0.0.9）；不再渲染会话标题按钮、会话菜单及重命名输入框。
+- **AI 设置页**：在模型选择/输入区之后、长期记忆输入之前新增一行 `ai-vision-toggle`（文字「支持图片输入（视觉）」，右侧显示「开」/「关」，样式与其他设置行一致，点击调用 `App::toggle_vision`）。该开关的值随当前档案保存，切换档案/重新载入表单时同步。
+- **发送时的图片上下文**：档案开启视觉且当前有图时，后台线程克隆共享文档生成缩略图 data URL 并随用户消息发送；关闭视觉或无图时发送纯文本消息。预览生成失败不影响发送（退回纯文本）。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -696,6 +736,12 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 对话后台执行 | `ChatController::send` 在后台线程运行，完成后回界面线程更新状态并同步预览 | 网络请求耗时不可阻塞 GPUI 事件循环 |
 | 文本输入实现 | 自建轻量 `TextInput` 实体实现 GPUI `EntityInputHandler`（参考 gpui 自带示例思路，不引入第三方组件库） | 支持中文输入法组合、无额外依赖、可控样式与可单测的纯状态 |
 | AI 设置保存语义 | 只把用户输入值写入 settings.json，生效配置再由环境变量覆盖得到 | 环境变量不被固化为配置，提示清晰 |
+| 内置对话改为按图片单会话 | 删除手动多会话管理与 UI，会话以图片路径为键（空串表示无图） | 修图场景对话依附当前图片，手动会话管理多余 |
+| 旧 sessions.json 迁移 | 旧格式只保留原 active 会话并映射到空路径键 | 不丢当前用户历史，迁移简单 |
+| 视觉输入默认开启 | `ModelProfile.supports_vision` 缺省 `true`，设置页可关闭 | 默认模型支持视觉；不支持时可关闭降级纯文本 |
+| 图片上下文用缩略图 | 最长边 768 JPEG 质量 80 data URL；每轮结束脱水为纯文本 | 控制 token 与延迟，历史不堆积 base64 |
+| get_image_preview 工具结果 | MCP 响应带 image 内容块；对话内移除 base64 并追加带图用户消息 | 模型迭代中可按需查看当前画面，且不把 base64 当文本塞进上下文 |
+| 控制器图片消息脱水 | 每轮结束把 `UserWithImage` 转为 `User` | 下一轮会重新附带最新缩略图，避免历史重复携带旧图 |
 | DSH 端到端驱动方式 | 假 OpenAI 兼容 SSE 服务 + `dsh --profile headless --patch`，测试默认门控（`RUSTPS_DSH_E2E=1` 才执行） | 离线可重复、不依赖真实 API Key；无 dsh 的开发机不失败；能真实穿过 DSH 的 MCP 客户端与工具调用链 |
 | DSH 会话隔离 | 临时 `DSH_HOME` + 软链 `profiles`/`skills` | 测试不污染用户 `~/.dsh/sessions` 与真实配置 |
 | 模型配置存储 | `settings.json` 新增 `models`（档案列表 + 当前选中 id），保存时同步写入 `llm` = 当前选中档案配置 | 既有 `LlmConfig` 结构体与 `llm_config_test` 等测试依赖三字段字面量，不能改 `Settings` 或 `LlmConfig`；同步 `llm` 让旧接口、旧配置文件与真实生效配置保持一致 |

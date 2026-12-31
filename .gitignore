@@ -23,3 +23,6 @@ Thumbs.db
 
 # Claude Code run artifacts
 .claude-runs/
+
+# 每个小版本验收后的 Windows 可执行文件留档
+dist/

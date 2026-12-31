@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.1.1 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.1.2 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -243,6 +243,8 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 ### 2.12 会话管理与上下文（v0.0.11）
 
+> v0.1.2 起：内置对话改为「一张图片即一个会话」，移除手动多会话管理，会话模型与迁移见 §2.20。以下 v0.0.11 记录保留作历史。
+
 | ID | 功能 | 描述 | 优先级 |
 |---|---|---|---|
 | F-SESSION-01 | 多会话管理 | 对话面板可新建、切换、重命名、删除会话；至少保留一个会话；会话标题随首条消息自动生成 | P0 |
@@ -456,6 +458,33 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 
 
+### 2.20 按图片单会话与图片上下文（v0.1.2）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-PERIMG-01 | 图片即会话 | 对话历史按图片路径保存与恢复：打开图片自动载入该图片的对话历史；未打开图片时使用空路径会话 | P0 |
+| F-PERIMG-02 | 移除手动多会话管理 | 对话面板不再提供会话切换、新建、删除、重命名入口，只保留「AI 助手」标题与模型选择 | P0 |
+| F-PERIMG-03 | 会话持久化与旧数据迁移 | sessions.json 按图片路径索引会话；旧版（`id`/`active_id`）文件把原当前会话迁移为空路径会话 | P0 |
+| F-VISION-01 | 模型视觉能力标记 | 模型档案新增 `supports_vision`（缺失时 `true`）；AI 设置页可开关（`ai-vision-toggle`） | P0 |
+| F-VISION-02 | 图片上下文 | 发送消息时若当前图片存在且选中档案支持视觉，附带当前渲染结果的缩略图（JPEG，最长边 ≤ 768） | P0 |
+| F-VISION-03 | 图片消息与脱水 | 用户图片消息以 OpenAI content 数组（text + image_url data URL）发送；每轮结束后历史中的图片消息脱水为纯文本用户消息 | P0 |
+| F-VISION-04 | get_image_preview 工具 | 新增工具返回当前渲染结果缩略图的 base64 与尺寸；MCP 响应另附 image 内容块；对话中模型收到图片消息 | P0 |
+
+**按图片单会话与图片上下文（v0.1.2）**
+
+- **会话模型**（重写 `src/chat_sessions.rs`）：`ChatSession { image_path: String, title: String, messages: Vec<SessionMessage> }`；`ChatSessions { sessions: Vec<ChatSession> }`，`Default` 为空列表；移除 `id`、`active_id` 与 `active`/`active_id`/`set_active`/`new_session`/`rename`。
+- **方法**：`session_for(&self, image_path: &str) -> Option<&ChatSession>`；`session_for_mut(&mut self, image_path: &str) -> Option<&mut ChatSession>`；`ensure_session(&mut self, image_path: &str) -> &mut ChatSession`（不存在时追加 `ChatSession { image_path, title: "新会话", messages: vec![] }`）；`upsert(&mut self, session: ChatSession)`（同 `image_path` 替换，否则追加）；`remove(&mut self, image_path: &str) -> bool`；`normalize(&mut self)`（按 `image_path` 去重保留第一条、空标题改为「新会话」）；`auto_title(text: &str) -> String` 保留（trim 后前 20 字符，超出加「…」，空文本「新会话」）。
+- **旧格式迁移**：`load_chat_sessions_from` 解析 JSON 时，若顶层含 `active_id` 或 `sessions` 项含 `id` 且不含 `image_path`，视为旧格式：取 `active_id` 指向的会话（找不到取第一条）转换为 `image_path` 为空串的会话，丢弃其余旧会话；新格式直接解析；缺失、非法或空文件返回空 `ChatSessions`。持久化路径与函数名不变（`sessions_path_for`、`load_chat_sessions_from`、`load_chat_sessions`、`save_chat_sessions_to`、`save_chat_sessions`，`sessions.json` 与 `settings.json` 同目录）。
+- **类型转换**：`session_messages_from_chat`、`chat_messages_from_session`、`llm_history_from_session` 保持原语义。
+- **App 集成**：新增 `chat_session_key: String`（默认空串，当前图片路径字符串键）。启动时载入空路径会话的消息与控制器历史。`finish_open` 成功后：先把当前面板消息写回旧键会话并保存 → `chat_session_key` 设为打开图片的路径字符串（无路径为空串）→ 从该键会话装载消息到面板并 `set_history` 到控制器 → 保存。`send_chat`：推送用户消息后，若当前键会话不存在或其消息列表原为空，则以 `auto_title` 设标题并创建/更新该键会话；把面板消息写回当前键会话并保存。`finish_chat`（成功/失败/取消）同样写回并保存。写回只在面板消息非空时创建会话记录；保存失败忽略不阻塞对话。删除 `session_menu_open`、`renaming_session`、`session_name_input` 字段与 `toggle_session_menu`/`select_session`/`new_chat_session`/`delete_chat_session`/`begin_rename_session`/`confirm_rename_session` 方法；`ui::chat::render` 不再接收会话相关参数。
+- **模型档案**：`ModelProfile` 新增 `#[serde(default = "default_supports_vision")] pub supports_vision: bool`（缺失字段时 `true`），`from_llm_config` 设为 `true`。App 新增 `ai_vision_enabled: bool`：启动与 `reload_ai_inputs`/切换档案时取当前档案值；`save_ai_settings` 写回 `profile.supports_vision = ai_vision_enabled`；`new_model_profile` 继承当前开关；新增 `toggle_vision` 切换并刷新。AI 设置页新增开关行 `ai-vision-toggle`（文字「支持图片输入（视觉）」，显示开/关状态，点击切换）。
+- **视觉模块**（新 `src/llm/vision.rs`）：常量 `PREVIEW_MAX_EDGE: u32 = 768`、`PREVIEW_JPEG_QUALITY: u8 = 80`、`PREVIEW_MEDIA_TYPE: &str = "image/jpeg"`；`preview_jpeg(&ImageDocument) -> Result<(Vec<u8>, u32, u32), String>`：最长边缩到 768（不超过保持原尺寸），等比缩放另一维（四舍五入、至少 1），转 RGB8 后按质量 80 编码 JPEG，返回 `(字节, 宽, 高)`；失败错误前缀「生成预览图失败：」；`preview_base64(&ImageDocument) -> Result<(String, u32, u32), String>`（标准 base64 无换行）；`preview_data_url(&ImageDocument) -> Result<String, String>`（`data:image/jpeg;base64,{b64}`）。`Cargo.toml` 增加 `base64 = "0.22"`。
+- **消息**：`ChatMessage::UserWithImage { content: String, image_url: String }` 与 `ChatMessage::user_with_image(content, image_url)`；序列化为 `{"role":"user","content":[{"type":"text","text":content},{"type":"image_url","image_url":{"url": image_url}}]}`。`estimate_message_chars` 对该变体按 `content` 字符数 + 64 + 8 计（不计 data URL 长度）；`trim_history` 把 `UserWithImage` 视同用户消息边界。
+- **控制器**：`send_stream_with_image(&mut self, user_text: &str, image_url: Option<&str>, on_delta, should_cancel) -> Result<String, String>`：`Some` 时压入 `user_with_image`，`None` 时压入 `user`；`send_stream` 委托为 `None`。本轮所有返回路径（成功、达到上限、模型错误、取消）在返回前把历史中所有 `UserWithImage` 脱水为 `ChatMessage::user(content)`。处理工具调用时：若工具为 `get_image_preview` 且结果 `ok == true` 含 `image_base64`/`media_type`/`width`/`height`，则入历史的工具结果 JSON 移除 `image_base64` 字段（保留其余字段），并在其后再压入一条 `UserWithImage`（`content` 为「当前图片预览（{width}x{height}）」，`image_url` 为 `data:{media_type};base64,{image_base64}`）；其它工具行为不变。系统提示补充 `get_image_preview` 说明（查看当前渲染结果的缩略预览图）。
+- **MCP**：`TOOL_NAMES` 增至 12 个，新增 `get_image_preview`（`TOOL_GET_IMAGE_PREVIEW = "get_image_preview"`，参数 schema 为空对象）。执行器：未打开图片 → `{"ok":false,"error":"尚未打开图片"}`；成功 → `{"ok":true,"media_type":"image/jpeg","width":W,"height":H,"image_base64":"..."}`（W/H 为缩略图尺寸）；失败 → `{"ok":false,"error":"生成预览图失败：..."}`。`RustPsServer` 对该工具成功结果：文本内容为移除 `image_base64` 后的 JSON，并追加 `ContentBlock::Image`（`ImageContent::new(base64, "image/jpeg")`）；失败仍为错误文本。
+- **App 发送**：`send_chat` 读当前档案 `supports_vision`；为真且共享图片存在时，在后台线程克隆当前共享文档并用 `preview_data_url` 生成 data URL（失败则不带图片），调用 `send_stream_with_image(&text, image_url.as_deref(), …)`；为假或无图时不带图片。
+- **离线验证**：新增测试不访问外网；假 `ChatModel` 捕获请求中的 `messages` 验证图片消息 JSON、脱水与工具图片注入；预览图用内存生成的小图验证尺寸、JPEG 解码与 base64；MCP 工具校验 `get_image_preview` 返回字段与 MCP stdio 的 image 内容块。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -518,6 +547,9 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.0.17 | 曲线（调整栏曲线页签、adjust_curve 工具） | 已完成 |
 | v0.1.0 | 里程碑：曲线/细节/滤镜/撤销重做全部完成（对应 v0.0.13–v0.0.17 功能集） | 已完成 |
 | v0.1.1 | 操作历史完善（历史条目与标签、历史面板、任意跳转） | 已完成 |
-| v0.2.0 | AI 擦除/修复 + 智能抠图 | |
-| v0.3.0 | 语义分割/分层 + 色调映射 + 批量操作 | |
+| v0.1.2 | 按图片单会话（去掉手动多会话管理）与图片上下文（视觉缩略图、get_image_preview 工具） | 进行中 |
+| v0.1.3 | 摘要式上下文压缩（超阈值时用模型摘要替换旧轮次，保留最近轮次与工具对完整） | |
+| v0.1.4 | 智能抠图（背景移除） | |
+| v0.1.5 | AI 擦除/修复 | |
+| v0.2.0 | 语义分割/分层 + 色调映射 + 批量操作 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |
