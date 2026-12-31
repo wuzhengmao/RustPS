@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.1.4 | 最后更新：2026-12-31
+> 版本：v0.1.5 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -751,6 +751,33 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - 宽度预算（最小窗口 1024px，预览列 644px）：页签 7 项 = 46+60+46+46+46+46+46 + 6×4 = 360px；左内边距 32px；页签与内容间距 12px；内容第二行 = 28+48+36+8+28+48+36 = 232px；合计 636px ≤ 644px（测试 `cutout_tab_fits_minimum_window` 断言）。
 - 拖动行为：与色阶/细节滑块一致（按下记录交互起点、拖动写入并刷新、松开结束交互合并一条历史）；未启用时拖动仍写入参数（启用后生效）。
 
+### 3.21 AI 擦除/修复（v0.1.5）
+
+- **引擎模块**（`src/engine/erase.rs`，纯函数、无 GPUI 依赖）：
+  - `pub struct EraseRegion { pub x: u32, pub y: u32, pub width: u32, pub height: u32 }`（derive `Debug, Clone, Copy, PartialEq, Eq`），`EraseRegion::new(x, y, width, height) -> Self`
+  - `pub fn validate_erase_region(region: EraseRegion, width: u32, height: u32) -> Result<(), String>`：`width == 0 || height == 0` → 「擦除区域宽高必须大于 0」；`x as u64 + width as u64 > width as u64 || y as u64 + height as u64 > height as u64` → 「擦除区域超出图像范围」
+  - `pub fn erase_region(image: &RgbaImage, region: EraseRegion) -> RgbaImage`：按 §2.23 分层扩散算法；区域越界/零宽高/覆盖全图时返回 `image.clone()`；尺寸不变、区域外逐字节不变
+- **参数与会话**：`EditParams` 增加 `erase: Option<EraseRegion>`（默认 `None`）；`EditSession::set_erase(&mut self, region: Option<EraseRegion>) -> Result<(), String>`（`Some` 先按当前渲染尺寸校验：旋转后尺寸，若有裁剪取裁剪宽高；值相同直接 `Ok(())` 不记历史；变化经 `record_change` 记历史）；`set_rotation` 角度变化时同时清空 `crop` 与 `erase`；`set_crop` 变化时清空 `erase`；`render()` 在裁剪之后、曝光之前调用 `erase_region`；`history::describe_change` 在裁剪之后增加擦除标签「擦除 {w}×{h}」/「清除擦除」。
+- **MCP 工具**：`src/mcp/tools.rs` 增加 `TOOL_ERASE_REGION = "erase_region"` 与 `EraseRegionParams { x: u32, y: u32, width: u32, height: u32 }`（四个字段必填），`TOOL_NAMES` 扩为 14 个（追加在末尾，即 `get_image_preview` 之后；既有测试 `tests/mcp_cutout_test.rs` 断言 `adjust_cutout` 之后紧跟 `get_image_preview`，故不改其相邻关系）；`execute_tool` 分发 `execute_erase_region`：未打开图片沿用 NO_IMAGE 错误，`parse_params` 失败沿用「参数解析失败：…」，校验失败返回 `{"ok": false, "error": "擦除失败：{error}"}`，成功返回 `{"ok": true, "before": …, "after": …}`；`params_json` 增加 `"erase": {"x":…,"y":…,"width":…,"height":…}|null`。
+- **系统提示**：`SYSTEM_PROMPT` 的工具说明补充 `erase_region`（擦除并修复指定矩形区域，用周围像素扩散填充，坐标相对当前渲染结果）。
+- **界面**（`src/ui/toolbar.rs`、`src/app.rs`）：
+  - `ToolbarMode` 增加 `Erase` 变体；普通模式在「裁剪」按钮之后新增按钮 `toolbar-erase`（文案「修复」），点击 `App::enter_erase_mode(cx)`；擦除模式工具条：`undo-button`、`redo-button`、「确认擦除」按钮 `toolbar-erase-confirm`、「取消」按钮 `toolbar-erase-cancel`、提示「在画布上拖拽选择要擦除的区域」。
+  - `App` 新增状态：`erase_mode: bool`、`erase_selection: Option<Crop>`、`erase_anchor: Option<(f32, f32)>`、`erase_dragging: bool`；`enter_erase_mode`（需要已打开图片；置 `erase_mode = true`、`crop_mode = false`、清空 `crop_selection`/`crop_anchor`/`crop_dragging` 与 `erase_selection`/`erase_anchor`/`erase_dragging`、`angle_dragging = false`、`preview.end_drag()`）、`cancel_erase(cx)`、`confirm_erase(cx)`；`exit_crop_mode` 同时退出擦除模式并清空擦除选区。
+  - 画布鼠标处理（`on_canvas_mouse_down`/`on_canvas_mouse_move`/`on_canvas_mouse_up`/`on_canvas_mouse_exit`）：`erase_mode` 时复用 `crop_tool::screen_to_image` 与 `crop_tool::selection_from_drag(anchor, cursor, size, None)`，写入 `erase_selection`，不调用 `preview.start_drag`/`drag_to`；`render()` 中 `erase_mode` 且存在选区时叠加 `crop_tool::selection_overlay`（与裁剪模式相同的遮罩）。
+  - `confirm_erase`：无选区 → `status_message = Some("请先在画布上拖拽选择擦除区域")`；有选区 → 锁会话 `set_erase(Some(EraseRegion::new(sel.x, sel.y, sel.width, sel.height)))` → 成功取 `session.render()` 替换共享文档、`document_revision +1`、退出擦除模式并清空选区、`status_message = Some("擦除修复已应用")`；失败 `status_message = Some(format!("擦除失败：{error}"))`；不调用 `preview.reset_view()`。
+  - Esc 处理：`on_key_down` 依次设置弹窗 → 历史面板 → 裁剪模式 → 擦除模式（`cancel_erase`）。
+  - 打开图片（`finish_open` 内重置状态处）同时把 `erase_mode`、`erase_selection`、`erase_anchor`、`erase_dragging` 复位。
+- **测试更新（由 lead 完成）**：`tests/mcp_tools_test.rs` 的 `EXPECTED_TOOLS` 加入 `erase_region`（14 个）；`tests/mcp_preview_test.rs` 两处 `13` 改为 `14` 并加 `assert!(TOOL_NAMES.contains(&"erase_region"))`；CC 不得修改既有测试文件。
+
+### 4.17 擦除模式交互（v0.1.5）
+
+- 工具条普通模式新增「修复」按钮（id `toolbar-erase`，位于「裁剪」之后）：点击进入擦除模式。
+- 擦除模式工具条：撤销（`undo-button`）、重做（`redo-button`）、确认按钮（`toolbar-erase-confirm`，文案「确认擦除」）、取消按钮（`toolbar-erase-cancel`，文案「取消」）、提示文字「在画布上拖拽选择要擦除的区域」。
+- 画布：按住左键拖拽出自由矩形选区（坐标换算与自由裁剪相同，钳制在图像范围内），选区遮罩复用 `crop_tool::selection_overlay`；拖拽期间不平移、不缩放画布。
+- 确认：无选区 → 状态栏「请先在画布上拖拽选择擦除区域」；有选区 → 写入擦除区域并重渲染，退出擦除模式，状态栏「擦除修复已应用」，不重置视图；失败 → 状态栏「擦除失败：{错误}」。
+- 取消：退出擦除模式并清空选区，不改参数。
+- Esc 优先级：设置弹窗 → 历史面板 → 裁剪模式 → 擦除模式。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -850,6 +877,10 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 抠图只改 alpha | RGB 三通道保持不变，背景像素仅 alpha 置 0 | 非破坏性：关闭抠图或调整参数不损失原始颜色；PNG/WebP 保留透明 |
 | 抠图存储与渲染位置 | `EditParams.cutout`，渲染流水线最后一步 | 统一撤销/重做/MCP/保存参数视图；颜色调整不受 alpha 影响 |
 | 抠图页签布局 | 两行（84px）：第一行启用/重置按钮，第二行容差+羽化滑块，轨道 48px、数值 36px | 7 个页签下仍满足最小窗口 644px 宽度预算 |
+| 擦除修复算法 | 区域按到区域外的最小 4 邻域步数分层，逐层取已知 4 邻域通道均值（四舍五入） | 纯 Rust 无模型依赖、离线可测、结果确定；适合小区域瑕疵修补 |
+| 擦除在渲染流水线中的位置 | 裁剪之后、曝光之前；`EditParams.erase` 为单个可选区域（保持 `EditParams` 为 `Copy`） | 坐标系与显示图像一致；修复后的像素随全局影调一起调整 |
+| 擦除区域随旋转/裁剪清除 | `set_rotation` 与 `set_crop` 变化时把 `erase` 置 None | 区域坐标相对旋转裁剪后的图像空间，尺寸或坐标空间变化后旧区域语义不再成立 |
+| 擦除交互复用裁剪选区 | 工具条「修复」进入擦除模式，画布拖拽复用 `crop_tool::selection_from_drag`/`selection_overlay` | 不新增选区算法，交互与裁剪一致、易于理解；无新增依赖 |
 
 ---
 

@@ -17,7 +17,8 @@ use crate::chat_sessions::{
     session_messages_from_chat,
 };
 use crate::engine::{
-    Crop, Curve, Cutout, Detail, EditParams, EditSession, FilterPreset, ImageDocument, Levels,
+    Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion, FilterPreset, ImageDocument,
+    Levels,
 };
 use crate::llm::{
     ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models, load_memory,
@@ -136,6 +137,10 @@ pub struct App {
     crop_anchor: Option<(f32, f32)>,
     crop_dragging: bool,
     crop_ratio: CropRatio,
+    erase_mode: bool,
+    erase_selection: Option<Crop>,
+    erase_anchor: Option<(f32, f32)>,
+    erase_dragging: bool,
     document_revision: u64,
     status_message: Option<String>,
     window_title: String,
@@ -341,6 +346,10 @@ impl App {
             crop_anchor: None,
             crop_dragging: false,
             crop_ratio: CropRatio::Free,
+            erase_mode: false,
+            erase_selection: None,
+            erase_anchor: None,
+            erase_dragging: false,
             document_revision: 0,
             status_message: None,
             window_title: APP_NAME.to_string(),
@@ -994,6 +1003,10 @@ impl App {
         self.crop_anchor = None;
         self.crop_dragging = false;
         self.crop_ratio = CropRatio::Free;
+        self.erase_mode = false;
+        self.erase_selection = None;
+        self.erase_anchor = None;
+        self.erase_dragging = false;
         self.angle_dragging = false;
         self.exposure_dragging = false;
         self.wb_temperature_dragging = false;
@@ -1133,6 +1146,10 @@ impl App {
                 self.crop_anchor = None;
                 self.crop_dragging = false;
                 self.crop_ratio = CropRatio::Free;
+                self.erase_mode = false;
+                self.erase_selection = None;
+                self.erase_anchor = None;
+                self.erase_dragging = false;
                 self.document_revision = self.document_revision.wrapping_add(1);
                 self.preview.reset_view();
                 if let Some(old) = self.preview_texture.take() {
@@ -1279,6 +1296,79 @@ impl App {
         self.crop_ratio = CropRatio::Free;
         self.angle_dragging = false;
         self.preview.end_drag();
+        cx.notify();
+    }
+
+    pub(crate) fn enter_erase_mode(&mut self, cx: &mut Context<Self>) {
+        if !self.has_session() {
+            return;
+        }
+        self.erase_mode = true;
+        self.crop_mode = false;
+        self.crop_selection = None;
+        self.crop_anchor = None;
+        self.crop_dragging = false;
+        self.erase_selection = None;
+        self.erase_anchor = None;
+        self.erase_dragging = false;
+        self.angle_dragging = false;
+        self.preview.end_drag();
+        cx.notify();
+    }
+
+    pub(crate) fn cancel_erase(&mut self, cx: &mut Context<Self>) {
+        if !self.erase_mode {
+            return;
+        }
+        self.erase_mode = false;
+        self.erase_selection = None;
+        self.erase_anchor = None;
+        self.erase_dragging = false;
+        cx.notify();
+    }
+
+    pub(crate) fn confirm_erase(&mut self, cx: &mut Context<Self>) {
+        if !self.has_session() {
+            return;
+        }
+        let Some(selection) = self.erase_selection else {
+            self.status_message = Some("请先在画布上拖拽选择擦除区域".to_string());
+            cx.notify();
+            return;
+        };
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let region = EraseRegion::new(
+                selection.x,
+                selection.y,
+                selection.width,
+                selection.height,
+            );
+            match session.set_erase(Some(region)) {
+                Ok(()) => Ok(session.render()),
+                Err(error) => Err(format!("擦除失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.erase_mode = false;
+                self.erase_selection = None;
+                self.erase_anchor = None;
+                self.erase_dragging = false;
+                self.status_message = Some("擦除修复已应用".to_string());
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+            }
+        }
         cx.notify();
     }
 
@@ -2608,6 +2698,19 @@ impl App {
             cx.notify();
             return;
         }
+        if self.erase_mode {
+            self.preview.end_drag();
+            self.erase_dragging = true;
+            self.erase_selection = None;
+            let rect = self.current_image_rect(image_size);
+            self.erase_anchor = Some(crop_tool::screen_to_image(
+                (event.position.x.as_f32(), event.position.y.as_f32()),
+                rect,
+                image_size,
+            ));
+            cx.notify();
+            return;
+        }
         self.preview.start_drag(event.position);
     }
 
@@ -2646,6 +2749,27 @@ impl App {
             cx.notify();
             return;
         }
+        if self.erase_mode {
+            if !self.erase_dragging {
+                return;
+            }
+            if !event.dragging() {
+                self.erase_dragging = false;
+                return;
+            }
+            let Some(anchor) = self.erase_anchor else {
+                return;
+            };
+            let rect = self.current_image_rect(image_size);
+            let cursor = crop_tool::screen_to_image(
+                (event.position.x.as_f32(), event.position.y.as_f32()),
+                rect,
+                image_size,
+            );
+            self.erase_selection = crop_tool::selection_from_drag(anchor, cursor, image_size, None);
+            cx.notify();
+            return;
+        }
         if self
             .preview
             .drag_to(event.position, event.dragging(), image_size)
@@ -2664,6 +2788,10 @@ impl App {
             self.crop_dragging = false;
             return;
         }
+        if self.erase_mode {
+            self.erase_dragging = false;
+            return;
+        }
         self.preview.end_drag();
     }
 
@@ -2675,6 +2803,10 @@ impl App {
     ) {
         if self.crop_mode {
             self.crop_dragging = false;
+            return;
+        }
+        if self.erase_mode {
+            self.erase_dragging = false;
             return;
         }
         self.preview.end_drag();
@@ -2751,6 +2883,9 @@ impl App {
         } else if self.crop_mode {
             cx.stop_propagation();
             self.cancel_crop(cx);
+        } else if self.erase_mode {
+            cx.stop_propagation();
+            self.cancel_erase(cx);
         }
     }
 }
@@ -2852,8 +2987,13 @@ impl Render for App {
                     cached.image.clone(),
                     document.dimensions(),
                 ));
-                if self.crop_mode {
-                    if let Some(selection) = self.crop_selection {
+                if self.crop_mode || self.erase_mode {
+                    let selection = if self.crop_mode {
+                        self.crop_selection
+                    } else {
+                        self.erase_selection
+                    };
+                    if let Some(selection) = selection {
                         let viewport = self.preview.viewport().size;
                         let zoom = self.preview.effective_zoom(document.dimensions());
                         let pan = self.preview.pan();
@@ -2976,6 +3116,8 @@ impl Render for App {
                 toolbar::ToolbarMode::Crop {
                     ratio: self.crop_ratio,
                 }
+            } else if self.erase_mode {
+                toolbar::ToolbarMode::Erase
             } else {
                 toolbar::ToolbarMode::Normal {
                     rotation_degrees: params.rotation_degrees,

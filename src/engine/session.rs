@@ -6,6 +6,7 @@ use super::crop::{Crop, Rotation, normalize_rotation, rotated_dimensions, valida
 use super::curve::{Curve, apply_curve, validate_curve};
 use super::cutout::{Cutout, apply_cutout, validate_cutout};
 use super::detail::{Detail, apply_detail, validate_detail};
+use super::erase::{EraseRegion, erase_region, validate_erase_region};
 use super::exposure::{Exposure, validate_ev};
 use super::filter::{FilterPreset, apply_filter};
 use super::history::{EditHistory, HistoryEntry};
@@ -37,6 +38,8 @@ pub struct EditParams {
     pub detail: Detail,
     /// 抠图参数（背景移除），默认未启用。
     pub cutout: Cutout,
+    /// 擦除修复区域（相对当前渲染结果），默认 None。
+    pub erase: Option<EraseRegion>,
 }
 
 impl Default for EditParams {
@@ -52,6 +55,7 @@ impl Default for EditParams {
             curve: Curve::default(),
             detail: Detail::default(),
             cutout: Cutout::default(),
+            erase: None,
         }
     }
 }
@@ -189,17 +193,19 @@ impl EditSession {
         let before = self.params;
         self.params.rotation_degrees = normalized;
         self.params.crop = None;
+        self.params.erase = None;
         self.record_change(before);
         Ok(())
     }
 
-    /// 设置裁剪矩形（按当前旋转后的尺寸校验），不合法时返回错误且不改动参数。
+    /// 设置裁剪矩形（按当前旋转后的尺寸校验），不合法时返回错误且不改动参数；裁剪变化时清空擦除。
     pub fn set_crop(&mut self, crop: Option<Crop>) -> Result<()> {
         match crop {
             None => {
-                let before = self.params;
-                self.params.crop = None;
-                if self.params != before {
+                if self.params.crop.is_some() {
+                    let before = self.params;
+                    self.params.crop = None;
+                    self.params.erase = None;
                     self.record_change(before);
                 }
                 Ok(())
@@ -209,11 +215,47 @@ impl EditSession {
                 let (rotated_width, rotated_height) =
                     rotated_dimensions(width, height, self.params.rotation_degrees);
                 validate_crop(crop, rotated_width, rotated_height)?;
-                let before = self.params;
-                self.params.crop = Some(crop);
-                if self.params != before {
+                if self.params.crop != Some(crop) {
+                    let before = self.params;
+                    self.params.crop = Some(crop);
+                    self.params.erase = None;
                     self.record_change(before);
                 }
+                Ok(())
+            }
+        }
+    }
+
+    /// 设置擦除区域：`Some` 按当前渲染尺寸校验后写入；值相同不记历史。
+    pub fn set_erase(&mut self, region: Option<EraseRegion>) -> std::result::Result<(), String> {
+        match region {
+            None => {
+                if self.params.erase.is_none() {
+                    return Ok(());
+                }
+                let before = self.params;
+                self.params.erase = None;
+                self.record_change(before);
+                Ok(())
+            }
+            Some(region) => {
+                let (original_width, original_height) = self.original.dimensions();
+                let (rotated_width, rotated_height) = rotated_dimensions(
+                    original_width,
+                    original_height,
+                    self.params.rotation_degrees,
+                );
+                let (width, height) = match self.params.crop {
+                    Some(crop) => (crop.width, crop.height),
+                    None => (rotated_width, rotated_height),
+                };
+                validate_erase_region(region, width, height)?;
+                if self.params.erase == Some(region) {
+                    return Ok(());
+                }
+                let before = self.params;
+                self.params.erase = Some(region);
+                self.record_change(before);
                 Ok(())
             }
         }
@@ -309,6 +351,9 @@ impl EditSession {
         let _ = Rotation::new(self.params.rotation_degrees).apply(&mut rendered);
         if let Some(crop) = self.params.crop {
             let _ = crop.apply(&mut rendered);
+        }
+        if let Some(region) = self.params.erase {
+            rendered.pixels = erase_region(&rendered.pixels, region);
         }
         let _ = Exposure::new(self.params.exposure_ev).apply(&mut rendered);
         let _ = WhiteBalance::new(self.params.temperature_k, self.params.tint).apply(&mut rendered);

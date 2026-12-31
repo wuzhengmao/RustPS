@@ -35,9 +35,11 @@ pub const TOOL_ADJUST_CURVE: &str = "adjust_curve";
 pub const TOOL_ADJUST_CUTOUT: &str = "adjust_cutout";
 /// 工具 `get_image_preview` 的名称。
 pub const TOOL_GET_IMAGE_PREVIEW: &str = "get_image_preview";
+/// 工具 `erase_region` 的名称。
+pub const TOOL_ERASE_REGION: &str = "erase_region";
 
-/// 固定的 13 个工具名称（顺序与需求文档工具表一致）。
-pub const TOOL_NAMES: [&str; 13] = [
+/// 固定的 14 个工具名称（顺序与需求文档工具表一致）。
+pub const TOOL_NAMES: [&str; 14] = [
     TOOL_OPEN_IMAGE,
     TOOL_SAVE_IMAGE,
     TOOL_GET_IMAGE_STATE,
@@ -51,6 +53,7 @@ pub const TOOL_NAMES: [&str; 13] = [
     TOOL_ADJUST_CURVE,
     TOOL_ADJUST_CUTOUT,
     TOOL_GET_IMAGE_PREVIEW,
+    TOOL_ERASE_REGION,
 ];
 
 /// Parameters for the `adjust_exposure` tool.
@@ -163,6 +166,19 @@ pub struct AdjustCutoutParams {
     pub feather: f32,
 }
 
+/// Parameters for the `erase_region` tool.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct EraseRegionParams {
+    /// 擦除区域左上角 x 坐标（像素）。
+    pub x: u32,
+    /// 擦除区域左上角 y 坐标（像素）。
+    pub y: u32,
+    /// 擦除区域宽度（像素）。
+    pub width: u32,
+    /// 擦除区域高度（像素）。
+    pub height: u32,
+}
+
 /// Parameters for the `open_image` tool.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct OpenImageParams {
@@ -203,7 +219,7 @@ fn empty_object_schema() -> Value {
     })
 }
 
-/// 工具注册表：13 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
+/// 工具注册表：14 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
 pub fn tool_definitions() -> &'static [ToolDefinition] {
     static DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
     DEFINITIONS.get_or_init(|| {
@@ -272,6 +288,11 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
                 name: TOOL_GET_IMAGE_PREVIEW,
                 description: "查看当前打开图片渲染结果的缩略预览图，返回 JPEG 的 base64 数据与尺寸（最长边不超过 768）。",
                 parameters: empty_object_schema(),
+            },
+            ToolDefinition {
+                name: TOOL_ERASE_REGION,
+                description: "擦除并修复指定矩形区域，用周围像素扩散填充，坐标相对当前渲染结果；会替换上一次的擦除区域。",
+                parameters: schema_for::<EraseRegionParams>(),
             },
         ]
     })

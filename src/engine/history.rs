@@ -28,6 +28,12 @@ pub fn describe_change(before: &EditParams, after: &EditParams) -> String {
             None => parts.push("取消裁剪".to_string()),
         }
     }
+    if before.erase != after.erase {
+        match after.erase {
+            Some(region) => parts.push(format!("擦除 {}×{}", region.width, region.height)),
+            None => parts.push("清除擦除".to_string()),
+        }
+    }
     if before.temperature_k != after.temperature_k {
         parts.push(format!("色温 {:.0}K", after.temperature_k));
     }

@@ -4,6 +4,7 @@ pub mod crop;
 pub mod curve;
 pub mod cutout;
 pub mod detail;
+pub mod erase;
 pub mod exposure;
 pub mod filter;
 pub mod history;
@@ -21,6 +22,7 @@ pub use cutout::{
 pub use detail::{
     Detail, MAX_DENOISE_STRENGTH, MAX_SHARPEN_AMOUNT, apply_detail, validate_detail,
 };
+pub use erase::{EraseRegion, erase_region, validate_erase_region};
 pub use exposure::Exposure;
 pub use filter::{FilterPreset, apply_filter};
 pub use history::{DEFAULT_HISTORY_LIMIT, EditHistory, HistoryEntry, describe_change};

@@ -10,16 +10,17 @@ use serde_json::{json, Value};
 
 use crate::engine::crop::rotated_dimensions;
 use crate::engine::{
-    Crop, Curve, Cutout, Detail, EditParams, EditSession, FilterPreset, ImageDocument, Levels,
+    Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion, FilterPreset, ImageDocument,
+    Levels,
 };
 use crate::llm::vision::{PREVIEW_MEDIA_TYPE, preview_base64};
 use crate::mcp::tools::{
     AdjustCurveParams, AdjustCutoutParams, AdjustDetailParams, AdjustLevelsParams,
-    ApplyFilterParams, CropParams, ExposureParams, OpenImageParams, RotateParams, SaveImageParams,
-    WhiteBalanceParams, TOOL_ADJUST_CURVE, TOOL_ADJUST_CUTOUT, TOOL_ADJUST_DETAIL,
-    TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_LEVELS, TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER,
-    TOOL_CROP, TOOL_GET_IMAGE_PREVIEW, TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE,
-    TOOL_SAVE_IMAGE,
+    ApplyFilterParams, CropParams, EraseRegionParams, ExposureParams, OpenImageParams, RotateParams,
+    SaveImageParams, WhiteBalanceParams, TOOL_ADJUST_CURVE, TOOL_ADJUST_CUTOUT,
+    TOOL_ADJUST_DETAIL, TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_LEVELS, TOOL_ADJUST_WHITE_BALANCE,
+    TOOL_APPLY_FILTER, TOOL_CROP, TOOL_ERASE_REGION, TOOL_GET_IMAGE_PREVIEW, TOOL_GET_IMAGE_STATE,
+    TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
 };
 
 /// MCP 服务与对话控制器共享的非破坏性编辑会话句柄。
@@ -41,10 +42,20 @@ fn params_json(params: EditParams) -> Value {
         }),
         None => Value::Null,
     };
+    let erase = match params.erase {
+        Some(region) => json!({
+            "x": region.x,
+            "y": region.y,
+            "width": region.width,
+            "height": region.height,
+        }),
+        None => Value::Null,
+    };
     json!({
         "exposure_ev": params.exposure_ev,
         "rotation_degrees": params.rotation_degrees,
         "crop": crop,
+        "erase": erase,
         "temperature_k": params.temperature_k,
         "tint": params.tint,
         "filter": params.filter.id(),
@@ -116,6 +127,7 @@ pub fn execute_tool(session: &SharedSession, name: &str, arguments: &Value) -> V
         TOOL_ADJUST_DETAIL => execute_adjust_detail(session, arguments),
         TOOL_ADJUST_CURVE => execute_adjust_curve(session, arguments),
         TOOL_ADJUST_CUTOUT => execute_adjust_cutout(session, arguments),
+        TOOL_ERASE_REGION => execute_erase_region(session, arguments),
         TOOL_GET_IMAGE_PREVIEW => execute_get_image_preview(session),
         other => error_result(format!("未知工具：{other}")),
     }
@@ -434,6 +446,24 @@ fn execute_adjust_cutout(session: &SharedSession, arguments: &Value) -> Value {
     let before = params_json(edit_session.params());
     if let Err(error) = edit_session.set_cutout(cutout) {
         return error_result(format!("抠图调整失败：{error}"));
+    }
+    let after = params_json(edit_session.params());
+    before_after(before, after)
+}
+
+fn execute_erase_region(session: &SharedSession, arguments: &Value) -> Value {
+    let params: EraseRegionParams = match parse_params(TOOL_ERASE_REGION, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let before = params_json(edit_session.params());
+    let region = EraseRegion::new(params.x, params.y, params.width, params.height);
+    if let Err(error) = edit_session.set_erase(Some(region)) {
+        return error_result(format!("擦除失败：{error}"));
     }
     let after = params_json(edit_session.params());
     before_after(before, after)
