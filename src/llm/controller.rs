@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 use crate::llm::client::{CANCELED_MESSAGE, ChatMessage, ChatModel, ChatResponse, ToolCall};
+use crate::llm::context::{MAX_HISTORY_CHARS, compact_tool_result, trim_history};
 use crate::mcp::executor::{SharedSession, execute_tool};
 use crate::mcp::tools::{is_known_tool, llm_tools};
 use crate::settings::LlmConfig;
@@ -139,6 +140,28 @@ impl ChatController {
         self.config = config;
     }
 
+    /// 按上下文预算裁剪历史，返回移除的消息条数。
+    pub fn trim_context(&mut self) -> usize {
+        trim_history(&mut self.history, MAX_HISTORY_CHARS)
+    }
+
+    /// 用给定消息替换历史：过滤系统消息后前置内置系统提示，并清空步骤。
+    pub fn set_history(&mut self, messages: Vec<ChatMessage>) {
+        self.history = vec![ChatMessage::system(SYSTEM_PROMPT)];
+        self.history.extend(
+            messages
+                .into_iter()
+                .filter(|message| !matches!(message, ChatMessage::System { .. })),
+        );
+        self.steps.clear();
+    }
+
+    /// 清空对话历史与步骤，只保留内置系统提示。
+    pub fn clear_history(&mut self) {
+        self.history = vec![ChatMessage::system(SYSTEM_PROMPT)];
+        self.steps.clear();
+    }
+
     /// 发送一条用户消息并运行工具调用循环，返回助手最终文本或错误。
     pub fn send(&mut self, user_text: &str) -> Result<String, String> {
         self.send_stream(user_text, &mut |_| {}, &|| false)
@@ -162,14 +185,14 @@ impl ChatController {
         if should_cancel() {
             return Err(CANCELED_MESSAGE.to_string());
         }
-        let turn_start = self.history.len();
         self.history.push(ChatMessage::user(user_text));
         let tools = llm_tools();
         for request_index in 0..MAX_MODEL_REQUESTS {
             if should_cancel() {
-                self.rollback_turn(turn_start);
+                self.rollback_turn(user_text);
                 return Err(CANCELED_MESSAGE.to_string());
             }
+            self.trim_context();
             let response: ChatResponse = match self.model.complete_stream(
                 &self.config,
                 &self.history,
@@ -180,13 +203,13 @@ impl ChatController {
                 Ok(response) => response,
                 Err(error) => {
                     if error == CANCELED_MESSAGE {
-                        self.rollback_turn(turn_start);
+                        self.rollback_turn(user_text);
                     }
                     return Err(error);
                 }
             };
             if should_cancel() {
-                self.rollback_turn(turn_start);
+                self.rollback_turn(user_text);
                 return Err(CANCELED_MESSAGE.to_string());
             }
             if response.tool_calls.is_empty() {
@@ -200,12 +223,13 @@ impl ChatController {
             });
             for call in &response.tool_calls {
                 if should_cancel() {
-                    self.rollback_turn(turn_start);
+                    self.rollback_turn(user_text);
                     return Err(CANCELED_MESSAGE.to_string());
                 }
                 let result = self.run_tool_call(call);
+                let compacted = compact_tool_result(&call.name, &result.to_string());
                 self.history
-                    .push(ChatMessage::tool_result(call.id.clone(), result.to_string()));
+                    .push(ChatMessage::tool_result(call.id.clone(), compacted));
             }
             if request_index + 1 == MAX_MODEL_REQUESTS {
                 return Ok(LIMIT_MESSAGE.to_string());
@@ -214,9 +238,22 @@ impl ChatController {
         Ok(LIMIT_MESSAGE.to_string())
     }
 
-    /// 回滚本轮对话历史与步骤记录，避免取消的轮次污染后续请求。
-    fn rollback_turn(&mut self, turn_start: usize) {
-        self.history.truncate(turn_start);
+    /// 回滚本轮对话历史与步骤记录：从末尾逐条弹出直到移除本轮用户消息。
+    fn rollback_turn(&mut self, user_text: &str) {
+        while let Some(last) = self.history.last() {
+            if matches!(last, ChatMessage::System { .. }) {
+                break;
+            }
+            let popped = self
+                .history
+                .pop()
+                .expect("已检查历史非空且末尾不是系统提示");
+            if let ChatMessage::User { content } = &popped {
+                if content == user_text {
+                    break;
+                }
+            }
+        }
         self.steps.clear();
     }
 

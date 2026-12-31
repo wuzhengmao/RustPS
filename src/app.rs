@@ -12,6 +12,10 @@ use gpui::{
     RenderImage, ScrollDelta, ScrollEvent, Subscription, WeakEntity, Window, actions, div, px,
 };
 
+use crate::chat_sessions::{
+    self, ChatSessions, chat_messages_from_session, llm_history_from_session,
+    session_messages_from_chat,
+};
 use crate::engine::{Crop, EditParams, EditSession, ImageDocument};
 use crate::llm::{
     ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models,
@@ -65,6 +69,14 @@ pub struct App {
     cancel_flag: Arc<AtomicBool>,
     /// Single-line chat input.
     pub chat_input: Entity<TextInput>,
+    /// 会话列表与当前会话。
+    pub chat_sessions: ChatSessions,
+    /// 对话面板会话菜单是否展开。
+    pub session_menu_open: bool,
+    /// 是否正在编辑当前会话标题。
+    pub renaming_session: bool,
+    /// 重命名会话标题输入框。
+    pub session_name_input: Entity<TextInput>,
     ai_profile_name_input: Entity<TextInput>,
     ai_base_url_input: Entity<TextInput>,
     ai_model_input: Entity<TextInput>,
@@ -139,11 +151,25 @@ impl App {
         let model_settings = settings::load_model_settings();
         let llm_config =
             settings::effective_model_config(&model_settings, |key| std::env::var_os(key));
+        let chat_sessions = chat_sessions::load_chat_sessions();
+        let mut chat = ChatState::default();
+        let (initial_messages, initial_history) = match chat_sessions.active() {
+            Some(active) => (
+                chat_messages_from_session(&active.messages),
+                llm_history_from_session(&active.messages),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        chat.messages = initial_messages;
         let chat_controller = Arc::new(Mutex::new(ChatController::new(
             llm_config,
             Box::new(OpenAiClient::new()),
             Box::new(SessionToolExecutor::new(session.clone())),
         )));
+        chat_controller
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .set_history(initial_history);
 
         let settings = settings::load();
         let palette = theme::resolve(settings.theme, system_dark);
@@ -159,6 +185,22 @@ impl App {
                     let weak = chat_weak.clone();
                     window.defer(cx, move |window, cx| {
                         let _ = weak.update(cx, |app, cx| app.send_chat(window, cx));
+                    });
+                },
+            );
+            input.set_palette(palette, cx);
+            input
+        });
+        let session_weak = app_weak.clone();
+        let session_name_input = cx.new(|cx| {
+            let mut input = TextInput::new(
+                cx,
+                "chat-session-rename-input",
+                "会话名称",
+                move |window, cx| {
+                    let weak = session_weak.clone();
+                    window.defer(cx, move |_window, cx| {
+                        let _ = weak.update(cx, |app, cx| app.confirm_rename_session(cx));
                     });
                 },
             );
@@ -213,10 +255,14 @@ impl App {
         Self {
             image,
             session,
-            chat: ChatState::default(),
+            chat,
             chat_controller,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             chat_input,
+            chat_sessions,
+            session_menu_open: false,
+            renaming_session: false,
+            session_name_input,
             ai_profile_name_input,
             ai_base_url_input,
             ai_model_input,
@@ -283,6 +329,8 @@ impl App {
     fn sync_input_palettes(&self, cx: &mut Context<Self>) {
         let palette = self.effective_theme();
         self.chat_input
+            .update(cx, |input, cx| input.set_palette(palette, cx));
+        self.session_name_input
             .update(cx, |input, cx| input.set_palette(palette, cx));
         self.ai_profile_name_input
             .update(cx, |input, cx| input.set_palette(palette, cx));
@@ -579,7 +627,19 @@ impl App {
         if text.is_empty() {
             return;
         }
+        let first_message = self
+            .chat_sessions
+            .active()
+            .is_some_and(|session| session.messages.is_empty());
         self.chat.push_user(text.clone());
+        if first_message {
+            let title = ChatSessions::auto_title(&text);
+            if let Some(active_id) = self.chat_sessions.active().map(|session| session.id.clone()) {
+                self.chat_sessions.rename(&active_id, &title);
+            }
+        }
+        self.write_chat_to_active_session();
+        self.save_chat_sessions_best_effort();
         self.chat.is_busy = true;
         self.cancel_flag.store(false, Ordering::SeqCst);
         self.chat.begin_streaming();
@@ -663,7 +723,163 @@ impl App {
             Ok((text, steps)) => self.chat.push_assistant(text, steps),
             Err(error) => self.chat.push_system(error),
         }
+        self.write_chat_to_active_session();
+        self.save_chat_sessions_best_effort();
         self.sync_preview_from_session();
+        cx.notify();
+    }
+
+    /// 把当前面板消息写回当前会话。
+    fn write_chat_to_active_session(&mut self) {
+        let active_id = self
+            .chat_sessions
+            .active()
+            .map(|session| session.id.clone());
+        let messages = session_messages_from_chat(&self.chat.messages);
+        if let Some(active_id) = active_id {
+            if let Some(session) = self
+                .chat_sessions
+                .sessions
+                .iter_mut()
+                .find(|session| session.id == active_id)
+            {
+                session.messages = messages;
+            }
+        }
+    }
+
+    /// 装载当前会话消息到面板并重建控制器历史。
+    fn load_active_session_into_chat(&mut self) {
+        let (messages, history) = match self.chat_sessions.active() {
+            Some(active) => (
+                chat_messages_from_session(&active.messages),
+                llm_history_from_session(&active.messages),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        self.chat.messages = messages;
+        self.chat.streaming.clear();
+        self.chat_controller
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .set_history(history);
+    }
+
+    /// 保存会话到 sessions.json；失败忽略，不阻塞对话。
+    fn save_chat_sessions_best_effort(&self) {
+        let _ = chat_sessions::save_chat_sessions(&self.chat_sessions);
+    }
+
+    pub(crate) fn toggle_session_menu(&mut self, cx: &mut Context<Self>) {
+        self.session_menu_open = !self.session_menu_open;
+        if !self.session_menu_open {
+            self.renaming_session = false;
+        }
+        cx.notify();
+    }
+
+    /// 切换到指定会话；忙碌时忽略，相同 id 只关闭菜单。
+    pub(crate) fn select_session(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.chat.is_busy {
+            return;
+        }
+        if self.chat_sessions.active_id() == Some(id) {
+            self.session_menu_open = false;
+            self.renaming_session = false;
+            cx.notify();
+            return;
+        }
+        self.write_chat_to_active_session();
+        if !self.chat_sessions.set_active(id) {
+            return;
+        }
+        self.load_active_session_into_chat();
+        self.session_menu_open = false;
+        self.renaming_session = false;
+        self.save_chat_sessions_best_effort();
+        cx.notify();
+    }
+
+    /// 新建空会话并设为当前会话；忙碌时忽略。
+    pub(crate) fn new_chat_session(&mut self, cx: &mut Context<Self>) {
+        if self.chat.is_busy {
+            return;
+        }
+        self.write_chat_to_active_session();
+        self.chat_sessions.new_session();
+        self.chat.messages.clear();
+        self.chat.streaming.clear();
+        self.chat_controller
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear_history();
+        self.session_menu_open = false;
+        self.renaming_session = false;
+        self.save_chat_sessions_best_effort();
+        cx.notify();
+    }
+
+    /// 删除当前会话并装载回退后的会话；忙碌时忽略。
+    pub(crate) fn delete_chat_session(&mut self, cx: &mut Context<Self>) {
+        if self.chat.is_busy {
+            return;
+        }
+        let Some(active_id) = self
+            .chat_sessions
+            .active()
+            .map(|session| session.id.clone())
+        else {
+            self.session_menu_open = false;
+            self.renaming_session = false;
+            cx.notify();
+            return;
+        };
+        if !self.chat_sessions.remove(&active_id) {
+            return;
+        }
+        self.load_active_session_into_chat();
+        self.session_menu_open = false;
+        self.renaming_session = false;
+        self.save_chat_sessions_best_effort();
+        cx.notify();
+    }
+
+    /// 进入会话重命名编辑态并预填当前标题；忙碌时忽略。
+    pub(crate) fn begin_rename_session(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.chat.is_busy {
+            return;
+        }
+        let title = self
+            .chat_sessions
+            .active()
+            .map(|session| session.title.clone())
+            .unwrap_or_default();
+        self.renaming_session = true;
+        self.session_name_input
+            .update(cx, |input, cx| input.set_value(&title, cx));
+        let handle = self.session_name_input.read(cx).handle();
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    /// 提交重命名：空白标题仅退出编辑态，不修改会话；忙碌时忽略。
+    pub(crate) fn confirm_rename_session(&mut self, cx: &mut Context<Self>) {
+        if self.chat.is_busy {
+            return;
+        }
+        self.renaming_session = false;
+        let title = self.session_name_input.read(cx).value().trim().to_string();
+        if !title.is_empty() {
+            if let Some(active_id) = self.chat_sessions.active().map(|session| session.id.clone()) {
+                if self.chat_sessions.rename(&active_id, &title) {
+                    self.save_chat_sessions_best_effort();
+                }
+            }
+        }
         cx.notify();
     }
 
@@ -1535,6 +1751,10 @@ impl Render for App {
             &self.chat_input,
             &self.model_settings,
             self.model_menu_open,
+            &self.chat_sessions,
+            self.session_menu_open,
+            self.renaming_session,
+            &self.session_name_input,
             palette,
             cx,
         );

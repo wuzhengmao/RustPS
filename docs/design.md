@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.0.10 | 最后更新：2026-12-31
+> 版本：v0.0.11 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -309,6 +309,21 @@ struct CropParams {
 - **界面事件流**（`src/app.rs`）：`App.cancel_flag: Arc<AtomicBool>`；私有 `enum ChatStreamEvent { Delta(String), Done(Result<(String, Vec<ExecutedStep>), String>) }`；`send_chat` 发送前 `cancel_flag.store(false)` 并 `chat.begin_streaming()`；后台任务锁控制器执行 `send_stream`，`on_delta` 里 `tx.send(Delta)`，结束后发送 `Done(outcome.map(|text| (text, steps)))`；界面线程 `cx.spawn_in` 用 `cx.background_executor().timer(Duration::from_millis(30)).await` 循环排空 `rx.try_recv()`：`Delta` → `chat.append_streaming` 并刷新；`Done` → `finish_chat` 并结束循环；`update_in` 失败（应用已退出）也结束循环。`finish_chat` 先 `take_streaming()` 清空流式文本再追加消息（`Ok` → `push_assistant`，`Err` → `push_system`，取消即「已取消生成」）、`sync_preview_from_session()`。`cancel_chat` 置 `cancel_flag = true` 并刷新。
 - **状态**（`src/ui/chat.rs`）：`ChatState` 新增 `pub streaming: String` 与 `begin_streaming()`/`append_streaming(delta)`/`take_streaming() -> String`。
 
+### 3.10 会话管理与上下文（v0.0.11）
+
+- **会话模型**（`src/chat_sessions.rs`）：`SessionRole { User, Assistant, System }`（serde rename_all = "lowercase"）；`SessionStep { tool: String, arguments: Value, ok: bool, error: Option<String> }`；`SessionMessage { role: SessionRole, content: String, steps: Vec<SessionStep> }`；`ChatSession { id: String, title: String, messages: Vec<SessionMessage> }`；`ChatSessions { sessions: Vec<ChatSession>, active_id: Option<String> }`（serde default 容错，未知字段忽略）。
+  - `ChatSessions` 方法：`Default`（单个 `session-1`/「新会话」/active）；`active() -> Option<&ChatSession>`；`active_id() -> Option<&str>`；`set_active(&mut self, id: &str) -> bool`；`new_session(&mut self) -> String`（取最小未占用 `session-<n>`，追加并设为 active）；`upsert(&mut self, session: ChatSession)`；`remove(&mut self, id: &str) -> bool`（删空则补默认会话；删 active 则 active 取第一个）；`rename(&mut self, id: &str, title: &str) -> bool`（trim 空拒绝）；`normalize(&mut self)`；`auto_title(text: &str) -> String`（trim 前 20 字符 + 「…」；空 → 「新会话」）。
+  - 转换：`session_messages_from_chat`、`chat_messages_from_session`、`llm_history_from_session`（跳过 System，不重放工具步骤）。`SessionStep` 与 `ExecutedStep` 互转保留 tool/arguments/ok/error。
+  - 持久化：`sessions_path_for(platform, env)` 返回与 `settings.json` 同目录的 `sessions.json`（Windows `%APPDATA%/RustPS/sessions.json`，Unix `$XDG_CONFIG_HOME|~/.config/rustps/sessions.json`）；`load_chat_sessions_from`/`load_chat_sessions`（缺失或非法 JSON → 默认单会话）；`save_chat_sessions_to`/`save_chat_sessions`（pretty JSON，自动建目录）。`src/lib.rs` 增加 `pub mod chat_sessions;`。
+- **上下文预算**（`src/llm/context.rs`，`src/llm/mod.rs` 增加 `pub mod context;`）：
+  - 常量 `MAX_HISTORY_CHARS = 24_000`、`MAX_TOOL_RESULT_CHARS = 12_000`、`TOOL_RESULT_HEAD_CHARS = 4_000`、`TOOL_RESULT_TAIL_CHARS = 4_000`（单位：字符，`chars().count()`）。
+  - `estimate_message_chars(&ChatMessage) -> usize`：System/User = content + 8；Assistant = content 字符 + Σ(tool_call.id + tool_call.name + tool_call.arguments + 8) + 8；Tool = content + tool_call_id + 8。
+  - `estimate_history_chars(&[ChatMessage]) -> usize`。
+  - `compact_tool_result(tool: &str, content: &str) -> String`：≤ 12,000 字符原样；否则 `前 4000 字符 + "\n[TOOL RESULT COMPACTED FOR CONTEXT] 原始 {total} 字符，已省略 {omitted} 字符（工具 {tool}）\n" + 后 4000 字符`。
+  - `trim_history(history: &mut Vec<ChatMessage>, budget_chars: usize) -> usize`：先判总估算 ≤ 预算直接返回 0；首条 System 永不删除；从尾向前累加保留不超过预算的最长后缀；后缀起点不是 User 则向后推进到最近的 User（无 User 时只保留最后一条）；`drain` 丢弃中间消息，返回移除条数；若丢弃后仅剩 System 则保留最后一条。
+- **控制器**（`src/llm/controller.rs`）：`send_stream` 每次请求前 `trim_context()`；工具结果入历史前 `compact_tool_result(&call.name, &result.to_string())`；`trim_context() -> usize`、`set_history(Vec<ChatMessage>) -> ()`（过滤 System 后前置 `SYSTEM_PROMPT`，并 `steps.clear()`）、`clear_history()`（回到仅系统提示与空步骤）；取消回滚改为从 `history` 末尾弹出直到移除本轮用户消息（content 等于本轮 `user_text` 的 User 消息；找不到则弹到只剩系统提示），不再使用 `turn_start` 下标，避免与裁剪冲突。
+- **App 集成**（`src/app.rs`）：新增 `chat_sessions: ChatSessions`、`session_menu_open: bool`、`renaming_session: bool`、`session_name_input: Entity<TextInput>`（id `chat-session-rename-input`）；启动时 `load_chat_sessions()` 并装载 active 会话消息与控制器历史；`send_chat` 首条消息自动设标题并保存；`finish_chat` 保存；新增 `toggle_session_menu`、`select_session(id)`、`new_chat_session()`、`delete_chat_session()`、`confirm_rename_session()`；`is_busy` 时切换 / 新建 / 删除 / 重命名均忽略；保存失败忽略不阻塞对话。
+
 ## 四、UI 布局
 
 ```
@@ -435,6 +450,13 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **底部按钮**：`is_busy` 时底部显示「停止」按钮（id `chat-cancel`，`bg(palette.surface)`、`border_color(palette.danger)`、`text_color(palette.danger)`、`cursor_pointer`，点击调用 `App::cancel_chat`），不再渲染「发送中…」；非 busy 时恢复「发送」按钮（id `chat-send`）。
 - **结束状态**：成功后清除流式文本并追加 AI 消息（正文为最终文本、步骤为 `ChatController::steps`）；失败或取消后清除流式文本并追加「系统」消息（错误文本或「已取消生成」）；输入框重新启用并获得焦点。
 
+
+### 4.8 会话菜单交互（v0.0.11）
+
+- **标题栏**：对话面板顶部左侧为会话标题按钮（id `chat-session-button`），文本「{当前会话标题} ▾」（text_sm，`palette.text_muted`，`hover` 时 `palette.hover_bg`），点击 `App::toggle_session_menu`；右侧保留模型按钮（v0.0.9）。
+- **展开菜单**：会话标题下方依次显示：会话列表（每项 id `chat-session-option-<id>`，当前项 `palette.active_bg`，显示标题，点击 `select_session`）、操作行：「新建会话」（id `chat-session-new`）、「重命名」（id `chat-session-rename`）、「删除会话」（id `chat-session-delete`）；点击「重命名」进入编辑态：`chat-session-rename-input`（预填当前标题，Enter 提交）+「确定」（id `chat-session-rename-confirm`）。
+- **禁用规则**：`is_busy` 时上述会话操作均不生效（点击忽略），菜单项不改变当前会话。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -482,6 +504,13 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 取消语义 | `should_cancel` 回调在请求前、流读取每行前后、工具执行前检查；取消时回滚本轮历史（`history.truncate(turn_start)`）与 steps，返回「已取消生成」 | 半截 assistant tool_calls 留在历史里会导致下一次请求被 OpenAI 兼容接口拒绝；回滚保持历史一致 |
 | 流式 UI 与后台线程通信 | 后台线程经 `std::sync::mpsc` 发送 `Delta`/`Done` 事件，界面线程 `BackgroundExecutor::timer(30ms)` 轮询排空并刷新 | GPUI 前景任务不阻塞事件循环，无需引入通道 crate 或改执行器模型 |
 | 界面流式显示 | `ChatState.streaming` 累积增量文本；忙时底部显示「停止」（`chat-cancel`） | 流式文本与最终消息解耦，取消/结束后统一清空再落最终消息 |
+| 会话存储 | 配置目录 `sessions.json`（`ChatSessions` 列表 + 当前会话 id），消息携带执行步骤 | 与 `settings.json` 同目录，重启恢复历史；步骤让历史消息可展示操作记录 |
+| 会话历史与控制器 | 切换会话用 `llm_history_from_session` 只重放 User / Assistant 文本（不重放工具步骤），自动前置系统提示 | 工具步骤不重复执行，避免把旧工具调用与结果错配；上下文干净 |
+| 工具结果截断 | 超 12,000 字符保留头 4,000 + 尾 4,000，中间标记 `[TOOL RESULT COMPACTED FOR CONTEXT]` | 防止一次工具输出挤爆上下文窗口；保留首尾信息，纯字符估算不引入分词依赖 |
+| 上下文裁剪 | 每次请求前 `trim_history` 以 24,000 字符为预算保留最新后缀，切点对齐 User 消息边界 | 不孤立的 Tool / Assistant 消息，保证 OpenAI 兼容接口接受的消息序列合法 |
+| 取消回滚与裁剪兼容 | 取消时从历史末尾弹出到本轮 User 消息为止，而非按旧下标截断 | 裁剪可能丢掉旧消息使下标失效；按内容回滚更稳健 |
+
+
 
 ---
 

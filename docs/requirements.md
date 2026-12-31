@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.0.10 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.0.11 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -241,6 +241,48 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 ---
 
+### 2.12 会话管理与上下文（v0.0.11）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-SESSION-01 | 多会话管理 | 对话面板可新建、切换、重命名、删除会话；至少保留一个会话；会话标题随首条消息自动生成 | P0 |
+| F-SESSION-02 | 会话持久化 | 会话列表、消息与执行步骤保存到配置目录 `sessions.json`，重启后恢复当前会话与历史 | P0 |
+| F-SESSION-03 | 会话切换与控制器历史同步 | 新建 / 切换 / 删除会话时，对话面板消息与控制器历史同步；控制器历史始终以系统提示开头 | P0 |
+| F-SESSION-04 | 工具结果截断 | 超过 12,000 字符的工具结果在写入上下文前保留头 4,000 字符与尾 4,000 字符，中间以截断标记说明 | P0 |
+| F-SESSION-05 | 上下文预算裁剪 | 每次模型请求前，若历史（不含系统提示）超过 24,000 字符，从最新消息向前保留并丢弃最旧消息；切点落在用户消息边界 | P0 |
+| F-SESSION-06 | 取消回滚兼容裁剪 | 取消本轮时从历史末尾逐条弹出直到移除本轮用户消息；不恢复已被裁剪的旧消息 | P1 |
+| F-SESSION-07 | 会话菜单界面 | 对话面板标题栏显示当前会话标题并可展开菜单：会话列表、新建、重命名（输入框 + 确认）、删除 | P1 |
+
+**会话管理与上下文（v0.0.11）**
+
+- **会话模型**（新模块 `src/chat_sessions.rs`，`lib.rs` 导出）：
+  - `SessionRole { User, Assistant, System }`（serde 小写）；`SessionStep { tool: String, arguments: serde_json::Value, ok: bool, error: Option<String> }`；`SessionMessage { role: SessionRole, content: String, steps: Vec<SessionStep> }`；`ChatSession { id: String, title: String, messages: Vec<SessionMessage> }`；`ChatSessions { sessions: Vec<ChatSession>, active_id: Option<String> }`（均 `#[serde(default)]` 容错）。
+  - `ChatSessions` 方法：`Default` → 一个 id `session-1`、标题「新会话」的会话且 active；`active() -> Option<&ChatSession>`；`active_id() -> Option<&str>`；`set_active(&mut self, id: &str) -> bool`（未知 id 返回 false 且不变）；`new_session(&mut self) -> String`（取最小未占用的 `session-<n>`，标题「新会话」，追加后设为 active，返回 id）；`upsert(&mut self, session: ChatSession)`（同 id 替换，否则追加）；`remove(&mut self, id: &str) -> bool`（删除后若为空则补一个默认会话；若删的是 active 则 active 落到第一个会话）；`rename(&mut self, id: &str, title: &str) -> bool`（trim 后为空按「新会话」处理？否：空标题拒绝返回 false 且不改；成功返回 true）；`normalize(&mut self)`（保证至少一个会话、active_id 指向存在的会话，否则取第一个）；`auto_title(text: &str) -> String`（trim，取前 20 个字符，超出加「…」；空文本返回「新会话」）。
+  - 类型转换：`session_messages_from_chat(&[crate::ui::chat::ChatMessage]) -> Vec<SessionMessage>`；`chat_messages_from_session(&[SessionMessage]) -> Vec<crate::ui::chat::ChatMessage>`（`ExecutedStep` 与 `SessionStep` 互转，保留 tool/arguments/ok/error）；`llm_history_from_session(&[SessionMessage]) -> Vec<crate::llm::client::ChatMessage>`（跳过 System，User → `ChatMessage::user`，Assistant → `ChatMessage::assistant_text`，不重放工具步骤）。
+  - 持久化：`sessions_path_for(platform: crate::settings::SettingsPlatform, env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf>`（与 `settings.json` 同目录的 `sessions.json`）；`load_chat_sessions_from(&Path) -> ChatSessions`（缺失或非法 JSON 返回默认单会话）；`load_chat_sessions() -> ChatSessions`；`save_chat_sessions_to(&Path, &ChatSessions) -> io::Result<()>`（`serde_json::to_string_pretty`，自动建目录）；`save_chat_sessions(&ChatSessions) -> io::Result<()>`。
+- **上下文预算**（新模块 `src/llm/context.rs`）：
+  - 常量：`MAX_HISTORY_CHARS = 24_000`、`MAX_TOOL_RESULT_CHARS = 12_000`、`TOOL_RESULT_HEAD_CHARS = 4_000`、`TOOL_RESULT_TAIL_CHARS = 4_000`。
+  - `estimate_message_chars(&ChatMessage) -> usize`：按字符数估算（`chars().count()`），System/User 计 content + 8；Assistant 计 content 字符 + 每个 tool_call 的 id/name/arguments 字符 + 每条 8 共 8；Tool 计 content + tool_call_id + 8。
+  - `estimate_history_chars(&[ChatMessage]) -> usize`：各消息估算之和。
+  - `compact_tool_result(tool: &str, content: &str) -> String`：字符数 ≤ `MAX_TOOL_RESULT_CHARS` 原样返回；否则保留前 `TOOL_RESULT_HEAD_CHARS` 字符 + 换行 + 标记行 `[TOOL RESULT COMPACTED FOR CONTEXT] 原始 {total} 字符，已省略 {omitted} 字符（工具 {tool}）` + 换行 + 末 `TOOL_RESULT_TAIL_CHARS` 字符。
+  - `trim_history(history: &mut Vec<ChatMessage>, budget_chars: usize) -> usize`：返回移除的消息条数。规则：① 若总估算 ≤ budget 返回 0；② 若首条为 System 则永不移除它；③ 从末尾向前累加估算，保留不超过 budget 的最长后缀；④ 将后缀起点前移到最近的 User 消息（若起点消息不是 User，向后移动到下一条 User；找不到 User 则只保留最后一条消息）；⑤ `drain` 移除被丢弃的消息；若移除后只剩 System，则保留最后一条消息。
+- **控制器**（`src/llm/controller.rs`）：
+  - 每次 `complete_stream` 调用前调用 `trim_context()`（`trim_history(&mut self.history, MAX_HISTORY_CHARS)`）。
+  - 工具结果写入历史前经 `compact_tool_result(&call.name, &result.to_string())` 截断；`steps` 仍记录原始参数与 ok/error。
+  - `pub fn trim_context(&mut self) -> usize`（返回移除条数）；`pub fn set_history(&mut self, messages: Vec<ChatMessage>)`（`history = [system(SYSTEM_PROMPT)] + 传入的非 System 消息`，清空 `steps`）；`pub fn clear_history(&mut self)`（`history = [system(SYSTEM_PROMPT)]`，清空 `steps`）。
+  - 取消回滚：`send_stream` 不再依赖 `turn_start` 下标，改为从 `history` 末尾逐条弹出，直到弹出 content 等于本轮 `user_text` 的 User 消息为止（找不到该 User 消息则弹到只剩系统提示为止），并清空 `steps`。
+- **界面与 App 集成**（`src/ui/chat.rs`、`src/app.rs`）：
+  - `render` 增加会话标题栏：按钮 id `chat-session-button`，文本「{当前会话标题} ▾」；点击 `App::toggle_session_menu`。菜单展开时在标题下方渲染：每个会话项 `chat-session-option-<id>`（当前会话高亮 `active_bg`）、新建按钮 `chat-session-new`、重命名按钮 `chat-session-rename`、重命名输入框（`TextInput`，id `chat-session-rename-input`，预填当前标题，Enter 提交）与确认按钮 `chat-session-rename-confirm`、删除按钮 `chat-session-delete`。等待回复期间（`is_busy`）以上会话操作忽略。
+  - `App` 新增字段：`chat_sessions: ChatSessions`、`session_menu_open: bool`、`renaming_session: bool`、`session_name_input: Entity<TextInput>`。
+  - 启动：`load_chat_sessions()`；`ChatState.messages = chat_messages_from_session(active.messages)`；`chat_controller.set_history(llm_history_from_session(active.messages))`。
+  - `send_chat`：推送用户消息后，若当前会话 `messages` 为空则设标题 `auto_title(&text)`；把当前消息写回当前会话并 `save_chat_sessions`（保存失败仅忽略，不阻塞对话）。
+  - `finish_chat`（成功/失败/取消后）同样把当前消息写回当前会话并保存。
+  - `select_session(id)`：若 `is_busy` 或 id 等于当前则关闭菜单返回；先把当前消息写回当前会话，`set_active`，装载目标会话消息与控制器历史，清空流式文本与 `renaming_session`，关闭菜单，`save_chat_sessions`。
+  - `new_chat_session()`：若 `is_busy` 忽略；保存当前消息 → `new_session()` → 清空 `ChatState.messages`、`clear_history()`、清 `streaming`、关闭菜单与重命名、保存。
+  - `delete_chat_session()`：若 `is_busy` 忽略；删除当前会话 → 装载新的 active 会话消息与控制器历史 → 清空流式文本 → 关闭菜单 → 保存。
+  - `confirm_rename_session()`：取 `session_name_input` 值 trim，非空则 `rename(active_id, name)` 并保存、关闭重命名；为空则仅关闭重命名不修改。
+- **离线验证**：会话存储与预算纯逻辑用临时文件 / 内存数据验证；控制器裁剪用假 `ChatModel` 捕获请求中的 `messages` 验证，不访问外网。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -293,8 +335,8 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.0.7 | 端到端自然语言修图（对话输入与 LLM 接入界面、AI 设置、操作历史） | 已完成 |
 | v0.0.8 | DSH MCP 注册端到端测试（离线假模型 + DSH headless 会话）与注册文档 | 已完成 |
 | v0.0.9 | 模型档案与模型选择：多档案持久化、模型列表拉取、对话面板切换、设置页管理 | 已完成 |
-| v0.0.10 | 流式调用与取消（SSE 流式解析、流式显示、停止按钮） | 进行中 |
-| v0.0.11 | 对话 Harness：会话管理与上下文（裁剪/压缩、工具结果截断） | |
+| v0.0.10 | 流式调用与取消（SSE 流式解析、流式显示、停止按钮） | 已完成 |
+| v0.0.11 | 对话 Harness：会话管理与上下文（多会话、持久化、上下文裁剪、工具结果截断） | 进行中 |
 | v0.0.12 | 对话 Harness：技能与记忆 | |
 | v0.1.0 | 曲线/色阶 + 降噪/锐化 + 滤镜预设 + 撤销重做 | |
 | v0.2.0 | AI 擦除/修复 + 智能抠图 + 操作历史完善 | |

@@ -4,6 +4,7 @@ use gpui::prelude::*;
 use gpui::{ClickEvent, Context, Entity, IntoElement, div, px};
 
 use crate::app::App;
+use crate::chat_sessions::ChatSessions;
 use crate::llm::ExecutedStep;
 use crate::settings::ModelSettings;
 use crate::ui::text_input::TextInput;
@@ -89,6 +90,10 @@ pub fn render(
     chat_input: &Entity<TextInput>,
     model_settings: &ModelSettings,
     model_menu_open: bool,
+    chat_sessions: &ChatSessions,
+    session_menu_open: bool,
+    renaming_session: bool,
+    session_name_input: &Entity<TextInput>,
     palette: &'static Theme,
     cx: &mut Context<App>,
 ) -> impl IntoElement + use<> {
@@ -200,13 +205,40 @@ pub fn render(
     };
 
     let active_profile = model_settings.active();
+    let active_session_title = chat_sessions
+        .active()
+        .map(|session| session.title.clone())
+        .unwrap_or_else(|| "新会话".to_string());
+    let session_button = div()
+        .id("chat-session-button")
+        .flex()
+        .items_center()
+        .h(px(24.0))
+        .px_2()
+        .rounded_md()
+        .text_sm()
+        .text_color(palette.text_muted)
+        .cursor_pointer()
+        .hover(move |style| style.bg(palette.surface))
+        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+            this.toggle_session_menu(cx);
+        }))
+        .child(format!("{active_session_title} ▾"));
     let mut header = div()
         .flex()
         .flex_row()
         .items_center()
         .justify_between()
         .w_full()
-        .child(div().text_lg().child("AI 助手"));
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(div().text_lg().child("AI 助手"))
+                .child(session_button),
+        );
     if let Some(active) = active_profile {
         let label = format!("{} ▾", active.summary());
         header = header.child(
@@ -268,6 +300,132 @@ pub fn render(
         }
     }
 
+    let mut session_menu = div().flex().flex_col().gap_1().w_full();
+    if session_menu_open {
+        for session in &chat_sessions.sessions {
+            let selected = chat_sessions.active_id() == Some(session.id.as_str());
+            let session_id = session.id.clone();
+            let mut option = div()
+                .id(format!("chat-session-option-{}", session.id))
+                .flex()
+                .items_center()
+                .w_full()
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .text_xs()
+                .cursor_pointer();
+            if selected {
+                option = option
+                    .bg(palette.surface)
+                    .border_1()
+                    .border_color(palette.accent)
+                    .text_color(palette.accent);
+            } else {
+                option = option
+                    .text_color(palette.text)
+                    .hover(move |style| style.bg(palette.surface));
+            }
+            session_menu = session_menu.child(
+                option
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.select_session(&session_id, cx);
+                    }))
+                    .child(session.title.clone()),
+            );
+        }
+        session_menu = session_menu.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .id("chat-session-new")
+                        .flex()
+                        .items_center()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .text_xs()
+                        .text_color(palette.text)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(palette.surface))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            this.new_chat_session(cx);
+                        }))
+                        .child("新建会话"),
+                )
+                .child(
+                    div()
+                        .id("chat-session-rename")
+                        .flex()
+                        .items_center()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .text_xs()
+                        .text_color(palette.text)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(palette.surface))
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.begin_rename_session(window, cx);
+                        }))
+                        .child("重命名"),
+                )
+                .child(
+                    div()
+                        .id("chat-session-delete")
+                        .flex()
+                        .items_center()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .text_xs()
+                        .text_color(palette.danger)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(palette.surface))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                            this.delete_chat_session(cx);
+                        }))
+                        .child("删除会话"),
+                ),
+        );
+        if renaming_session {
+            session_menu = session_menu.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .child(session_name_input.clone()),
+                    )
+                    .child(
+                        div()
+                            .id("chat-session-rename-confirm")
+                            .flex()
+                            .items_center()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .text_xs()
+                            .bg(palette.accent)
+                            .text_color(palette.background)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
+                                this.confirm_rename_session(cx);
+                            }))
+                            .child("确定"),
+                    ),
+            );
+        }
+    }
+
     let mut panel = div()
         .flex()
         .flex_col()
@@ -279,6 +437,9 @@ pub fn render(
         .border_l_1()
         .border_color(palette.border)
         .child(header);
+    if session_menu_open {
+        panel = panel.child(session_menu);
+    }
     if model_menu_open && !model_settings.profiles.is_empty() {
         panel = panel.child(menu);
     }
