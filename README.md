@@ -2,7 +2,25 @@
 
 AI 自然语言修图软件 —— 用户在对话框里描述修图需求，AI 通过 MCP 协议操控修图引擎，用户在预览窗口里所见即所得。
 
-当前版本 `0.0.1`，处于骨架阶段：已完成图片加载与预览（F-IMG），修图引擎算法尚未实现。
+当前版本 `0.1.0`：手动调整（曝光 / 白平衡 / 滤镜 / 色阶 / 曲线 / 细节）、裁剪旋转、撤销重做、AI 对话（流式输出、模型档案、会话管理、技能与记忆、上下文预算）与 MCP 工具（11 个）均已实现。
+
+## 功能概览
+
+- **图片**：打开（Ctrl+O 或标题栏「打开」）、滚轮以光标为锚缩放、左键拖拽平移、状态栏显示路径/尺寸/缩放、另存为。
+- **手动调整**（预览区下方调整栏页签）：
+  - 曝光（-5..5 EV，步进 0.05，双击归零）
+  - 白平衡（色温 2000–50000K、色调 -1..1、自动白平衡、重置）
+  - 滤镜预设（原图 / 黑白 / 怀旧 / 暖调 / 冷调 / 鲜艳）
+  - 色阶（黑场 0–254、白场 1–255、伽马 0.1–10、自动、重置）
+  - 曲线（暗部 / 中间调 / 高光三个锚点，分段线性 LUT）
+  - 细节（降噪 0–1、锐化 0–3）
+- **裁剪与旋转**（预览区上方工具条）：90° 旋转按钮、角度滑块（任意角度）、裁剪模式选区拖拽、比例锁定、确认/取消。
+- **撤销/重做**：Ctrl+Z / Ctrl+Shift+Z（或 Ctrl+Y）、工具栏按钮；滑块的连续拖动合并为一条历史。
+- **AI 对话**（右侧「AI 助手」面板）：支持中文输入法（自建 GPUI `TextInput`）、SSE 流式回复、「停止」按钮、每轮工具执行步骤列表（工具名、参数摘要、成功/失败）。
+- **模型配置**（设置弹窗）：主题（浅色 / 深色 / 跟随系统）、AI 设置（多模型档案、Base URL / 模型 / API Key、获取模型列表、环境变量覆盖提示、长期记忆、技能目录）。
+- **会话管理**：多会话新建 / 切换 / 重命名 / 删除、自动标题、`sessions.json` 持久化、历史上下文预算裁剪与工具结果截断。
+- **技能与记忆**：`<配置目录>/skills/<id>/SKILL.md` 技能目录，按需通过 `use_skill` 工具加载正文；长期记忆（每行一条）注入系统提示。详见 [docs/skills.md](docs/skills.md)。
+- **MCP 工具**（11 个，`rustps --mcp` stdio 模式）：`open_image`、`save_image`、`get_image_state`、`adjust_exposure`、`rotate`、`crop`、`adjust_white_balance`、`apply_filter`、`adjust_levels`、`adjust_detail`、`adjust_curve`。也可注册到 DeepSeek Harness：见 [docs/dsh-mcp.md](docs/dsh-mcp.md) 与 [docs/dsh/rustps-mcp.patch.yml](docs/dsh/rustps-mcp.patch.yml)。
 
 ## 技术栈
 
@@ -12,41 +30,68 @@ AI 自然语言修图软件 —— 用户在对话框里描述修图需求，AI 
 | UI | GPUI `0.3`（crates.io） | 依赖 `gpui` + `gpui_platform`，Linux 开启 `wayland` / `x11` 特性 |
 | MCP | [`rmcp`](https://crates.io/crates/rmcp) 3.17 | 官方 Rust SDK，stdio transport |
 | 图像 | [`image`](https://crates.io/crates/image) 0.25 | 加载 / 保存 / RGBA8 像素缓冲 |
+| HTTP | [`ureq`](https://crates.io/crates/ureq) 2.12 | 仅 LLM 客户端使用，rustls + ring（不依赖系统 OpenSSL） |
 
 ## 目录结构
 
 ```
 src/
-├── main.rs      # 入口：启动 GPUI，创建 1400x900 的 "RustPS" 窗口
-├── lib.rs       # 库入口，供集成测试与 main.rs 复用模块
-├── app.rs       # App 视图：持有图片状态与对话状态
-├── ui/
-│   ├── preview.rs   # 图片预览面板（纹理上传、缩放、平移）
-│   ├── status_bar.rs # 底部状态栏（路径、尺寸、缩放、错误提示）
-│   ├── chat.rs      # 对话面板
-│   └── theme.rs     # 主题配色
-├── engine/
-│   ├── image.rs         # 图片数据模型 ImageDocument
-│   ├── exposure.rs      # 曝光调整
-│   ├── crop.rs          # 裁剪 / 旋转
-│   └── white_balance.rs # 白平衡
-└── mcp/
-    ├── server.rs  # rmcp Server：暴露修图工具
-    └── tools.rs   # 工具参数定义与到 engine 的映射
-tests/
-└── integration_test.rs
+├── main.rs            # 入口：GPUI 应用、窗口与快捷键、--mcp 子命令
+├── lib.rs             # 库入口，供集成测试与 main.rs 复用模块
+├── app.rs             # App 视图与状态：文档、编辑会话、对话、设置、快捷键回调
+├── settings.rs        # 主题模式、LLM 配置与模型档案持久化
+├── chat_sessions.rs   # 多会话存储（sessions.json）
+├── engine/            # 非破坏性修图引擎（无 GPUI 依赖）
+│   ├── image.rs       # 图片数据模型 ImageDocument
+│   ├── session.rs     # EditSession：参数管理、渲染顺序、撤销历史
+│   ├── exposure.rs    # 曝光（线性光 LUT）
+│   ├── crop.rs        # 裁剪 / 旋转
+│   ├── white_balance.rs # 白平衡与自动白平衡
+│   ├── filter.rs      # 滤镜预设
+│   ├── levels.rs      # 色阶与自动色阶
+│   ├── curve.rs       # 色调曲线 LUT
+│   ├── detail.rs      # 降噪与锐化
+│   └── history.rs     # 撤销/重做历史
+├── llm/               # LLM 客户端、对话控制器与上下文/技能/记忆
+│   ├── client.rs      # OpenAI 兼容客户端（chat/completions、SSE 流式、模型列表）
+│   ├── controller.rs  # ChatController：工具调用循环、步骤记录、流式与取消
+│   ├── context.rs     # 上下文预算裁剪与工具结果截断
+│   ├── skills.rs      # 技能目录与 use_skill 工具
+│   └── memory.rs      # 长期记忆
+├── mcp/
+│   ├── server.rs      # rmcp Server：注册 11 个工具
+│   ├── executor.rs    # 工具执行（共享/独立编辑会话）
+│   └── tools.rs       # 工具参数、schema 与 LLM tools 定义（唯一来源）
+└── ui/                # GPUI 界面组件
+    ├── preview.rs     # 预览画布（纹理、缩放、平移）
+    ├── toolbar.rs     # 顶部工具条（撤销重做、裁剪/旋转）
+    ├── adjust_bar.rs  # 调整栏（页签 + 曝光 + 各页签路由）
+    ├── white_balance_bar.rs / filter_bar.rs / levels_bar.rs / curve_bar.rs / detail_bar.rs
+    ├── crop_tool.rs   # 裁剪选区数学与遮罩
+    ├── title_bar.rs   # 一体化标题栏
+    ├── chat.rs        # 对话面板
+    ├── text_input.rs  # 文本输入组件（EntityInputHandler，支持输入法）
+    ├── settings.rs    # 设置弹窗（外观 / AI）
+    ├── ai_settings.rs # AI 设置草稿、校验、密文、环境变量提示
+    ├── status_bar.rs  # 状态栏
+    └── theme.rs       # 主题配色
+docs/
+├── requirements.md    # 需求（按版本 F-* 编号）
+├── design.md          # 架构与模块设计（按版本 §3.x / §4.x）
+├── skills.md          # 技能与记忆使用说明
+├── dsh-mcp.md         # DSH 注册与运行说明
+└── dsh/rustps-mcp.patch.yml # DSH 补丁模板
+tests/                 # 287 个离线测试（unit 风格集成测试，不访问外网）
 ```
-
-`engine` 里每个操作实现 `ImageOperation` trait（`name` + `apply`），`mcp::tools` 里的参数结构
-`Deserialize + JsonSchema`，`mcp::server::RustPsServer` 用 `#[tool_router]` / `#[tool_handler]`
-把它们注册成 MCP 工具，并操作与 UI 共享的 `Arc<Mutex<Option<ImageDocument>>>`。
 
 ## 构建与运行
 
 ```sh
 cargo check                # 编译检查
+cargo test                 # 运行 287 个离线测试（Linux 用 LIBRARY_PATH 指向 xkbcommon-x11 shim 见下）
 cargo run                  # 启动 GUI
 cargo run -- --mcp         # 以 stdio MCP server 模式运行（供 AI 客户端连接）
+RUSTPS_DSH_E2E=1 cargo test --test dsh_mcp_e2e   # 需要本机有 dsh 的 DSH 注册端到端测试
 ```
 
 Linux 上 GPUI 依赖系统的 freetype / fontconfig / xkbcommon 开发包：
@@ -54,6 +99,8 @@ Linux 上 GPUI 依赖系统的 freetype / fontconfig / xkbcommon 开发包：
 ```sh
 sudo apt-get install -y libfreetype-dev libfontconfig1-dev libxkbcommon-dev
 ```
+
+> 若本机缺少 `libxkbcommon-x11.so`，可用 `LIBRARY_PATH=/tmp/xkb-shim cargo test` 的方式指向一个包含该库符号链接的目录。
 
 ### 交叉编译 Windows amd64
 
@@ -98,9 +145,33 @@ GPUI 的 D3D11 渲染器在 Windows release 构建时需要用微软的着色器
 
 产物：`target/x86_64-pc-windows-gnu/release/rustps.exe`。
 
-## 待实现
+## 测试
 
-- `engine/*`：曝光、裁剪/旋转、白平衡的像素级实现（当前为空实现）。
-- `ui/chat.rs`：输入框与真正的 LLM 会话，把 AI 回复写入 `ChatState`。
-- `app.rs` / `mcp/server.rs`：GUI 与 stdio server 之间的实时状态同步。
-- `预览纹理缓存`：目前按 `(name, width, height)` 判断是否重建，后续原地改像素的操作需要同步刷新纹理。
+- `cargo test`：287 个离线测试（覆盖引擎算法、会话与撤销、MCP 工具与 stdio 往返、LLM 客户端/控制器/流式、对话状态、模型档案、会话存储、上下文预算、技能与记忆、各调整栏与界面状态逻辑）。
+- `RUSTPS_DSH_E2E=1 cargo test --test dsh_mcp_e2e`：真实启动 `dsh --profile headless` 并通过 `--patch` 注册 `rustps --mcp`，由离线假 OpenAI 兼容 SSE 服务驱动完成 打开 → 曝光 → 保存 的端到端流程（默认不设置该环境变量时跳过）。
+- 全部测试不访问外网、不调用真实 LLM；HTTP 相关测试使用 `127.0.0.1` 上的假服务。
+
+## 文档
+
+- [docs/requirements.md](docs/requirements.md)：产品定位、按版本的功能需求（F-* 编号）与版本规划
+- [docs/design.md](docs/design.md)：总体架构、模块设计、UI 交互与技术决策记录
+- [docs/skills.md](docs/skills.md)：技能目录与长期记忆的使用方法
+- [docs/dsh-mcp.md](docs/dsh-mcp.md)：把 RustPS MCP 服务注册到 DeepSeek Harness 的步骤
+- [docs/dsh/rustps-mcp.patch.yml](docs/dsh/rustps-mcp.patch.yml)：DSH 补丁模板
+
+## 路线图
+
+| 版本 | 内容 | 状态 |
+|---|---|---|
+| v0.0.1–v0.0.7 | MVP 到端到端自然语言修图（图片、曝光、裁剪旋转、白平衡、界面外壳、MCP、LLM 对话） | 已完成 |
+| v0.0.8 | DSH MCP 注册与离线端到端测试、注册文档 | 已完成 |
+| v0.0.9 | 模型档案与模型选择（多档案、获取模型列表、对话面板切换） | 已完成 |
+| v0.0.10 | 流式调用与取消（SSE、流式显示、停止按钮） | 已完成 |
+| v0.0.11 | 会话管理与上下文（多会话、持久化、裁剪、工具结果截断） | 已完成 |
+| v0.0.12 | 技能与记忆（技能目录、按需 use_skill、长期记忆） | 已完成 |
+| v0.0.13 | 撤销与重做（参数级历史、拖拽合并、快捷键与工具栏按钮） | 已完成 |
+| v0.0.14 | 滤镜预设（滤镜引擎、调整栏滤镜页签、apply_filter 工具） | 已完成 |
+| v0.0.15 | 色阶（黑场/白场/伽马、自动色阶、adjust_levels 工具） | 已完成 |
+| v0.0.16 | 细节（降噪与锐化、adjust_detail 工具） | 已完成 |
+| v0.0.17 | 曲线（三锚点 LUT、adjust_curve 工具） | 已完成 |
+| v0.1.0 | 里程碑：上述功能集汇总（曲线/细节/滤镜/撤销重做全部完成） | 已完成 |
