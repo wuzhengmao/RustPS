@@ -59,6 +59,9 @@ pub fn describe_change(before: &EditParams, after: &EditParams) -> String {
             parts.push("关闭抠图".to_string());
         }
     }
+    if before.tone != after.tone {
+        parts.push("影调".to_string());
+    }
     parts.join("、")
 }
 

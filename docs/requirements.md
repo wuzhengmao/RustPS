@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.1.5 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.2.0 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -559,6 +559,66 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - **MCP 工具**：`erase_region` 参数 `x`、`y`、`width`、`height`（均为必填 `u32`）；成功返回 `{"ok": true, "before": …, "after": …}`；未打开图片返回「尚未打开图片」；参数缺失或类型错误沿用「参数解析失败：…」；校验失败返回 `{"ok": false, "error": "擦除失败：{错误}"}`。`params` JSON 增加 `"erase": {"x", "y", "width", "height"} | null`（`get_image_state` 与 `before`/`after` 均包含）；系统提示工具说明补充 `erase_region`。
 - **界面**：工具条普通模式在「裁剪」按钮之后新增「修复」按钮（id `toolbar-erase`），点击进入擦除模式（同时退出裁剪模式并清空裁剪选区与擦除选区）。擦除模式工具条显示撤销、重做、「确认擦除」按钮（id `toolbar-erase-confirm`）、「取消」按钮（id `toolbar-erase-cancel`）与提示「在画布上拖拽选择要擦除的区域」。画布上按住左键拖拽出自由矩形选区（与裁剪自由比例同一选区算法与遮罩样式），拖拽期间不平移画布。确认时无选区在状态栏提示「请先在画布上拖拽选择擦除区域」；有选区则写入擦除区域并重渲染，退出擦除模式、清空选区，状态栏提示「擦除修复已应用」，失败提示「擦除失败：{错误}」；擦除不改变图像尺寸，不重置缩放与平移。取消则退出擦除模式并清空选区，不改变参数。Esc 优先级：设置弹窗 → 历史面板 → 裁剪模式 → 擦除模式。打开新图片时退出擦除模式。
 
+### 2.24 色调映射（阴影/高光）（v0.2.0）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-TONE-01 | 阴影/高光映射 | 按亮度权重提亮/压暗阴影与高光，保持色相与 alpha | P0 |
+| F-TONE-02 | 调整栏页签 | 调整栏新增「影调」页签（曝光/白平衡/滤镜/色阶/曲线/细节/抠图/影调），两行滑块与重置 | P0 |
+| F-TONE-03 | 状态与撤销 | 影调属于编辑参数，可撤销/重做、随渲染结果保存、AI 可见可改 | P0 |
+| F-TONE-04 | MCP 工具 | 新增 `adjust_tone_mapping` 工具（`shadows`、`highlights`），返回 `before`/`after` | P0 |
+
+**色调映射（阴影/高光）（v0.2.0）**
+
+- **参数与校验**：`ToneMapping { shadows: f32, highlights: f32 }`，两者范围均为 -1.0..=1.0，默认 0.0；`EditParams.tone: ToneMapping`，默认全 0。校验：任一非有限 → 「影调参数必须是有限数值」；`shadows` 越界 → 「阴影 {值} 超出允许范围 [-1, 1]」；`highlights` 越界 → 「高光 {值} 超出允许范围 [-1, 1]」。校验失败不改动参数、不记历史。
+- **像素公式**（对每个像素的 R/G/B，先归一化 `r, g, b ∈ [0, 1]`，`Y = 0.299r + 0.587g + 0.114b`）：
+  1. `Y1 = clamp(Y + shadows × 0.5 × (1 − Y)², 0, 1)`
+  2. `Y2 = clamp(Y1 + highlights × 0.5 × Y1², 0, 1)`
+  3. `Y > 0` 时按比例缩放通道：`scale = Y2 / Y`，各通道 `c' = clamp(c × scale, 0, 1)`；`Y == 0` 时三通道均设为 `Y2`。
+  4. 输出 `round(c' × 255)` 并钳制到 0..=255；alpha 通道不变；尺寸不变。
+  5. 两个参数均为 0（恒等）时输出与输入逐字节相同。
+- **渲染顺序**：旋转 → 裁剪 → 擦除 → 曝光 → 白平衡 → 影调 → 色阶 → 曲线 → 滤镜 → 细节 → 抠图。
+- **会话与历史**：`EditSession::set_tone_mapping(&mut self, tone: ToneMapping) -> Result<(), String>`（先校验；值相同直接返回且不记历史；变化时记录一条历史，交互中按交互合并规则）。`describe_change` 中 `tone` 变化时输出「影调」。
+- **MCP 工具**：`adjust_tone_mapping` 参数 `shadows`、`highlights`（均为必填 `f32`）；成功返回 `{"ok": true, "before": …, "after": …}`；未打开图片返回「尚未打开图片」；参数缺失或类型错误沿用「参数解析失败：…」；校验失败返回 `{"ok": false, "error": "影调调整失败：{错误}"}`。`params` JSON 增加 `"tone": {"shadows": …, "highlights": …}`（`get_image_state` 与 `before`/`after` 均包含）；系统提示工具说明补充 `adjust_tone_mapping`。
+- **界面**：调整栏新增第 8 个页签「影调」（id `adjust-tab-tone`，排在「抠图」之后），页签下两行控件、栏高 84px（`TONE_BAR_HEIGHT`）：第一行「阴影」标签 + 滑块（id `tone-shadows-slider`）+ 数值（id `tone-shadows-value`，`0.00` / `+0.50` / `-0.25` 两位小数带符号）；第二行「高光」标签 + 滑块（id `tone-highlights-slider`）+ 数值（id `tone-highlights-value`，同格式）+「重置」按钮（id `tone-reset`，恢复 0/0）。滑块范围 -1..1、步进 0.05；拖动实时预览并合并为一条历史（与其他滑块一致）。最小窗口下宽度预算：页签 8 个合计 410px，内容按第二行 160px 计，总宽 614px ≤ 644px。
+
+### 2.25 输入框剪贴板与选区（v0.2.0）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-CLIP-01 | 文本选区 | 单行输入框支持全选（Ctrl/Cmd+A）、Shift+左右/Home/End 扩展选区、鼠标点击定位与拖拽选择，选中文本高亮 | P0 |
+| F-CLIP-02 | 复制/剪切/粘贴 | Ctrl/Cmd+C 复制、Ctrl/Cmd+X 剪切、Ctrl/Cmd+V 粘贴；设置页全部输入框与对话输入框共用该组件，一处支持全局生效 | P0 |
+| F-CLIP-03 | 编辑与撤销一致 | 有选区时输入/粘贴替换选区、退格/删除删除选区；替换/剪切/粘贴进入文本撤销栈，Ctrl+Z 可撤销；遮罩输入框复制/剪切得到真实文本、显示仍为圆点 | P0 |
+
+**输入框剪贴板与选区（v0.2.0）**
+
+- **根因与实现方式**：GPUI 不会自动为自定义输入框提供剪贴板行为，当前 `TextInput` 未处理全选/复制/剪切/粘贴，因此设置页输入框无法复制粘贴。本版在 `TextInput` 中自行处理快捷键，使用 GPUI 内置剪贴板 API（`cx.read_from_clipboard()` / `cx.write_to_clipboard(ClipboardItem::new_string(...))`），不新增第三方依赖。
+- **选区模型**：`TextInputState` 增加锚点 `anchor`（字节下标，始终在字符边界）；选区为 `anchor` 与 `cursor` 之间的升序区间，无选区时 `anchor == cursor`。无 Shift 的光标定位/移动（`set_cursor`、鼠标点击、`Home/End`、`move_left/move_right`）把 `anchor` 收拢到 `cursor`；Shift 组合（`extend_selection_to`、`extend_left`、`extend_right`）保持 `anchor` 不动。
+- **快捷键**（禁用态忽略；遮罩输入框同样支持）：
+  - `Ctrl/Cmd+A` 全选；
+  - `Ctrl/Cmd+C` 复制选中的真实文本（无选区时不写剪贴板）；
+  - `Ctrl/Cmd+X` 复制到剪贴板并删除选区（记一条文本撤销）；
+  - `Ctrl/Cmd+V` 读取剪贴板文本，经单行清洗后替换选区（记一条文本撤销）；剪贴板无文本时不动。
+  - `Shift+Left/Right/Home/End` 扩展选区。
+- **单行清洗**：`\r\n`、`\r`、`\n` 各替换为一个空格，其余控制字符（`char::is_control`，含制表符）移除；清洗结果为空则不做修改。
+- **选区编辑**：`insert` 有选区时替换选区；`backspace`/`delete` 有选区时删除选区（只记一条撤销快照）；`text_range()` 返回当前选区（无选区时为 `cursor..cursor`）；`replace_range` 等 IME 路径行为不变且 `anchor` 同步到新光标。
+- **渲染**：选中文本以强调色半透明背景高亮（遮罩输入框按圆点显示位置换算范围）；光标照常绘制。
+- **不改变**：无选区时既有文本测试行为（插入、退格、移动、替换、删除多字节字符）。
+
+### 2.26 应用图标（v0.2.0）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-ICON-01 | 应用图标设计 | 提供矢量源 `assets/icon.svg`、256×256 PNG `assets/icon.png` 与多尺寸 `assets/icon.ico`（16/24/32/48/64/128/256） | P0 |
+| F-ICON-02 | 界面显示 | 标题栏左侧显示应用图标；主窗口设置图标（任务栏/窗口切换可见） | P0 |
+| F-ICON-03 | Windows 可执行文件图标 | Windows 构建把 `assets/icon.ico` 作为可执行文件图标资源嵌入（交叉编译产物带 `.rsrc` 节） | P1 |
+
+**应用图标（v0.2.0）**
+
+- **设计**：圆角方形底（深蓝→青蓝渐变），中心为白色相片轮廓（山形与太阳）与右上角四角星（代表 AI）；矢量源 `assets/icon.svg`；PNG/ICO 由 `tools/gen_icon.py`（仅 Python 标准库）生成并提交入库；图标在 16px 下仍可辨识主体。
+- **加载与显示**：新增 `src/ui/app_icon.rs` 内嵌 PNG（`include_bytes!("../../assets/icon.png")`），提供 `app_icon_rgba()`、`window_icon()` 与标题栏渲染；标题栏在标题文字左侧显示 18×18 图标（不拦截点击、不改变既有按钮 id 与顺序）；主窗口 `WindowOptions.icon` 设为解码后的 RGBA 图像。
+- **Windows 资源**：新增 `build.rs`，仅当目标为 Windows 且能找到 windres（优先 `WINDRES` 环境变量，其次 `x86_64-w64-mingw32-windres`，再次 `windres`）时，把 `assets/app.rc`（引用 `icon.ico`）编译为目标文件并以 `cargo:rustc-link-arg-bins` 链接；找不到工具链时输出 `cargo:warning` 跳过、不阻断构建；非 Windows 目标不做任何事。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -624,6 +684,8 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.1.2 | 按图片单会话（去掉手动多会话管理）与图片上下文（视觉缩略图、get_image_preview 工具） | 已完成 |
 | v0.1.3 | 摘要式上下文压缩（超阈值时用模型摘要替换旧轮次，保留最近轮次与工具对完整） | 已完成 |
 | v0.1.4 | 智能抠图（背景移除：边框连通容差抠图、羽化、adjust_cutout 工具） | 已完成 |
-| v0.1.5 | AI 擦除/修复（矩形选区扩散修复、工具条擦除模式、erase_region 工具） | 进行中 |
-| v0.2.0 | 语义分割/分层 + 色调映射 + 批量操作 | |
+| v0.1.5 | AI 擦除/修复（矩形选区扩散修复、工具条擦除模式、erase_region 工具） | 已完成 |
+| v0.2.0 | 色调映射、输入框剪贴板与选区、应用图标 | 已完成 |
+| v0.2.1 | 语义分割/分层 | |
+| v0.2.2 | 批量操作 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

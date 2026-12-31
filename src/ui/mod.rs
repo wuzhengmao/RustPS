@@ -2,6 +2,7 @@
 
 pub mod adjust_bar;
 pub mod ai_settings;
+pub mod app_icon;
 pub mod chat;
 pub mod crop_tool;
 pub mod curve_bar;
@@ -16,5 +17,6 @@ pub mod status_bar;
 pub mod text_input;
 pub mod theme;
 pub mod title_bar;
+pub mod tone_bar;
 pub mod toolbar;
 pub mod white_balance_bar;

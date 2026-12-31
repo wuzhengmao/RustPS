@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use crate::app::App;
+use crate::ui::app_icon;
 use crate::ui::theme::Theme;
 
 pub const TITLE_BAR_HEIGHT: f32 = 40.0;
@@ -72,11 +73,13 @@ pub fn render(
         .flex_shrink_1()
         .min_w(px(0.0))
         .overflow_hidden()
+        .pl_3()
+        .gap_2()
+        .child(app_icon::render(18.0))
         .child(
             div()
                 .min_w(px(0.0))
                 .truncate()
-                .pl_3()
                 .pr_2()
                 .text_sm()
                 .font_weight(FontWeight::MEDIUM)

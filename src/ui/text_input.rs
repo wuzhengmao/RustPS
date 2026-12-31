@@ -4,11 +4,11 @@ use std::ops::Range;
 
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, CursorStyle, Element, ElementId, ElementInputHandler, Entity,
-    EntityInputHandler, FocusHandle, Focusable, GlobalElementId, InspectorElementId, IntoElement,
-    KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, PaintQuad, Pixels, Point, Render,
-    ShapedLine, SharedString, Style, TextRun, UTF16Selection, UnderlineStyle, Window, div, fill,
-    point, px, relative,
+    App, Bounds, ClipboardItem, Context, CursorStyle, Element, ElementId, ElementInputHandler,
+    Entity, EntityInputHandler, FocusHandle, Focusable, GlobalElementId, Hsla, InspectorElementId,
+    IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PaintQuad, Pixels, Point, Render, ShapedLine, SharedString, Style, TextRun, UTF16Selection,
+    UnderlineStyle, Window, div, fill, point, px, relative,
 };
 
 use crate::app::{Redo, Undo};
@@ -55,11 +55,33 @@ fn normalize_replace_range(text: &str, range: Range<usize>) -> Range<usize> {
     }
 }
 
+/// 将粘贴文本清洗为单行：换行替换为空格，其余控制字符移除。
+pub fn sanitize_pasted_text(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                output.push(' ');
+            }
+            '\n' => output.push(' '),
+            ch if ch.is_control() => {}
+            ch => output.push(ch),
+        }
+    }
+    output
+}
+
 /// 与 GPUI 解耦的单行文本编辑状态，`cursor` 为字节下标且总在字符边界。
 #[derive(Debug, Clone, Default)]
 pub struct TextInputState {
     pub value: String,
     pub cursor: usize,
+    /// 选区锚点（字节下标，始终在字符边界），与 `cursor` 相等表示无选区。
+    pub anchor: usize,
     undo_stack: Vec<(String, usize)>,
     redo_stack: Vec<(String, usize)>,
 }
@@ -76,6 +98,7 @@ impl TextInputState {
     pub fn set_value(&mut self, value: &str) {
         self.value = value.to_string();
         self.cursor = self.value.len();
+        self.anchor = self.cursor;
         self.undo_stack.clear();
         self.redo_stack.clear();
     }
@@ -101,6 +124,7 @@ impl TextInputState {
         self.redo_stack.push(current);
         self.value = value;
         self.cursor = floor_char_boundary(&self.value, cursor);
+        self.anchor = self.cursor;
         true
     }
 
@@ -116,22 +140,114 @@ impl TextInputState {
         self.undo_stack.push(current);
         self.value = value;
         self.cursor = floor_char_boundary(&self.value, cursor);
+        self.anchor = self.cursor;
         true
     }
 
+    /// 当前选区（升序区间）；`anchor == cursor` 时返回 `None`。
+    pub fn selection(&self) -> Option<Range<usize>> {
+        if self.anchor == self.cursor {
+            return None;
+        }
+        let (start, end) = if self.anchor < self.cursor {
+            (self.anchor, self.cursor)
+        } else {
+            (self.cursor, self.anchor)
+        };
+        Some(start..end)
+    }
+
+    /// 选中的文本；无选区时返回 `None`。
+    pub fn selected_text(&self) -> Option<&str> {
+        let range = self.selection()?;
+        let start = floor_char_boundary(&self.value, range.start);
+        let end = floor_char_boundary(&self.value, range.end).max(start);
+        Some(&self.value[start..end])
+    }
+
+    /// 全选：锚点移到 0，光标移到末尾。
+    pub fn select_all(&mut self) {
+        self.anchor = 0;
+        self.cursor = self.value.len();
+    }
+
+    /// 设置光标位置并收拢选区锚点（clamp 到字符边界）。
+    pub fn set_cursor(&mut self, offset: usize) {
+        self.cursor = floor_char_boundary(&self.value, offset);
+        self.anchor = self.cursor;
+    }
+
+    /// 将光标扩展到指定位置，保持锚点不动（clamp 到字符边界）。
+    pub fn extend_selection_to(&mut self, offset: usize) {
+        self.anchor = floor_char_boundary(&self.value, self.anchor);
+        self.cursor = floor_char_boundary(&self.value, offset);
+    }
+
+    /// 向左扩展选区一个字符，保持锚点不动。
+    pub fn extend_left(&mut self) {
+        self.normalize_selection();
+        if self.cursor == 0 {
+            return;
+        }
+        self.cursor = self.value[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map(|(index, _)| index)
+            .unwrap_or(0);
+    }
+
+    /// 向右扩展选区一个字符，保持锚点不动。
+    pub fn extend_right(&mut self) {
+        self.normalize_selection();
+        if let Some(character) = self.value[self.cursor..].chars().next() {
+            self.cursor += character.len_utf8();
+        }
+    }
+
+    /// 剪切选区：有选区时记一条撤销并删除，返回被剪切的文本。
+    pub fn cut_selection(&mut self) -> Option<String> {
+        let range = self.selection()?;
+        let start = floor_char_boundary(&self.value, range.start);
+        let end = floor_char_boundary(&self.value, range.end).max(start);
+        if start == end {
+            self.cursor = start;
+            self.anchor = start;
+            return None;
+        }
+        let removed = self.value[start..end].to_string();
+        self.push_undo();
+        self.value.replace_range(start..end, "");
+        self.cursor = start;
+        self.anchor = start;
+        Some(removed)
+    }
+
     pub fn insert(&mut self, text: &str) {
-        self.normalize_cursor();
+        self.normalize_selection();
         if text.is_empty() {
             return;
         }
         self.push_undo();
+        if let Some(range) = self.selection() {
+            self.value.replace_range(range.clone(), "");
+            self.cursor = range.start;
+            self.anchor = range.start;
+        }
         let start = self.cursor;
         self.value.insert_str(start, text);
         self.cursor = start + text.len();
+        self.anchor = self.cursor;
     }
 
     pub fn backspace(&mut self) {
-        self.normalize_cursor();
+        self.normalize_selection();
+        if let Some(range) = self.selection() {
+            self.push_undo();
+            self.value.replace_range(range.clone(), "");
+            self.cursor = range.start;
+            self.anchor = range.start;
+            return;
+        }
         if self.cursor == 0 {
             return;
         }
@@ -143,20 +259,34 @@ impl TextInputState {
             .unwrap_or(0);
         self.value.replace_range(previous..self.cursor, "");
         self.cursor = previous;
+        self.anchor = previous;
     }
 
     pub fn delete(&mut self) {
-        self.normalize_cursor();
+        self.normalize_selection();
+        if let Some(range) = self.selection() {
+            self.push_undo();
+            self.value.replace_range(range.clone(), "");
+            self.cursor = range.start;
+            self.anchor = range.start;
+            return;
+        }
         let Some(character) = self.value[self.cursor..].chars().next() else {
             return;
         };
         self.push_undo();
         let next = self.cursor + character.len_utf8();
         self.value.replace_range(self.cursor..next, "");
+        self.anchor = self.cursor;
     }
 
     pub fn move_left(&mut self) {
-        self.normalize_cursor();
+        self.normalize_selection();
+        if let Some(range) = self.selection() {
+            self.cursor = range.start;
+            self.anchor = self.cursor;
+            return;
+        }
         if self.cursor == 0 {
             return;
         }
@@ -165,21 +295,37 @@ impl TextInputState {
             .next_back()
             .map(|(index, _)| index)
             .unwrap_or(0);
+        self.anchor = self.cursor;
     }
 
     pub fn move_right(&mut self) {
-        self.normalize_cursor();
+        self.normalize_selection();
+        if let Some(range) = self.selection() {
+            self.cursor = range.end;
+            self.anchor = self.cursor;
+            return;
+        }
         if let Some(character) = self.value[self.cursor..].chars().next() {
             self.cursor += character.len_utf8();
         }
+        self.anchor = self.cursor;
     }
 
     pub fn home(&mut self) {
-        self.cursor = 0;
+        self.normalize_selection();
+        let target = self.selection().map(|range| range.start).unwrap_or(0);
+        self.cursor = target;
+        self.anchor = self.cursor;
     }
 
     pub fn end(&mut self) {
-        self.cursor = self.value.len();
+        self.normalize_selection();
+        let target = self
+            .selection()
+            .map(|range| range.end)
+            .unwrap_or(self.value.len());
+        self.cursor = target;
+        self.anchor = self.cursor;
     }
 
     pub fn clear(&mut self) {
@@ -188,10 +334,11 @@ impl TextInputState {
         }
         self.value.clear();
         self.cursor = 0;
+        self.anchor = 0;
     }
 
     pub fn text_range(&self) -> Range<usize> {
-        self.cursor..self.cursor
+        self.selection().unwrap_or(self.cursor..self.cursor)
     }
 
     /// 替换指定范围；越界自动 clamp，非字符边界放宽到字符边界或按空范围处理，永不 panic。
@@ -200,11 +347,18 @@ impl TextInputState {
         self.push_undo();
         self.value.replace_range(normalized.clone(), text);
         self.cursor = (normalized.start + text.len()).min(self.value.len());
+        self.anchor = self.cursor;
     }
 
     fn normalize_cursor(&mut self) {
         let cursor = self.cursor.min(self.value.len());
         self.cursor = floor_char_boundary(&self.value, cursor);
+    }
+
+    fn normalize_selection(&mut self) {
+        self.normalize_cursor();
+        let anchor = self.anchor.min(self.value.len());
+        self.anchor = floor_char_boundary(&self.value, anchor);
     }
 }
 
@@ -223,6 +377,7 @@ pub struct TextInput {
     marked_range: Option<Range<usize>>,
     last_layout: Option<ShapedLine>,
     last_bounds: Option<Bounds<Pixels>>,
+    dragging: bool,
     on_enter: Option<EnterCallback>,
 }
 
@@ -245,6 +400,7 @@ impl TextInput {
             marked_range: None,
             last_layout: None,
             last_bounds: None,
+            dragging: false,
             on_enter: Some(Box::new(on_enter)),
         }
     }
@@ -322,6 +478,11 @@ impl TextInput {
 
     fn display_marked_range(&self) -> Option<Range<usize>> {
         let range = self.marked_range.as_ref()?;
+        Some(self.display_offset(range.start)..self.display_offset(range.end))
+    }
+
+    fn display_selection(&self) -> Option<Range<usize>> {
+        let range = self.state.selection()?;
         Some(self.display_offset(range.start)..self.display_offset(range.end))
     }
 
@@ -437,11 +598,41 @@ impl TextInput {
             return;
         }
         if let Some(offset) = self.index_for_point(event.position) {
-            self.state.cursor = floor_char_boundary(&self.state.value, offset);
+            self.state.set_cursor(offset);
         }
+        self.dragging = true;
         window.focus(&self.focus_handle, cx);
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
+    }
+
+    fn on_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.disabled || !self.dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.dragging = false;
+            return;
+        }
+        if let Some(offset) = self.index_for_point(event.position) {
+            self.marked_range = None;
+            self.state.extend_selection_to(offset);
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.dragging = false;
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -463,6 +654,43 @@ impl TextInput {
                 }
                 "y" | "Y" => {
                     self.apply_text_redo(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "a" | "A" => {
+                    self.state.select_all();
+                    self.notify_cursor(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "c" | "C" => {
+                    if let Some(text) = self.state.selected_text().map(str::to_string) {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                "x" | "X" => {
+                    if let Some(text) = self.state.cut_selection() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        self.marked_range = None;
+                        self.notify_changed(window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                "v" | "V" => {
+                    let pasted = cx
+                        .read_from_clipboard()
+                        .and_then(|item| item.text())
+                        .map(|text| sanitize_pasted_text(&text))
+                        .unwrap_or_default();
+                    if !pasted.is_empty() {
+                        self.marked_range = None;
+                        self.last_layout = None;
+                        self.state.insert(&pasted);
+                        self.notify_changed(window, cx);
+                    }
                     cx.stop_propagation();
                     return;
                 }
@@ -499,25 +727,42 @@ impl TextInput {
             }
             "left" => {
                 self.marked_range = None;
-                self.state.move_left();
+                if keystroke.modifiers.shift {
+                    self.state.extend_left();
+                } else {
+                    self.state.move_left();
+                }
                 self.notify_cursor(window, cx);
                 cx.stop_propagation();
             }
             "right" => {
                 self.marked_range = None;
-                self.state.move_right();
+                if keystroke.modifiers.shift {
+                    self.state.extend_right();
+                } else {
+                    self.state.move_right();
+                }
                 self.notify_cursor(window, cx);
                 cx.stop_propagation();
             }
             "home" => {
                 self.marked_range = None;
-                self.state.home();
+                if keystroke.modifiers.shift {
+                    self.state.extend_selection_to(0);
+                } else {
+                    self.state.home();
+                }
                 self.notify_cursor(window, cx);
                 cx.stop_propagation();
             }
             "end" => {
                 self.marked_range = None;
-                self.state.end();
+                if keystroke.modifiers.shift {
+                    let len = self.state.value.len();
+                    self.state.extend_selection_to(len);
+                } else {
+                    self.state.end();
+                }
                 self.notify_cursor(window, cx);
                 cx.stop_propagation();
             }
@@ -554,9 +799,10 @@ impl EntityInputHandler for TextInput {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
+        let range = self.state.text_range();
         Some(UTF16Selection {
-            range: self.range_to_utf16(&self.state.text_range()),
-            reversed: false,
+            range: self.range_to_utf16(&range),
+            reversed: self.state.anchor > self.state.cursor,
         })
     }
 
@@ -637,6 +883,7 @@ impl EntityInputHandler for TextInput {
                     .offset_from_utf16(end_utf16)
                     .clamp(start_byte, new_end);
                 self.state.cursor = end_byte;
+                self.state.anchor = end_byte;
             }
         }
         self.last_layout = None;
@@ -686,7 +933,10 @@ impl EntityInputHandler for TextInput {
         cx: &mut Context<Self>,
     ) {
         let raw = self.range_from_utf16(&range_utf16);
-        self.state.cursor = floor_char_boundary(&self.state.value, raw.end);
+        let start = floor_char_boundary(&self.state.value, raw.start);
+        let end = floor_char_boundary(&self.state.value, raw.end).max(start);
+        self.state.anchor = start;
+        self.state.cursor = end;
         window.notify_text_selection_changed(&self.focus_handle);
         cx.notify();
     }
@@ -713,35 +963,63 @@ struct PrepaintState {
     cursor: Option<PaintQuad>,
 }
 
-fn build_text_runs(text_len: usize, base: TextRun, marked: Option<Range<usize>>) -> Vec<TextRun> {
-    let Some(marked) = marked else {
-        return vec![base];
+fn build_text_runs(
+    text_len: usize,
+    base: TextRun,
+    marked: Option<Range<usize>>,
+    selection: Option<Range<usize>>,
+    selection_color: Hsla,
+) -> Vec<TextRun> {
+    let clamp_range = |range: Range<usize>| {
+        let start = range.start.min(text_len);
+        let end = range.end.min(text_len).max(start);
+        start..end
     };
-    let start = marked.start.min(text_len);
-    let end = marked.end.min(text_len).max(start);
-    let mut runs = Vec::new();
-    if start > 0 {
-        runs.push(TextRun {
-            len: start,
-            ..base.clone()
-        });
+    let marked = marked.map(clamp_range).filter(|range| range.end > range.start);
+    let selection = selection
+        .map(clamp_range)
+        .filter(|range| range.end > range.start);
+    if marked.is_none() && selection.is_none() {
+        return vec![TextRun {
+            len: text_len,
+            ..base
+        }];
     }
-    if end > start {
-        runs.push(TextRun {
+    let mut boundaries = vec![0, text_len];
+    for range in marked.iter().chain(selection.iter()) {
+        boundaries.push(range.start);
+        boundaries.push(range.end);
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+    let mut runs = Vec::new();
+    for window in boundaries.windows(2) {
+        let start = window[0];
+        let end = window[1];
+        if end <= start {
+            continue;
+        }
+        let in_marked = marked
+            .as_ref()
+            .is_some_and(|range| start >= range.start && end <= range.end);
+        let in_selection = selection
+            .as_ref()
+            .is_some_and(|range| start >= range.start && end <= range.end);
+        let mut run = TextRun {
             len: end - start,
-            underline: Some(UnderlineStyle {
+            ..base.clone()
+        };
+        if in_selection {
+            run.background_color = Some(selection_color);
+        }
+        if in_marked {
+            run.underline = Some(UnderlineStyle {
                 color: Some(base.color),
                 thickness: px(1.0),
                 wavy: false,
-            }),
-            ..base.clone()
-        });
-    }
-    if text_len > end {
-        runs.push(TextRun {
-            len: text_len - end,
-            ..base.clone()
-        });
+            });
+        }
+        runs.push(run);
     }
     if runs.is_empty() {
         runs.push(TextRun {
@@ -806,7 +1084,18 @@ impl Element for TextElement {
         } else {
             input.display_marked_range()
         };
-        let runs = build_text_runs(display_text.len(), base_run, marked);
+        let selection = if input.state.value.is_empty() {
+            None
+        } else {
+            input.display_selection()
+        };
+        let runs = build_text_runs(
+            display_text.len(),
+            base_run,
+            marked,
+            selection,
+            input.palette.accent.opacity(0.25),
+        );
         let font_size = style.font_size.to_pixels(window.rem_size());
         let line = window
             .text_system()
@@ -896,6 +1185,8 @@ impl Render for TextInput {
             .key_context("TextInput")
             .focus(move |style| style.border_color(palette.accent))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_move(cx.listener(Self::on_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_action(cx.listener(Self::on_undo_action))
             .on_action(cx.listener(Self::on_redo_action))
             .on_key_down(cx.listener(Self::on_key_down))

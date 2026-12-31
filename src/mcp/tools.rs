@@ -37,9 +37,11 @@ pub const TOOL_ADJUST_CUTOUT: &str = "adjust_cutout";
 pub const TOOL_GET_IMAGE_PREVIEW: &str = "get_image_preview";
 /// 工具 `erase_region` 的名称。
 pub const TOOL_ERASE_REGION: &str = "erase_region";
+/// 工具 `adjust_tone_mapping` 的名称。
+pub const TOOL_ADJUST_TONE_MAPPING: &str = "adjust_tone_mapping";
 
-/// 固定的 14 个工具名称（顺序与需求文档工具表一致）。
-pub const TOOL_NAMES: [&str; 14] = [
+/// 固定的 15 个工具名称（顺序与需求文档工具表一致）。
+pub const TOOL_NAMES: [&str; 15] = [
     TOOL_OPEN_IMAGE,
     TOOL_SAVE_IMAGE,
     TOOL_GET_IMAGE_STATE,
@@ -54,6 +56,7 @@ pub const TOOL_NAMES: [&str; 14] = [
     TOOL_ADJUST_CUTOUT,
     TOOL_GET_IMAGE_PREVIEW,
     TOOL_ERASE_REGION,
+    TOOL_ADJUST_TONE_MAPPING,
 ];
 
 /// Parameters for the `adjust_exposure` tool.
@@ -179,6 +182,15 @@ pub struct EraseRegionParams {
     pub height: u32,
 }
 
+/// Parameters for the `adjust_tone_mapping` tool.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AdjustToneMappingParams {
+    /// 阴影权重，范围 -1 到 1，0 为不变，正值提亮暗部、负值压暗暗部。
+    pub shadows: f32,
+    /// 高光权重，范围 -1 到 1，0 为不变，正值提亮亮部、负值压暗亮部。
+    pub highlights: f32,
+}
+
 /// Parameters for the `open_image` tool.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct OpenImageParams {
@@ -219,7 +231,7 @@ fn empty_object_schema() -> Value {
     })
 }
 
-/// 工具注册表：14 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
+/// 工具注册表：15 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
 pub fn tool_definitions() -> &'static [ToolDefinition] {
     static DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
     DEFINITIONS.get_or_init(|| {
@@ -293,6 +305,11 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
                 name: TOOL_ERASE_REGION,
                 description: "擦除并修复指定矩形区域，用周围像素扩散填充，坐标相对当前渲染结果；会替换上一次的擦除区域。",
                 parameters: schema_for::<EraseRegionParams>(),
+            },
+            ToolDefinition {
+                name: TOOL_ADJUST_TONE_MAPPING,
+                description: "同时设置影调映射的阴影与高光（范围 -1–1，0 为不变），两个参数均为必填的绝对参数；阴影正值提亮暗部、高光负值压暗亮部。",
+                parameters: schema_for::<AdjustToneMappingParams>(),
             },
         ]
     })

@@ -11,6 +11,7 @@ pub mod history;
 pub mod image;
 pub mod levels;
 pub mod session;
+pub mod tone;
 pub mod white_balance;
 
 pub use crop::{Crop, Rotation};
@@ -29,6 +30,7 @@ pub use history::{DEFAULT_HISTORY_LIMIT, EditHistory, HistoryEntry, describe_cha
 pub use image::ImageDocument;
 pub use levels::{Levels, apply_levels, validate_levels};
 pub use session::{EditParams, EditSession};
+pub use tone::{TONE_MAX, TONE_MIN, TONE_STEP, ToneMapping, apply_tone_mapping, validate_tone};
 pub use white_balance::WhiteBalance;
 
 use anyhow::Result;

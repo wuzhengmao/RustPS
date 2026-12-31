@@ -12,13 +12,14 @@ use gpui::{
 
 use crate::app::App;
 use crate::engine::levels::Levels;
-use crate::engine::{Curve, Cutout, Detail, FilterPreset};
+use crate::engine::{Curve, Cutout, Detail, FilterPreset, ToneMapping};
 use crate::ui::curve_bar;
 use crate::ui::cutout_bar;
 use crate::ui::detail_bar;
 use crate::ui::filter_bar;
 use crate::ui::levels_bar;
 use crate::ui::theme::Theme;
+use crate::ui::tone_bar;
 use crate::ui::white_balance_bar;
 
 pub const EXPOSURE_MIN_EV: f32 = -5.0;
@@ -33,6 +34,8 @@ pub const LEVELS_BAR_HEIGHT: f32 = 84.0;
 pub const CURVE_BAR_HEIGHT: f32 = 84.0;
 /// 抠图页签两行布局时的调整栏高度（px）。
 pub const CUTOUT_BAR_HEIGHT: f32 = 84.0;
+/// 影调页签两行布局时的调整栏高度（px）。
+pub const TONE_BAR_HEIGHT: f32 = 84.0;
 
 const SLIDER_WIDTH: f32 = 240.0;
 const SLIDER_HEIGHT: f32 = 24.0;
@@ -51,6 +54,7 @@ pub enum AdjustTab {
     Curve,
     Detail,
     Cutout,
+    Tone,
 }
 
 /// 把 EV 映射到滑块位置比例（0.0..=1.0）。
@@ -254,7 +258,7 @@ fn exposure_content(
         .child(reset)
 }
 
-/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜/色阶/曲线/细节/抠图）与当前页签内容。
+/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜/色阶/曲线/细节/抠图/影调）与当前页签内容。
 pub fn render(
     ev: f32,
     tab: AdjustTab,
@@ -265,6 +269,7 @@ pub fn render(
     curve: Curve,
     detail: Detail,
     cutout: Cutout,
+    tone: ToneMapping,
     palette: &'static Theme,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     temperature_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -279,6 +284,8 @@ pub fn render(
     detail_denoise_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     cutout_tolerance_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     cutout_feather_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    tone_shadows_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    tone_highlights_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     cx: &mut Context<App>,
 ) -> impl IntoElement {
     let tabs = div()
@@ -349,10 +356,19 @@ pub fn render(
             cx,
             App::set_adjust_tab,
             AdjustTab::Cutout,
+        ))
+        .child(tab_button(
+            "adjust-tab-tone",
+            "影调",
+            tab == AdjustTab::Tone,
+            palette,
+            cx,
+            App::set_adjust_tab,
+            AdjustTab::Tone,
         ));
 
     let bar_height = match tab {
-        AdjustTab::Levels | AdjustTab::Curve | AdjustTab::Cutout => 84.0,
+        AdjustTab::Levels | AdjustTab::Curve | AdjustTab::Cutout | AdjustTab::Tone => 84.0,
         _ => ADJUST_BAR_HEIGHT,
     };
 
@@ -409,6 +425,13 @@ pub fn render(
             palette,
             cutout_tolerance_slider_bounds,
             cutout_feather_slider_bounds,
+            cx,
+        )),
+        AdjustTab::Tone => bar.child(tone_bar::render(
+            tone,
+            palette,
+            tone_shadows_slider_bounds,
+            tone_highlights_slider_bounds,
             cx,
         )),
     }

@@ -12,6 +12,7 @@ use super::filter::{FilterPreset, apply_filter};
 use super::history::{EditHistory, HistoryEntry};
 use super::image::ImageDocument;
 use super::levels::{Levels, apply_levels, validate_levels};
+use super::tone::{ToneMapping, apply_tone_mapping, validate_tone};
 use super::white_balance::{WhiteBalance, validate_white_balance};
 use super::ImageOperation;
 
@@ -40,6 +41,8 @@ pub struct EditParams {
     pub cutout: Cutout,
     /// 擦除修复区域（相对当前渲染结果），默认 None。
     pub erase: Option<EraseRegion>,
+    /// 影调映射参数（阴影/高光），默认两者 0.0。
+    pub tone: ToneMapping,
 }
 
 impl Default for EditParams {
@@ -56,6 +59,7 @@ impl Default for EditParams {
             detail: Detail::default(),
             cutout: Cutout::default(),
             erase: None,
+            tone: ToneMapping::default(),
         }
     }
 }
@@ -339,6 +343,18 @@ impl EditSession {
         Ok(())
     }
 
+    /// 设置影调参数：先校验，非法时返回错误且不改状态不记历史；值相同不记历史。
+    pub fn set_tone_mapping(&mut self, tone: ToneMapping) -> std::result::Result<(), String> {
+        validate_tone(tone.shadows, tone.highlights)?;
+        if self.params.tone == tone {
+            return Ok(());
+        }
+        let before = self.params;
+        self.params.tone = tone;
+        self.record_change(before);
+        Ok(())
+    }
+
     /// 由原图自动计算黑场与白场并写入；失败时返回错误且不改动参数。
     pub fn auto_levels(&mut self) -> std::result::Result<(), String> {
         let levels = Levels::auto_from(&self.original)?;
@@ -357,6 +373,9 @@ impl EditSession {
         }
         let _ = Exposure::new(self.params.exposure_ev).apply(&mut rendered);
         let _ = WhiteBalance::new(self.params.temperature_k, self.params.tint).apply(&mut rendered);
+        if !self.params.tone.is_identity() {
+            rendered.pixels = apply_tone_mapping(&rendered.pixels, &self.params.tone);
+        }
         if !self.params.levels.is_identity() {
             rendered.pixels = apply_levels(&rendered.pixels, &self.params.levels);
         }

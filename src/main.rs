@@ -6,7 +6,7 @@ use gpui_platform::application;
 
 use rustps::app::{App, OpenImage, Redo, Undo};
 use rustps::mcp::RustPsServer;
-use rustps::ui::theme;
+use rustps::ui::{app_icon, theme};
 
 const WINDOW_TITLE: &str = "RustPS";
 const WINDOW_WIDTH: f32 = 1400.0;
@@ -53,6 +53,7 @@ fn run_gui() {
                 window_min_size: Some(size(px(WINDOW_MIN_WIDTH), px(WINDOW_MIN_HEIGHT))),
                 window_decorations,
                 app_id: Some("rustps".to_string()),
+                icon: Some(app_icon::window_icon()),
                 titlebar: Some(TitlebarOptions {
                     title: Some(WINDOW_TITLE.into()),
                     appears_transparent: true,

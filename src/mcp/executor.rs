@@ -11,16 +11,17 @@ use serde_json::{json, Value};
 use crate::engine::crop::rotated_dimensions;
 use crate::engine::{
     Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion, FilterPreset, ImageDocument,
-    Levels,
+    Levels, ToneMapping,
 };
 use crate::llm::vision::{PREVIEW_MEDIA_TYPE, preview_base64};
 use crate::mcp::tools::{
     AdjustCurveParams, AdjustCutoutParams, AdjustDetailParams, AdjustLevelsParams,
-    ApplyFilterParams, CropParams, EraseRegionParams, ExposureParams, OpenImageParams, RotateParams,
-    SaveImageParams, WhiteBalanceParams, TOOL_ADJUST_CURVE, TOOL_ADJUST_CUTOUT,
-    TOOL_ADJUST_DETAIL, TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_LEVELS, TOOL_ADJUST_WHITE_BALANCE,
-    TOOL_APPLY_FILTER, TOOL_CROP, TOOL_ERASE_REGION, TOOL_GET_IMAGE_PREVIEW, TOOL_GET_IMAGE_STATE,
-    TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
+    AdjustToneMappingParams, ApplyFilterParams, CropParams, EraseRegionParams, ExposureParams,
+    OpenImageParams, RotateParams, SaveImageParams, WhiteBalanceParams, TOOL_ADJUST_CURVE,
+    TOOL_ADJUST_CUTOUT, TOOL_ADJUST_DETAIL, TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_LEVELS,
+    TOOL_ADJUST_TONE_MAPPING, TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER, TOOL_CROP,
+    TOOL_ERASE_REGION, TOOL_GET_IMAGE_PREVIEW, TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE,
+    TOOL_SAVE_IMAGE,
 };
 
 /// MCP 服务与对话控制器共享的非破坏性编辑会话句柄。
@@ -78,6 +79,10 @@ fn params_json(params: EditParams) -> Value {
             "tolerance": params.cutout.tolerance,
             "feather": params.cutout.feather,
         },
+        "tone": {
+            "shadows": params.tone.shadows,
+            "highlights": params.tone.highlights,
+        },
     })
 }
 
@@ -128,6 +133,7 @@ pub fn execute_tool(session: &SharedSession, name: &str, arguments: &Value) -> V
         TOOL_ADJUST_CURVE => execute_adjust_curve(session, arguments),
         TOOL_ADJUST_CUTOUT => execute_adjust_cutout(session, arguments),
         TOOL_ERASE_REGION => execute_erase_region(session, arguments),
+        TOOL_ADJUST_TONE_MAPPING => execute_adjust_tone_mapping(session, arguments),
         TOOL_GET_IMAGE_PREVIEW => execute_get_image_preview(session),
         other => error_result(format!("未知工具：{other}")),
     }
@@ -464,6 +470,27 @@ fn execute_erase_region(session: &SharedSession, arguments: &Value) -> Value {
     let region = EraseRegion::new(params.x, params.y, params.width, params.height);
     if let Err(error) = edit_session.set_erase(Some(region)) {
         return error_result(format!("擦除失败：{error}"));
+    }
+    let after = params_json(edit_session.params());
+    before_after(before, after)
+}
+
+fn execute_adjust_tone_mapping(session: &SharedSession, arguments: &Value) -> Value {
+    let params: AdjustToneMappingParams = match parse_params(TOOL_ADJUST_TONE_MAPPING, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let tone = match ToneMapping::new(params.shadows, params.highlights) {
+        Ok(tone) => tone,
+        Err(error) => return error_result(format!("影调调整失败：{error}")),
+    };
+    let before = params_json(edit_session.params());
+    if let Err(error) = edit_session.set_tone_mapping(tone) {
+        return error_result(format!("影调调整失败：{error}"));
     }
     let after = params_json(edit_session.params());
     before_after(before, after)

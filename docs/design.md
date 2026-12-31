@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.1.5 | 最后更新：2026-12-31
+> 版本：v0.2.0 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -778,6 +778,65 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - 取消：退出擦除模式并清空选区，不改参数。
 - Esc 优先级：设置弹窗 → 历史面板 → 裁剪模式 → 擦除模式。
 
+### 3.22 色调映射（阴影/高光）（v0.2.0）
+
+- **引擎模块**（`src/engine/tone.rs`，纯函数）：
+  - `pub const TONE_MIN: f32 = -1.0;`、`pub const TONE_MAX: f32 = 1.0;`、`pub const TONE_STEP: f32 = 0.05;`
+  - `pub struct ToneMapping { pub shadows: f32, pub highlights: f32 }`（derive `Debug, Clone, Copy, PartialEq, Default`）
+  - `impl ToneMapping { pub fn new(shadows: f32, highlights: f32) -> Result<Self, String>; pub fn is_identity(&self) -> bool }`（`is_identity` = 两者均为 0.0）
+  - `pub fn validate_tone(shadows: f32, highlights: f32) -> Result<(), String>`（消息见 §2.24）
+  - `pub fn apply_tone_mapping(image: &RgbaImage, tone: &ToneMapping) -> RgbaImage`（§2.24 公式；`is_identity` 时返回 `image.clone()`）
+- **参数与会话**：`EditParams.tone: ToneMapping`（默认）；`EditSession::set_tone_mapping(&mut self, tone: ToneMapping) -> Result<(), String>`（先 `validate_tone`，值相同返回 `Ok(())` 不记历史，否则 `record_change` 后写入）；`render()` 在 `apply_white_balance` 之后、`apply_levels` 之前调用 `apply_tone_mapping`；`history::describe_change` 增加「影调」标签（`before.tone != after.tone`）。
+- **MCP 工具**：`tools.rs` 增加 `TOOL_ADJUST_TONE_MAPPING = "adjust_tone_mapping"` 与 `AdjustToneMappingParams { shadows: f32, highlights: f32 }`（两字段必填），`TOOL_NAMES` 扩为 15 个（追加在末尾 `erase_region` 之后）；`execute_tool` 分发 `execute_adjust_tone_mapping`（未打开图片沿用 NO_IMAGE 错误；`parse_params` 失败沿用「参数解析失败：…」；校验失败 `{"ok": false, "error": "影调调整失败：{error}"}`；成功 `before_after`）；`params_json` 增加 `"tone": {"shadows":…,"highlights":…}`。
+- **系统提示**：`SYSTEM_PROMPT` 工具说明补充 `adjust_tone_mapping 设置影调映射（阴影与高光均为 -1–1，0 为不变）`。
+- **界面**（`src/ui/tone_bar.rs`、`src/ui/adjust_bar.rs`、`src/app.rs`）：
+  - 常量：`TONE_TRACK_WIDTH: f32 = 48.0`、`TONE_VALUE_WIDTH: f32 = 36.0`；`TONE_BAR_HEIGHT: f32 = 84.0`（`adjust_bar.rs`）。
+  - 纯函数：`fraction_from_tone(value: f32) -> f32`（`((value + 1.0) / 2.0).clamp(0.0, 1.0)`）；`tone_from_fraction(fraction: f32) -> f32`（`raw = fraction.clamp(0.0, 1.0) * 2.0 - 1.0`，`(raw * 20.0).round() / 20.0`，即步进 0.05）；`format_tone(value: f32) -> String`（`abs < 0.005` → `"0.00"`，否则 `{value:+.2}`）。
+  - `tone_bar::render(tone: ToneMapping, palette, shadows_bounds, highlights_bounds, cx) -> impl IntoElement + use<>`：`flex_col gap_1`，第一行「阴影」标签 + slider（id `tone-shadows-slider`）+ 数值（id `tone-shadows-value`）；第二行「高光」标签 + slider（id `tone-highlights-slider`）+ 数值（id `tone-highlights-value`）+「重置」按钮（id `tone-reset`）。
+  - `AdjustTab::Tone`；页签按钮 id `adjust-tab-tone` 文案「影调」，排在「抠图」之后；`bar_height` 匹配 `Levels | Curve | Cutout | Tone => 84.0`；`adjust_bar::render` 签名增加 `tone: ToneMapping`（在 `cutout: Cutout` 之后）与 `tone_shadows_slider_bounds`/`tone_highlights_slider_bounds`（在 `cutout_feather_slider_bounds` 之后）。
+  - `App` 新增字段：`tone_shadows_slider_bounds`、`tone_shadows_dragging`、`tone_highlights_slider_bounds`、`tone_highlights_dragging`；方法 `set_tone_mapping(&mut self, tone: ToneMapping, cx)`（锁 session `set_tone_mapping` → 成功 `render` 写共享文档 + `document_revision +1`，失败 `status_message = Some(format!("影调调整失败：{error}"))`）、`reset_tone_mapping(cx)`（`set_tone_mapping(ToneMapping::default(), cx)`）；滑块回调 `on_tone_shadows_slider_mouse_down`、`on_tone_highlights_slider_mouse_down`（`begin_session_interaction`）、`on_tone_shadows_mouse_up`、`on_tone_highlights_mouse_up`（`end_session_interaction`）；`render` 中向 `adjust_bar::render` 传参与 `on_mouse_up` 注册松开回调；`src/ui/mod.rs` 加 `pub mod tone_bar;`。
+- **测试更新（由 lead 完成）**：`tests/mcp_tools_test.rs` `EXPECTED_TOOLS` 加入 `adjust_tone_mapping`（15 个）；`tests/mcp_preview_test.rs` 两处 `14` → `15`；`tests/mcp_erase_test.rs` `TOOL_NAMES.len()` `14` → `15`。
+
+### 4.18 影调页签交互（v0.2.0）
+
+- 页签「影调」（id `adjust-tab-tone`）排在「抠图」之后，共 8 个页签；页签下两行，栏高 84px。
+- 第一行：标签「阴影」、滑块 `tone-shadows-slider`、数值 `tone-shadows-value`；第二行：标签「高光」、滑块 `tone-highlights-slider`、数值 `tone-highlights-value`、「重置」按钮 `tone-reset`。
+- 滑块范围 -1..1、步进 0.05，数值两位小数带符号（0 显示 `0.00`）；拖动实时刷新预览，按下/松开合并为一条历史；重置恢复 0/0。
+- 宽度预算：页签 8 个合计 46×7 + 60 + 7×4 = 410px；内容（第二行）28 + 48 + 36 + 4 + 44 = 160px；总宽 32 + 410 + 12 + 160 = 614px ≤ 644px。
+
+### 3.23 文本输入选区与剪贴板（v0.2.0）
+
+- **`src/ui/text_input.rs` 状态**：`TextInputState` 新增 `pub anchor: usize`（默认 0，字节下标，始终在字符边界）；既有公开字段 `value`、`cursor` 保留。
+- **`TextInputState` 新增方法**：
+  - `pub fn selection(&self) -> Option<Range<usize>>`：`anchor != cursor` 时返回升序区间，否则 `None`
+  - `pub fn selected_text(&self) -> Option<&str>`
+  - `pub fn select_all(&mut self)`：`anchor = 0`、`cursor = value.len()`
+  - `pub fn set_cursor(&mut self, offset: usize)`：clamp 到字符边界，`anchor = cursor = offset`
+  - `pub fn extend_selection_to(&mut self, offset: usize)`：只改 `cursor`（clamp 到字符边界），保持 `anchor`
+  - `pub fn extend_left(&mut self)` / `pub fn extend_right(&mut self)`：按字符前后移动 `cursor`，保持 `anchor`
+  - `pub fn cut_selection(&mut self) -> Option<String>`：有选区时 `push_undo` 后删除选区并返回文本，`cursor`/`anchor` 收到选区起点；无选区返回 `None` 不改动
+  - `move_left`/`move_right`/`home`/`end`：有选区时折叠到选区首（左/Home）或尾（右/End）并收拢 `anchor`；无选区保持原行为
+  - `insert`：有选区时先删除选区再插入（只 `push_undo` 一次）；`backspace`/`delete`：有选区时删除选区并收拢 `anchor`（只 `push_undo` 一次）
+  - `text_range()`：返回当前选区（无选区时 `cursor..cursor`）
+  - `set_value`/`clear`/`replace_range`/`undo`/`redo` 后 `anchor` 同步到新光标
+- **粘贴清洗**：`pub fn sanitize_pasted_text(text: &str) -> String`（模块内自由函数，供粘贴与测试使用）：`\r\n`、`\r`、`\n` 各替换为一个空格，其余 `char::is_control` 字符移除。
+- **`TextInput::on_key_down`**：`primary_modifier`（`control || platform`）且非 `alt` 时：`a` 全选；`c` 用 `cx.write_to_clipboard(ClipboardItem::new_string(text))`；`x` 剪切并写剪贴板；`v` 用 `cx.read_from_clipboard().and_then(|item| item.text())` 读取，`sanitize_pasted_text` 非空则 `insert`；以上均 `cx.stop_propagation()`。`Shift+Left/Right/Home/End` 扩展选区。文本变化走 `notify_changed`，纯光标/选区变化走 `notify_cursor`。
+- **鼠标**：`on_mouse_down` 用 `state.set_cursor(offset)` 并置 `dragging = true`；新增 `on_mouse_move`（左键按住且 `dragging` 时 `extend_selection_to(index_for_point)`）；`on_mouse_up` 置 `dragging = false`；root 绑定 `.on_mouse_move` 与 `.on_mouse_up`。
+- **渲染**：`build_text_runs` 增加选区范围参数，选中范围为带 `background_color = Some(palette.accent.opacity(0.25))`（或主题等价高亮色）的 `TextRun`；遮罩输入框用 `display_offset` 换算圆点位置范围。
+- **`impl EntityInputHandler`**：`selected_text_range` 返回选区（升序，`reversed` 表示 anchor 在 cursor 之后）；`replace_text_in_range` 默认范围使用选区；`set_selected_text_range` 写入 `anchor` 与 `cursor`；`selected_text_range` 需与 `marked_range` 组合协调（IME 优先）。
+
+### 3.24 应用图标（v0.2.0）
+
+- **资源文件**：`assets/icon.svg`（矢量源）、`assets/icon.png`（256×256 RGBA）、`assets/icon.ico`（16/24/32/48/64/128/256 多尺寸，256 条目录用 PNG 数据）、`assets/app.rc`（`IDI_APP_ICON ICON "icon.ico"`）、`tools/gen_icon.py`（仅标准库的生成脚本，可重复运行并产出上述位图）。
+- **`src/ui/app_icon.rs`**（`src/ui/mod.rs` 加 `pub mod app_icon;`）：
+  - `pub const APP_ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");`
+  - `pub fn app_icon_rgba() -> image::RgbaImage`（用 `image::load_from_memory` 解码内嵌 PNG 并转 RGBA8）
+  - `pub fn window_icon() -> std::sync::Arc<image::RgbaImage>`
+  - `pub fn render(size: f32) -> impl IntoElement`（用 gpui `img` + `Image::from_bytes(ImageFormat::Png, APP_ICON_PNG.to_vec())`，`size(px(size))`，圆角）
+- **`src/ui/title_bar.rs`**：标题文字左侧渲染 18px 图标（`app_icon::render(18.0)`），不拦截点击，不改既有按钮 id/顺序/标题栏高 40px。
+- **`src/main.rs`**：`WindowOptions.icon: Some(app_icon::window_icon())`。
+- **`build.rs`**：若 `CARGO_CFG_TARGET_OS == "windows"`：按 `WINDRES` 环境变量 → `x86_64-w64-mingw32-windres` → `windres` 查找工具，以 `windres --include-dir assets -i assets/app.rc -o $OUT_DIR/app_icon.o --target=pe-x86-64` 编译（失败仅 `cargo:warning` 跳过），成功则 `println!("cargo:rustc-link-arg-bins={}", obj_path)`；`rerun-if-changed=assets/icon.ico` 与 `assets/app.rc`。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -881,6 +940,13 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 擦除在渲染流水线中的位置 | 裁剪之后、曝光之前；`EditParams.erase` 为单个可选区域（保持 `EditParams` 为 `Copy`） | 坐标系与显示图像一致；修复后的像素随全局影调一起调整 |
 | 擦除区域随旋转/裁剪清除 | `set_rotation` 与 `set_crop` 变化时把 `erase` 置 None | 区域坐标相对旋转裁剪后的图像空间，尺寸或坐标空间变化后旧区域语义不再成立 |
 | 擦除交互复用裁剪选区 | 工具条「修复」进入擦除模式，画布拖拽复用 `crop_tool::selection_from_drag`/`selection_overlay` | 不新增选区算法，交互与裁剪一致、易于理解；无新增依赖 |
+| 影调映射公式 | 亮度加权：阴影用 (1−Y)² 权重、高光用 Y² 权重，各乘 0.5 系数；再按比例缩放 RGB 保持色相（Y=0 时三通道取 Y2） | 简单确定、单调、离线可测；避免直接改通道造成偏色 |
+| 影调在渲染流水线中的位置 | 白平衡之后、色阶之前 | 影调是全局亮度映射，先于色阶/曲线等人工色调调整 |
+| 影调页签布局 | 两行 84px：阴影、高光各一行，第二行带「重置」；轨道 48px、数值 36px | 8 个页签下总宽 614px ≤ 644px 的最小窗口预算；滑块宽度统一便于对齐 |
+| 输入框剪贴板实现 | 在 `TextInput` 自行处理 Ctrl/Cmd+A/C/X/V，使用 GPUI 内置剪贴板 API（`read_from_clipboard`/`write_to_clipboard`），不引入 arboard | GPUI 不自动提供剪贴板能力；复用 GPUI 无需新增依赖；设置页与对话输入框共用同一组件，一处修复全局生效 |
+| 文本选区模型 | `TextInputState` 增加 `anchor`，选区为 `anchor` 与 `cursor` 之间的升序区间；无选区 `anchor == cursor` | 与常见编辑器一致；无选区时既有测试行为完全不变 |
+| 粘贴清洗 | 单行输入：`\r\n`/`\r`/`\n` 替换为空格、移除其它控制字符 | 避免多行或控制字符破坏单行布局，贴近浏览器单行输入行为 |
+| 应用图标资源与嵌入 | 矢量 SVG 为源、`tools/gen_icon.py`（仅标准库）生成 PNG/ICO 并入库；运行时 `include_bytes!` 内嵌 PNG；Windows exe 图标由 `build.rs` 在能定位 windres 时链接 | 离线可复现、跨平台一致；找不到资源工具链时跳过而不阻断构建（本机交叉编译有 `x86_64-w64-mingw32-windres`） |
 
 ---
 
