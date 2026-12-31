@@ -20,8 +20,8 @@ use crate::mcp::tools::{
     ExposureParams, OpenImageParams, RotateParams, SaveImageParams, WhiteBalanceParams,
     TOOL_ADJUST_CURVE, TOOL_ADJUST_CUTOUT, TOOL_ADJUST_DETAIL, TOOL_ADJUST_EXPOSURE,
     TOOL_ADJUST_LEVELS, TOOL_ADJUST_REGION, TOOL_ADJUST_TONE_MAPPING, TOOL_ADJUST_WHITE_BALANCE,
-    TOOL_APPLY_FILTER, TOOL_CROP, TOOL_ERASE_REGION, TOOL_GET_IMAGE_PREVIEW, TOOL_GET_IMAGE_STATE,
-    TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
+    TOOL_APPLY_FILTER, TOOL_CROP, TOOL_DETECT_FACES, TOOL_ERASE_REGION, TOOL_GET_IMAGE_PREVIEW,
+    TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
 };
 
 /// MCP 服务与对话控制器共享的非破坏性编辑会话句柄。
@@ -155,6 +155,7 @@ pub fn execute_tool(session: &SharedSession, name: &str, arguments: &Value) -> V
         TOOL_ERASE_REGION => execute_erase_region(session, arguments),
         TOOL_ADJUST_TONE_MAPPING => execute_adjust_tone_mapping(session, arguments),
         TOOL_ADJUST_REGION => execute_adjust_region(session, arguments),
+        TOOL_DETECT_FACES => execute_detect_faces(session, arguments),
         TOOL_GET_IMAGE_PREVIEW => execute_get_image_preview(session),
         other => error_result(format!("未知工具：{other}")),
     }
@@ -552,6 +553,40 @@ fn execute_adjust_region(session: &SharedSession, arguments: &Value) -> Value {
     }
     let after = params_json(edit_session.params());
     before_after(before, after)
+}
+
+fn execute_detect_faces(session: &SharedSession, _arguments: &Value) -> Value {
+    let rendered = {
+        let guard = lock_session(session);
+        let Some(edit_session) = guard.as_ref() else {
+            return error_result(NO_IMAGE_ERROR);
+        };
+        edit_session.render()
+    };
+    match crate::engine::face::detect_faces(&rendered.pixels) {
+        Err(error) => error_result(error),
+        Ok(faces) => json!({
+            "ok": true,
+            "faces": faces
+                .iter()
+                .map(|face| {
+                    let landmarks: Vec<[i64; 2]> = face
+                        .landmarks
+                        .iter()
+                        .map(|point| [point[0].round() as i64, point[1].round() as i64])
+                        .collect();
+                    json!({
+                        "x": face.x.round() as i64,
+                        "y": face.y.round() as i64,
+                        "width": face.width.round() as i64,
+                        "height": face.height.round() as i64,
+                        "confidence": (face.confidence * 10000.0).round() / 10000.0,
+                        "landmarks": landmarks,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        }),
+    }
 }
 
 fn execute_get_image_preview(session: &SharedSession) -> Value {

@@ -41,9 +41,11 @@ pub const TOOL_ERASE_REGION: &str = "erase_region";
 pub const TOOL_ADJUST_TONE_MAPPING: &str = "adjust_tone_mapping";
 /// 工具 `adjust_region` 的名称。
 pub const TOOL_ADJUST_REGION: &str = "adjust_region";
+/// 工具 `detect_faces` 的名称。
+pub const TOOL_DETECT_FACES: &str = "detect_faces";
 
-/// 固定的 16 个工具名称（顺序与需求文档工具表一致）。
-pub const TOOL_NAMES: [&str; 16] = [
+/// 固定的 17 个工具名称（顺序与需求文档工具表一致）。
+pub const TOOL_NAMES: [&str; 17] = [
     TOOL_OPEN_IMAGE,
     TOOL_SAVE_IMAGE,
     TOOL_GET_IMAGE_STATE,
@@ -60,6 +62,7 @@ pub const TOOL_NAMES: [&str; 16] = [
     TOOL_ERASE_REGION,
     TOOL_ADJUST_TONE_MAPPING,
     TOOL_ADJUST_REGION,
+    TOOL_DETECT_FACES,
 ];
 
 /// Parameters for the `adjust_exposure` tool.
@@ -279,7 +282,7 @@ fn empty_object_schema() -> Value {
     })
 }
 
-/// 工具注册表：16 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
+/// 工具注册表：17 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
 pub fn tool_definitions() -> &'static [ToolDefinition] {
     static DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
     DEFINITIONS.get_or_init(|| {
@@ -363,6 +366,11 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
                 name: TOOL_ADJUST_REGION,
                 description: "设置区域图层（index 0–3）的蒙版与局部调整：x、y、width、height 为必填的像素区域，shape 可选 rect（默认）或 ellipse，支持羽化 0–50（feather）、局部曝光 -5–5（exposure_ev）、色温 2000–50000（temperature_k，6500 中性）、色调 -1–1（tint）与反选（invert）。",
                 parameters: schema_for::<AdjustRegionParams>(),
+            },
+            ToolDefinition {
+                name: TOOL_DETECT_FACES,
+                description: "检测当前渲染结果中的人脸，返回人脸框、置信度与 5 个关键点（右眼、左眼、鼻尖、右嘴角、左嘴角），坐标相对当前渲染结果像素。",
+                parameters: empty_object_schema(),
             },
         ]
     })

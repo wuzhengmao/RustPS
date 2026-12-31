@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.1 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.2.2 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -128,7 +128,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 **MCP 工具与 LLM 对接（v0.0.6）**
 
-- **工具清单（固定名称，MCP 服务与应用内对话共用）**：`open_image(path)`、`save_image(path)`、`get_image_state()`、`adjust_exposure(ev)`、`rotate(degrees)`、`crop(x, y, width, height)`、`adjust_white_balance(temperature_k, tint?)`，共 7 个（v0.0.14 起新增 `apply_filter(preset)`，v0.0.15 起新增 `adjust_levels(black_point, white_point, gamma)`，共 9 个；v0.0.16 起新增 `adjust_detail(sharpen_amount, denoise_strength)`，共 10 个；v0.0.17 起新增 `adjust_curve(shadows, midtones, highlights)`，共 11 个）。
+- **工具清单（固定名称，MCP 服务与应用内对话共用）**：`open_image(path)`、`save_image(path)`、`get_image_state()`、`adjust_exposure(ev)`、`rotate(degrees)`、`crop(x, y, width, height)`、`adjust_white_balance(temperature_k, tint?)`，共 7 个（v0.0.14 起新增 `apply_filter(preset)`，v0.0.15 起新增 `adjust_levels(black_point, white_point, gamma)`，共 9 个；v0.0.16 起新增 `adjust_detail(sharpen_amount, denoise_strength)`，共 10 个；v0.0.17 起新增 `adjust_curve(shadows, midtones, highlights)`，共 11 个；v0.1.2 起新增 `get_image_preview()`；v0.1.4 起新增 `adjust_cutout(enabled, tolerance, feather)`；v0.1.5 起新增 `erase_region(x, y, width, height)`；v0.2.0 起新增 `adjust_tone_mapping(shadows, highlights)`；v0.2.1 起新增 `adjust_region(...)`；v0.2.2 起新增 `detect_faces()`，共 17 个）。
 - **绝对参数语义**：`adjust_exposure(ev)` 把曝光设为 `ev`（范围 -5..5，非有限或越界返回失败且不改参数）；`rotate(degrees)` 把旋转设为给定角度（规范化到 [0°,360°)，角度变化时清空裁剪，与界面一致）；`crop(x,y,width,height)` 在**当前显示图像**（旋转后、已有裁剪之后）的像素坐标中裁剪并叠加到已有裁剪之上（与界面「确认裁剪」等价）；`adjust_white_balance(temperature_k, tint)` 设为给定色温/色调（2000–50000K、-1..1，`tint` 缺省为 0）。任一调整失败都不修改当前参数。
 - **结果 JSON**：成功为 `{"ok": true, ...}`；失败为 `{"ok": false, "error": "可读中文原因"}` 且 MCP 层标记 `isError: true`。
   - 调整类：`{"ok": true, "before": <params>, "after": <params>}`
@@ -647,6 +647,30 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
   - 第 3 行：曝光滑块 `region-exposure-slider` 与数值 `region-exposure-value`（范围 -5..5，步进 0.05，格式 `0.00` / `+0.50` / `-0.25`）、羽化滑块 `region-feather-slider` 与数值 `region-feather-value`（范围 0..50，步进 1，格式 `0`）；轨道宽 `REGION_TRACK_WIDTH = 30.0`、数值宽 `REGION_VALUE_WIDTH = 36.0`；滑块拖动实时预览并合并为一条历史（`begin_interaction`/`end_interaction`）。
   - 工具条 Normal 模式新增「区域」按钮（id `toolbar-region`，位于「修复」之后）；区域模式（`ToolbarMode::Region`）显示「确认区域」（`toolbar-region-confirm`）、「取消」（`toolbar-region-cancel`）与提示文本「在画布上拖拽选择区域」；画布拖拽复用裁剪选区逻辑（自由比例），确认时把选区写入当前选中图层（`enabled = true`、`shape` 保持当前层、其余调整值保持），失败状态消息「区域设置失败：{error}」，成功状态消息「区域已应用」且不重置视图；切换图层仅改界面状态不记历史。Esc 顺序：关闭设置 → 关闭历史 → 取消裁剪 → 取消擦除 → 取消区域。打开新图片时退出区域模式并复位当前图层索引为 0。
 
+### 2.28 人脸定位与美颜基础设施（v0.2.2）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-FACE-01 | 本机离线推理 | 内嵌 ONNX 模型（YuNet 人脸检测、MediaPipe 自拍分割），使用纯 Rust 的 tract-onnx 在本机 CPU 推理，不访问外网 | P0 |
+| F-FACE-02 | 人脸检测与关键点 | 检测当前渲染结果中的多人脸，返回人脸框、置信度与 5 个关键点（右眼、左眼、鼻尖、右嘴角、左嘴角） | P0 |
+| F-FACE-03 | 人像与皮肤蒙版 | 提供人像分割概率蒙版（0..1，与图像同尺寸）与基于 YCbCr 颜色规则的皮肤蒙版（0/255） | P0 |
+| F-FACE-04 | MCP 工具 | 新增 `detect_faces` 工具（无参数），返回人脸列表；不修改编辑参数 | P0 |
+
+**人脸定位与美颜基础设施（v0.2.2）**
+
+- **模型内嵌**：`assets/models/face_detection_yunet_2023mar.onnx`（人脸检测）与 `assets/models/selfie_segmentation.onnx`（人像分割）通过 `include_bytes!` 编译进二进制；来源、SHA-256 与许可证（均 Apache-2.0）见 `assets/models/README.md`。推理使用 `tract-onnx`，失败返回中文错误，不 panic、不联网。
+- **人脸检测**：
+  - 输入：当前渲染结果（RGBA）双线性缩放到 640×640，转 RGB 后按 BGR 组织为 NCHW f32，取值 0..255（不做均值/归一化）。
+  - 解码（YuNet 输出 12 个张量：`cls_s/obj_s/bbox_s/kps_s`，stride `s ∈ {8, 16, 32}`，网格 `cols = 640 / s`、`rows = 640 / s`）：对网格行 `r`、列 `c` 的位置 `i = r * cols + c`，`cls = clamp(cls_s[i], 0, 1)`、`obj = clamp(obj_s[i], 0, 1)`，`score = sqrt(cls * obj)`；`score < 0.9` 丢弃；`cx = (c + bbox_s[4i]) * s`、`cy = (r + bbox_s[4i+1]) * s`、`w = exp(bbox_s[4i+2]) * s`、`h = exp(bbox_s[4i+3]) * s`，`x = cx - w / 2`、`y = cy - h / 2`；5 个关键点依次为右眼、左眼、鼻尖、右嘴角、左嘴角，坐标 `((kps_s[10i + 2n] + c) * s, (kps_s[10i + 2n + 1] + r) * s)`（`n = 0..4`）。
+  - 合并三个 stride 的候选后做 NMS：按置信度从高到低保留，与已保留框的 IoU > 0.3 的丢弃。
+  - 坐标换算：`sx = 原图宽 / 640`、`sy = 原图高 / 640`，`x`、`width`、关键点 `x` 乘 `sx`，`y`、`height`、关键点 `y` 乘 `sy`；再钳制到图像范围（人脸框的 `x` 与 `x + width` 钳制到 `[0, 宽]`、`y` 与 `y + height` 钳制到 `[0, 高]` 后重算宽度与高度；关键点钳制到 `[0, 宽]` 与 `[0, 高]`）；最终按置信度从高到低排序。
+  - 空白或过小图像不报错，返回空列表。
+  - 所有坐标相对当前渲染结果（旋转、裁剪、擦除、各项调整、抠图之后的图像）像素坐标。
+- **人像分割**：输入为当前渲染结果缩放到 256×256 的 RGB NCHW f32（值 × 1/255），模型输出 256×256 人像概率 `alphas`；按双线性上采样回原尺寸：目标像素中心 `(dx + 0.5, dy + 0.5)`，源坐标 `sx = (dx + 0.5) * 256 / 宽 - 0.5`、`sy = (dy + 0.5) * 256 / 高 - 0.5`，钳制到 `[0, 255]` 后双线性插值，结果钳制到 0..1。
+- **皮肤蒙版**（纯颜色规则，不依赖模型）：对每个像素取 R、G、B（0..255）：`Y = 0.299R + 0.587G + 0.114B`、`Cb = 128 - 0.168736R - 0.331264G + 0.5B`、`Cr = 128 + 0.5R - 0.418688G - 0.081312B`；满足 `Y ≥ 60` 且 `77 ≤ Cb ≤ 127` 且 `133 ≤ Cr ≤ 173` 输出 255，否则 0；返回 `Vec<u8>`（与图像同尺寸，索引 `y * 宽 + x`）。
+- **MCP 工具**：新增 `detect_faces()`（无参数）；未打开图片返回「尚未打开图片，请先调用 open_image」；成功返回 `{"ok": true, "faces": [{"x": 整数, "y": 整数, "width": 整数, "height": 整数, "confidence": f32, "landmarks": [[x, y], [x, y], [x, y], [x, y], [x, y]]}, ...]}`，坐标四舍五入为整数、置信度四舍五入到 4 位小数，顺序为置信度从高到低；失败返回 `{"ok": false, "error": "..."}`；不修改编辑参数、不记录历史。
+- **边界**：本版不改界面、不修改渲染流水线、不为 `EditParams` 增加字段（后续 v0.2.3+ 的肤质、变形、美体、妆容功能在此基础设施之上实现）。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -715,7 +739,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.1.5 | AI 擦除/修复（矩形选区扩散修复、工具条擦除模式、erase_region 工具） | 已完成 |
 | v0.2.0 | 色调映射、输入框剪贴板与选区、应用图标 | 已完成 |
 | v0.2.1 | 语义分割/分层基础（区域蒙版图层、局部调整、工具条选区模式、adjust_region 工具） | 已完成 |
-| v0.2.2 | 人脸定位与美颜基础设施（本机 ONNX 推理、人脸检测/关键点、人像蒙版） | |
+| v0.2.2 | 人脸定位与美颜基础设施（本机 ONNX 推理、人脸检测/关键点、人像/皮肤蒙版、detect_faces 工具） | 已完成 |
 | v0.2.3 | 肤质美颜（磨皮、美白、肤色、祛斑祛痘、一键美颜） | |
 | v0.2.4 | 脸型五官（液化变形与手动推拉笔） | |
 | v0.2.5 | 美体（瘦身/瘦腰/瘦腿/长腿等） | |

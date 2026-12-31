@@ -6,10 +6,12 @@ pub mod cutout;
 pub mod detail;
 pub mod erase;
 pub mod exposure;
+pub mod face;
 pub mod filter;
 pub mod history;
 pub mod image;
 pub mod levels;
+pub mod portrait;
 pub mod region;
 pub mod session;
 pub mod tone;
@@ -26,10 +28,15 @@ pub use detail::{
 };
 pub use erase::{EraseRegion, erase_region, validate_erase_region};
 pub use exposure::Exposure;
+pub use face::{
+    FACE_NMS_THRESHOLD, FACE_SCORE_THRESHOLD, Face, YUNET_INPUT_SIZE, decode_yunet_stride,
+    detect_faces, nms_faces, preprocess_yunet, scale_faces,
+};
 pub use filter::{FilterPreset, apply_filter};
 pub use history::{DEFAULT_HISTORY_LIMIT, EditHistory, HistoryEntry, describe_change};
 pub use image::ImageDocument;
 pub use levels::{Levels, apply_levels, validate_levels};
+pub use portrait::{person_mask, person_mask_coverage, skin_mask, upsample_mask};
 pub use region::{
     MAX_REGION_FEATHER, MAX_REGION_LAYERS, REGION_EXPOSURE_MAX, REGION_EXPOSURE_MIN,
     REGION_TEMPERATURE_MAX_K, REGION_TEMPERATURE_MIN_K, REGION_TEMPERATURE_NEUTRAL_K,

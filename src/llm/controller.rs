@@ -31,6 +31,7 @@ adjust_cutout 设置智能抠图/背景移除（enabled 是否启用、容差 0�
 erase_region 擦除并修复指定矩形区域（用周围像素扩散填充）、\
 adjust_tone_mapping 设置影调映射（阴影与高光均为 -1–1，0 为不变）、\
 adjust_region 设置区域图层（index 0–3，shape 为 rect/ellipse，x/y/width/height 必填，羽化 0–50、曝光 -5–5、色温 2000–50000、色调 -1–1、invert 反选）、\
+detect_faces 检测当前图片中的人脸，返回人脸框与 5 个关键点（右眼、左眼、鼻尖、右嘴角、左嘴角）、\
 get_image_preview 查看当前渲染结果的缩略预览图。所有调整参数都是绝对参数（直接设定目标值，而不是在当前值上累加）；\
 调整前请先调用 get_image_state 查看当前图片状态与参数。回答要简洁清晰，并使用与用户相同的语言回复。";
 

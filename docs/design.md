@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.1 | 最后更新：2026-12-31
+> 版本：v0.2.2 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -222,6 +222,7 @@ struct CropParams {
 | `adjust_levels` | `black_point: float, white_point: float, gamma: float` | `before, after` | 设置色阶黑场/白场/伽马（v0.0.15，见 §3.14） |
 | `adjust_detail` | `sharpen_amount: float, denoise_strength: float` | `before, after` | 设置锐化与降噪强度（v0.0.16，见 §3.15） |
 | `adjust_curve` | `shadows: float, midtones: float, highlights: float` | `before, after` | 设置色调曲线三个锚点的输出值（v0.0.17，见 §3.16） |
+| `detect_faces` | 无 | `faces`（人脸框、置信度、5 个关键点） | 检测当前渲染结果中的人脸（v0.2.2，见 §3.26） |
 
 - 所有成功结果为 `{"ok": true, ...}`；失败为 `{"ok": false, "error": "可读中文原因"}` 且 MCP 层 `isError: true`。
 - `<params>`：`{"exposure_ev": f32, "rotation_degrees": f32, "crop": {"x","y","width","height"} | null, "temperature_k": f32, "tint": f32, "filter": "<id>", "levels": {"black_point": f32, "white_point": f32, "gamma": f32}, "detail": {"sharpen_amount": f32, "denoise_strength": f32}, "curve": {"shadows": f32, "midtones": f32, "highlights": f32}}`（`filter` 自 v0.0.14、`levels` 自 v0.0.15、`detail` 自 v0.0.16、`curve` 自 v0.0.17 增加）。
@@ -864,6 +865,28 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **拖动**：曝光滑块拖动实时预览并 `begin_session_interaction`/`end_session_interaction` 合并历史；羽化同理；按钮点击各自记录一条历史；图层切换仅界面状态。
 - **选区模式**：工具条「区域」进入；画布拖拽显示半透明选区（复用 `crop_tool::selection_from_drag`/`selection_overlay`）；确认把选区写入当前层并启用（`shape` 保留当前层、其它调整值保留），失败显示「区域设置失败：{error}」，成功「区域已应用」；取消或 Esc 退出模式并清选区；打开新图片、旋转、裁剪后清空区域层并重置选区。
 
+### 3.26 人脸定位与美颜基础设施（v0.2.2）
+
+- **依赖与模型**：`Cargo.toml` 增加 `tract-onnx = "0.22"`（纯 Rust，无 C 依赖）；新增 `assets/models/face_detection_yunet_2023mar.onnx`、`assets/models/selfie_segmentation.onnx`、`assets/models/README.md`（来源、SHA-256、许可证）；引擎用 `include_bytes!` 内嵌模型字节，进程内缓存已加载的推理计划（`OnceLock` 或等价缓存），运行时不联网、不 panic。
+- **`src/engine/face.rs`**（纯函数，无 GPUI 依赖）：
+  - 常量：`pub const YUNET_INPUT_SIZE: u32 = 640`、`pub const FACE_SCORE_THRESHOLD: f32 = 0.9`、`pub const FACE_NMS_THRESHOLD: f32 = 0.3`
+  - `pub struct Face { pub x: f32, pub y: f32, pub width: f32, pub height: f32, pub confidence: f32, pub landmarks: [[f32; 2]; 5] }`（derive `Debug, Clone, Copy, PartialEq`）
+  - `pub fn preprocess_yunet(image: &RgbaImage) -> Vec<f32>`：双线性缩放到 640×640，输出 NCHW BGR f32（0..255），长度 `3 * 640 * 640`
+  - `pub fn decode_yunet_stride(cls: &[f32], obj: &[f32], bbox: &[f32], kps: &[f32], cols: usize, rows: usize, stride: u32, score_threshold: f32) -> Vec<Face>`：按 §2.28 公式解码一个 stride 的候选，坐标为模型输入 640×640 像素空间（f32 不舍入）；数组长度不足时返回空
+  - `pub fn nms_faces(faces: &[Face], iou_threshold: f32) -> Vec<Face>`：置信度降序贪心保留，IoU > 阈值则抑制，返回置信度降序
+  - `pub fn scale_faces(faces: &[Face], scale_x: f32, scale_y: f32, width: u32, height: u32) -> Vec<Face>`：缩放后把框钳制到 `[0, width] × [0, height]`（重算宽高）、关键点钳制到 `[0, width]`/`[0, height]`，保持输入顺序
+  - `pub fn detect_faces(image: &RgbaImage) -> Result<Vec<Face>, String>`：预处理 → 运行 YuNet → 三 stride 各调用 `decode_yunet_stride`（cols = rows = 80/40/20，stride = 8/16/32，阈值 0.9）→ `nms_faces(.., 0.3)` → `scale_faces(.., 宽 / 640.0, 高 / 640.0, 宽, 高)` → 置信度降序；模型加载/推理失败返回 `Err("人脸检测失败：{原因}".into())`
+- **`src/engine/portrait.rs`**（纯函数，无 GPUI 依赖）：
+  - `pub fn upsample_mask(mask: &[f32], src_width: u32, src_height: u32, dst_width: u32, dst_height: u32) -> Vec<f32>`：按 §2.28 中心对齐双线性上采样公式，空源或零尺寸返回空，结果钳制 0..1
+  - `pub fn person_mask(image: &RgbaImage) -> Result<Vec<f32>, String>`：RGBA 双线性缩放到 256×256 → RGB NCHW f32（值 / 255）→ 运行 selfie_segmentation 模型 → 取 `alphas` → `upsample_mask` 回原尺寸；失败返回 `Err("人像分割失败：{原因}".into())`
+  - `pub fn person_mask_coverage(mask: &[f32]) -> f32`：均值（空掩码 0.0）
+  - `pub fn skin_mask(image: &RgbaImage) -> Vec<u8>`：按 §2.28 YCbCr 规则输出 0/255，长度 `宽 * 高`
+- **引擎导出**：`src/engine/mod.rs` 增加 `pub mod face; pub mod portrait;` 并重导出 `Face, FACE_NMS_THRESHOLD, FACE_SCORE_THRESHOLD, YUNET_INPUT_SIZE, decode_yunet_stride, detect_faces, nms_faces, preprocess_yunet, scale_faces` 与 `person_mask, person_mask_coverage, skin_mask, upsample_mask`。
+- **MCP 工具**：`src/mcp/tools.rs` 增加 `TOOL_DETECT_FACES = "detect_faces"`，`TOOL_NAMES` 扩为 17 个（追加在末尾，即 `adjust_region` 之后）；`tool_definitions` 增加 `detect_faces`（无参数，schema 用 `empty_object_schema()`；中文描述说明返回人脸框、置信度与 5 个关键点及坐标原点）。`src/mcp/executor.rs`：`execute_tool` 分发 `TOOL_DETECT_FACES => execute_detect_faces`；`execute_detect_faces(session, _arguments)` 不解析参数：无会话返回 `error_result(NO_IMAGE_ERROR)`；取 `session.render()` 的像素调用 `detect_faces`，失败 `error_result(error)`，成功返回 `{"ok": true, "faces": [{"x": f.x.round() as i64, "y": f.y.round() as i64, "width": f.width.round() as i64, "height": f.height.round() as i64, "confidence": (f.confidence * 10000.0).round() / 10000.0, "landmarks": [[f.landmarks[0][0].round() as i64, f.landmarks[0][1].round() as i64], ...]}]}`（5 对关键点）；不修改参数、不记历史；`params_json` 不变。
+- **系统提示**：`src/llm/controller.rs` 的 `SYSTEM_PROMPT` 增加 `detect_faces` 一句说明（检测当前图片人脸，返回人脸框与 5 个关键点：右眼、左眼、鼻尖、右嘴角、左嘴角）。
+- **测试更新（由 lead 完成）**：`tests/mcp_tools_test.rs` 的 `EXPECTED_TOOLS` 加入 `detect_faces`（17 个）；`tests/mcp_preview_test.rs` 两处 `16` 改为 `17`；`tests/mcp_erase_test.rs:85`、`tests/mcp_tone_test.rs:89`、`tests/mcp_region_test.rs:90` 的 `TOOL_NAMES.len(), 16` 改为 `17`；CC 不得修改既有测试文件。
+- **无界面变化**：本版不改调整栏、画布、工具条；不新增 §4 交互条目。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -973,6 +996,10 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 区域蒙版算法 | 每层一个 `RegionLayer`，矩形/椭圆用像素中心有符号距离生成 alpha（`clamp(d/feather+0.5)` 线性羽化），反选取 `1-alpha` | 纯 Rust 无模型依赖、离线可测、结果确定；可平滑过渡且易于扩展 |
 | 局部调整实现方式 | 每层对整图副本复用既有曝光/白平衡公式，再按 alpha 混合（`round(src + (adj - src) * alpha)`），alpha 通道不变 | 复用已验证的曝光与白平衡实现，局部效果与全局一致；`alpha==0/1` 精确保持/替换 |
 | 区域层存储与固定数量 | `EditParams.regions: [RegionLayer; 4]`（Copy），渲染顺序在滤镜之后、细节之前 | `EditParams` 保持 `Copy` 不破坏既有测试；先色彩后细节与局部修饰顺序自然 |
+| 本机推理依赖 | `tract-onnx` 0.22（纯 Rust、无 C 依赖）离线 CPU 推理，模型 `include_bytes!` 内嵌并在进程内缓存推理计划 | 跨平台、不引入 C 工具链、离线可用；两个模型合计约 0.7MB，可随单二进制分发 |
+| 人脸检测模型 | YuNet 2023mar（640×640 固定输入，5 关键点），置信度阈值 0.9、NMS IoU 0.3 | 模型小、速度快、Apache-2.0；5 关键点为后续美颜与变形提供锚点 |
+| 人像分割模型 | MediaPipe selfie_segmentation（256×256 输入、256×256 概率输出，中心对齐双线性上采样回原尺寸） | 约 0.46MB、Apache-2.0、输出即 0..1 概率；贴合自拍人像场景 |
+| 皮肤蒙版算法 | YCbCr 颜色阈值规则（Y ≥ 60、Cb ∈ [77, 127]、Cr ∈ [133, 173]），纯 Rust | 无需模型、离线确定；作为 v0.2.3 肤质美颜的基线掩码，后续可叠加人像分割 |
 | 区域与几何变更 | 旋转角度变化或裁剪变化时清空全部区域层（与擦除一致） | 区域坐标相对旋转裁剪后的图像空间，几何变化后旧区域语义不再成立 |
 | 区域页签布局 | 三行 112px；页签按钮内边距收紧 `px_1()`；9 个页签 388px + 内容 212px + 边距 44px = 644px | 9 个页签下仍满足最小窗口 644px 宽度预算 |
 | 输入框剪贴板实现 | 在 `TextInput` 自行处理 Ctrl/Cmd+A/C/X/V，使用 GPUI 内置剪贴板 API（`read_from_clipboard`/`write_to_clipboard`），不引入 arboard | GPUI 不自动提供剪贴板能力；复用 GPUI 无需新增依赖；设置页与对话输入框共用同一组件，一处修复全局生效 |
