@@ -5,6 +5,7 @@ pub mod ai_settings;
 pub mod chat;
 pub mod crop_tool;
 pub mod filter_bar;
+pub mod levels_bar;
 pub mod preview;
 pub mod settings;
 pub mod status_bar;

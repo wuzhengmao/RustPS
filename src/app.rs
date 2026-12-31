@@ -16,7 +16,7 @@ use crate::chat_sessions::{
     self, ChatSessions, chat_messages_from_session, llm_history_from_session,
     session_messages_from_chat,
 };
-use crate::engine::{Crop, EditParams, EditSession, FilterPreset, ImageDocument};
+use crate::engine::{Crop, EditParams, EditSession, FilterPreset, ImageDocument, Levels};
 use crate::llm::{
     ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models, load_memory,
     load_skills, memory,
@@ -32,7 +32,7 @@ use crate::ui::settings as settings_ui;
 pub use crate::ui::settings::SettingsCategory;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
-use crate::ui::{adjust_bar, preview, status_bar, title_bar, toolbar, white_balance_bar};
+use crate::ui::{adjust_bar, levels_bar, preview, status_bar, title_bar, toolbar, white_balance_bar};
 
 actions!(rustps, [OpenImage, Undo, Redo]);
 
@@ -108,6 +108,12 @@ pub struct App {
     wb_temperature_dragging: bool,
     wb_tint_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     wb_tint_dragging: bool,
+    levels_black_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    levels_black_dragging: bool,
+    levels_white_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    levels_white_dragging: bool,
+    levels_gamma_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    levels_gamma_dragging: bool,
     crop_mode: bool,
     crop_selection: Option<Crop>,
     crop_anchor: Option<(f32, f32)>,
@@ -305,6 +311,12 @@ impl App {
             wb_temperature_dragging: false,
             wb_tint_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             wb_tint_dragging: false,
+            levels_black_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            levels_black_dragging: false,
+            levels_white_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            levels_white_dragging: false,
+            levels_gamma_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            levels_gamma_dragging: false,
             crop_mode: false,
             crop_selection: None,
             crop_anchor: None,
@@ -1036,6 +1048,9 @@ impl App {
         self.exposure_dragging = false;
         self.wb_temperature_dragging = false;
         self.wb_tint_dragging = false;
+        self.levels_black_dragging = false;
+        self.levels_white_dragging = false;
+        self.levels_gamma_dragging = false;
     }
 
     fn sync_preview_from_session(&mut self) {
@@ -1139,6 +1154,9 @@ impl App {
                 self.adjust_tab = adjust_bar::AdjustTab::Exposure;
                 self.wb_temperature_dragging = false;
                 self.wb_tint_dragging = false;
+                self.levels_black_dragging = false;
+                self.levels_white_dragging = false;
+                self.levels_gamma_dragging = false;
                 self.crop_mode = false;
                 self.crop_selection = None;
                 self.crop_anchor = None;
@@ -1637,6 +1655,292 @@ impl App {
         self.end_session_interaction();
     }
 
+    /// 把色阶参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
+    pub(crate) fn set_levels(&mut self, levels: Levels, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if session.params().levels == levels {
+                return;
+            }
+            match session.set_levels(levels) {
+                Ok(()) => Ok(session.render()),
+                Err(error) => Err(format!("色阶设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 重置色阶为默认参数并刷新预览；无变化时也刷新界面。
+    pub(crate) fn reset_levels(&mut self, cx: &mut Context<Self>) {
+        self.levels_black_dragging = false;
+        self.levels_white_dragging = false;
+        self.levels_gamma_dragging = false;
+        let outcome: std::result::Result<Option<ImageDocument>, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let changed = session.params().levels != Levels::default();
+            match session.set_levels(Levels::default()) {
+                Ok(()) if changed => Ok(Some(session.render())),
+                Ok(()) => Ok(None),
+                Err(error) => Err(format!("色阶设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(Some(rendered)) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                cx.notify();
+            }
+            Ok(None) => cx.notify(),
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 基于原图自动计算色阶黑场/白场并应用；失败时在状态栏提示且不改参数。
+    pub(crate) fn auto_levels(&mut self, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            match session.auto_levels() {
+                Ok(()) => Ok(session.render()),
+                Err(error) => Err(error),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.status_message = Some("已自动计算色阶".to_string());
+                cx.notify();
+            }
+            Err(error) => {
+                self.status_message = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn on_levels_black_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.levels_black_dragging = true;
+        self.begin_session_interaction();
+        let black_point = levels_bar::black_at_position(
+            self.levels_black_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_levels(
+            Levels {
+                black_point,
+                ..current.levels
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_levels_black_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.levels_black_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.levels_black_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let black_point = levels_bar::black_at_position(
+            self.levels_black_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_levels(
+            Levels {
+                black_point,
+                ..current.levels
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_levels_black_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.levels_black_dragging = false;
+        self.end_session_interaction();
+    }
+
+    pub(crate) fn on_levels_white_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.levels_white_dragging = true;
+        self.begin_session_interaction();
+        let white_point = levels_bar::white_at_position(
+            self.levels_white_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_levels(
+            Levels {
+                white_point,
+                ..current.levels
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_levels_white_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.levels_white_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.levels_white_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let white_point = levels_bar::white_at_position(
+            self.levels_white_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_levels(
+            Levels {
+                white_point,
+                ..current.levels
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_levels_white_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.levels_white_dragging = false;
+        self.end_session_interaction();
+    }
+
+    pub(crate) fn on_levels_gamma_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.levels_gamma_dragging = true;
+        self.begin_session_interaction();
+        let gamma = levels_bar::gamma_at_position(
+            self.levels_gamma_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_levels(
+            Levels {
+                gamma,
+                ..current.levels
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_levels_gamma_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.levels_gamma_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.levels_gamma_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let gamma = levels_bar::gamma_at_position(
+            self.levels_gamma_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_levels(
+            Levels {
+                gamma,
+                ..current.levels
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_levels_gamma_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.levels_gamma_dragging = false;
+        self.end_session_interaction();
+    }
+
     fn on_canvas_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(image_size) = self.image_size() else {
             return;
@@ -1968,10 +2272,14 @@ impl Render for App {
                 params.temperature_k,
                 params.tint,
                 params.filter,
+                params.levels,
                 palette,
                 self.exposure_slider_bounds.clone(),
                 self.wb_temperature_slider_bounds.clone(),
                 self.wb_tint_slider_bounds.clone(),
+                self.levels_black_slider_bounds.clone(),
+                self.levels_white_slider_bounds.clone(),
+                self.levels_gamma_slider_bounds.clone(),
                 cx,
             ));
         }
@@ -1995,11 +2303,17 @@ impl Render for App {
             .on_mouse_move(cx.listener(Self::on_angle_mouse_move))
             .on_mouse_move(cx.listener(Self::on_wb_temperature_mouse_move))
             .on_mouse_move(cx.listener(Self::on_wb_tint_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_levels_black_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_levels_white_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_levels_gamma_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_titlebar_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_exposure_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_angle_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_wb_temperature_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_wb_tint_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_levels_black_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_levels_white_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_levels_gamma_mouse_up))
             .child(title_bar::render(&title, palette, is_maximized, cx));
         if document.is_some() {
             let toolbar_mode = if self.crop_mode {

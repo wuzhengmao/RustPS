@@ -11,8 +11,10 @@ use gpui::{
 };
 
 use crate::app::App;
+use crate::engine::levels::Levels;
 use crate::engine::FilterPreset;
 use crate::ui::filter_bar;
+use crate::ui::levels_bar;
 use crate::ui::theme::Theme;
 use crate::ui::white_balance_bar;
 
@@ -22,6 +24,8 @@ pub const EXPOSURE_STEP: f32 = 0.05;
 
 /// 调整栏高度（px）。
 pub const ADJUST_BAR_HEIGHT: f32 = 48.0;
+/// 色阶页签两行布局时的调整栏高度（px）。
+pub const LEVELS_BAR_HEIGHT: f32 = 84.0;
 
 const SLIDER_WIDTH: f32 = 240.0;
 const SLIDER_HEIGHT: f32 = 24.0;
@@ -36,6 +40,7 @@ pub enum AdjustTab {
     Exposure,
     WhiteBalance,
     Filter,
+    Levels,
 }
 
 /// 把 EV 映射到滑块位置比例（0.0..=1.0）。
@@ -239,17 +244,21 @@ fn exposure_content(
         .child(reset)
 }
 
-/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜）与当前页签内容。
+/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜/色阶）与当前页签内容。
 pub fn render(
     ev: f32,
     tab: AdjustTab,
     temperature_k: f32,
     tint: f32,
     filter: FilterPreset,
+    levels: Levels,
     palette: &'static Theme,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     temperature_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     tint_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    levels_black_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    levels_white_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    levels_gamma_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     cx: &mut Context<App>,
 ) -> impl IntoElement {
     let tabs = div()
@@ -284,7 +293,22 @@ pub fn render(
             cx,
             App::set_adjust_tab,
             AdjustTab::Filter,
+        ))
+        .child(tab_button(
+            "adjust-tab-levels",
+            "色阶",
+            tab == AdjustTab::Levels,
+            palette,
+            cx,
+            App::set_adjust_tab,
+            AdjustTab::Levels,
         ));
+
+    let bar_height = if tab == AdjustTab::Levels {
+        LEVELS_BAR_HEIGHT
+    } else {
+        ADJUST_BAR_HEIGHT
+    };
 
     let bar = div()
         .id("adjust-bar")
@@ -293,7 +317,7 @@ pub fn render(
         .flex_shrink_0()
         .items_center()
         .w_full()
-        .h(px(ADJUST_BAR_HEIGHT))
+        .h(px(bar_height))
         .px_4()
         .gap_3()
         .bg(palette.panel)
@@ -311,5 +335,13 @@ pub fn render(
             cx,
         )),
         AdjustTab::Filter => bar.child(filter_bar::render(filter, palette, cx)),
+        AdjustTab::Levels => bar.child(levels_bar::render(
+            levels,
+            palette,
+            levels_black_slider_bounds,
+            levels_white_slider_bounds,
+            levels_gamma_slider_bounds,
+            cx,
+        )),
     }
 }

@@ -7,6 +7,7 @@ use super::exposure::{Exposure, validate_ev};
 use super::filter::{FilterPreset, apply_filter};
 use super::history::EditHistory;
 use super::image::ImageDocument;
+use super::levels::{Levels, apply_levels, validate_levels};
 use super::white_balance::{WhiteBalance, validate_white_balance};
 use super::ImageOperation;
 
@@ -25,6 +26,8 @@ pub struct EditParams {
     pub tint: f32,
     /// 滤镜预设，默认 `FilterPreset::None`。
     pub filter: FilterPreset,
+    /// 色阶参数，默认 (0.0, 255.0, 1.0)。
+    pub levels: Levels,
 }
 
 impl Default for EditParams {
@@ -36,6 +39,7 @@ impl Default for EditParams {
             temperature_k: 6500.0,
             tint: 0.0,
             filter: FilterPreset::None,
+            levels: Levels::default(),
         }
     }
 }
@@ -204,6 +208,24 @@ impl EditSession {
         self.set_white_balance(estimate.temperature_k, estimate.tint)
     }
 
+    /// 设置色阶参数：先校验，非法时返回错误且不改状态不记历史；值相同不记历史。
+    pub fn set_levels(&mut self, levels: Levels) -> std::result::Result<(), String> {
+        validate_levels(levels.black_point, levels.white_point, levels.gamma)?;
+        if self.params.levels == levels {
+            return Ok(());
+        }
+        let before = self.params;
+        self.params.levels = levels;
+        self.record_change(before);
+        Ok(())
+    }
+
+    /// 由原图自动计算黑场与白场并写入；失败时返回错误且不改动参数。
+    pub fn auto_levels(&mut self) -> std::result::Result<(), String> {
+        let levels = Levels::auto_from(&self.original)?;
+        self.set_levels(levels)
+    }
+
     pub fn render(&self) -> ImageDocument {
         let mut rendered = self.original.clone();
         // 参数只经 set_* 校验后写入，apply 不会失败；按固定顺序渲染。
@@ -213,6 +235,9 @@ impl EditSession {
         }
         let _ = Exposure::new(self.params.exposure_ev).apply(&mut rendered);
         let _ = WhiteBalance::new(self.params.temperature_k, self.params.tint).apply(&mut rendered);
+        if !self.params.levels.is_identity() {
+            rendered.pixels = apply_levels(&rendered.pixels, &self.params.levels);
+        }
         if self.params.filter != FilterPreset::None {
             rendered.pixels = apply_filter(&rendered.pixels, self.params.filter);
         }

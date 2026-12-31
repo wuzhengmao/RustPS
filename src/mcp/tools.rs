@@ -25,9 +25,11 @@ pub const TOOL_CROP: &str = "crop";
 pub const TOOL_ADJUST_WHITE_BALANCE: &str = "adjust_white_balance";
 /// 工具 `apply_filter` 的名称。
 pub const TOOL_APPLY_FILTER: &str = "apply_filter";
+/// 工具 `adjust_levels` 的名称。
+pub const TOOL_ADJUST_LEVELS: &str = "adjust_levels";
 
-/// 固定的 8 个工具名称（顺序与需求文档工具表一致）。
-pub const TOOL_NAMES: [&str; 8] = [
+/// 固定的 9 个工具名称（顺序与需求文档工具表一致）。
+pub const TOOL_NAMES: [&str; 9] = [
     TOOL_OPEN_IMAGE,
     TOOL_SAVE_IMAGE,
     TOOL_GET_IMAGE_STATE,
@@ -36,6 +38,7 @@ pub const TOOL_NAMES: [&str; 8] = [
     TOOL_CROP,
     TOOL_ADJUST_WHITE_BALANCE,
     TOOL_APPLY_FILTER,
+    TOOL_ADJUST_LEVELS,
 ];
 
 /// Parameters for the `adjust_exposure` tool.
@@ -106,6 +109,17 @@ pub struct ApplyFilterParams {
     pub preset: String,
 }
 
+/// Parameters for the `adjust_levels` tool.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AdjustLevelsParams {
+    /// 黑场，范围 0 到 254。
+    pub black_point: f32,
+    /// 白场，范围 1 到 255。
+    pub white_point: f32,
+    /// 伽马，范围 0.1 到 10。
+    pub gamma: f32,
+}
+
 /// Parameters for the `open_image` tool.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct OpenImageParams {
@@ -146,7 +160,7 @@ fn empty_object_schema() -> Value {
     })
 }
 
-/// 工具注册表：8 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
+/// 工具注册表：9 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
 pub fn tool_definitions() -> &'static [ToolDefinition] {
     static DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
     DEFINITIONS.get_or_init(|| {
@@ -190,6 +204,11 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
                 name: TOOL_APPLY_FILTER,
                 description: "把滤镜设为给定预设，可用预设 id：none（原图）、black_white（黑白）、sepia（怀旧）、warm（暖调）、cool（冷调）、vivid（鲜艳）。",
                 parameters: schema_for::<ApplyFilterParams>(),
+            },
+            ToolDefinition {
+                name: TOOL_ADJUST_LEVELS,
+                description: "同时设置色阶的黑场（0–254）、白场（1–255）与伽马（0.1–10），三个参数均为必填的绝对参数。",
+                parameters: schema_for::<AdjustLevelsParams>(),
             },
         ]
     })

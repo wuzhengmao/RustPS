@@ -9,11 +9,12 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use crate::engine::crop::rotated_dimensions;
-use crate::engine::{Crop, EditParams, EditSession, FilterPreset, ImageDocument};
+use crate::engine::{Crop, EditParams, EditSession, FilterPreset, ImageDocument, Levels};
 use crate::mcp::tools::{
-    ApplyFilterParams, CropParams, ExposureParams, OpenImageParams, RotateParams, SaveImageParams,
-    WhiteBalanceParams, TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER,
-    TOOL_CROP, TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
+    AdjustLevelsParams, ApplyFilterParams, CropParams, ExposureParams, OpenImageParams,
+    RotateParams, SaveImageParams, WhiteBalanceParams, TOOL_ADJUST_EXPOSURE,
+    TOOL_ADJUST_LEVELS, TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER, TOOL_CROP,
+    TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
 };
 
 /// MCP 服务与对话控制器共享的非破坏性编辑会话句柄。
@@ -42,6 +43,11 @@ fn params_json(params: EditParams) -> Value {
         "temperature_k": params.temperature_k,
         "tint": params.tint,
         "filter": params.filter.id(),
+        "levels": {
+            "black_point": params.levels.black_point,
+            "white_point": params.levels.white_point,
+            "gamma": params.levels.gamma,
+        },
     })
 }
 
@@ -87,6 +93,7 @@ pub fn execute_tool(session: &SharedSession, name: &str, arguments: &Value) -> V
         TOOL_CROP => execute_crop(session, arguments),
         TOOL_ADJUST_WHITE_BALANCE => execute_adjust_white_balance(session, arguments),
         TOOL_APPLY_FILTER => execute_apply_filter(session, arguments),
+        TOOL_ADJUST_LEVELS => execute_adjust_levels(session, arguments),
         other => error_result(format!("未知工具：{other}")),
     }
 }
@@ -320,6 +327,27 @@ fn execute_apply_filter(session: &SharedSession, arguments: &Value) -> Value {
     let before = params_json(edit_session.params());
     if let Err(error) = edit_session.set_filter(preset) {
         return error_result(format!("应用滤镜失败：{error}"));
+    }
+    let after = params_json(edit_session.params());
+    before_after(before, after)
+}
+
+fn execute_adjust_levels(session: &SharedSession, arguments: &Value) -> Value {
+    let params: AdjustLevelsParams = match parse_params(TOOL_ADJUST_LEVELS, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let levels = match Levels::new(params.black_point, params.white_point, params.gamma) {
+        Ok(levels) => levels,
+        Err(error) => return error_result(format!("色阶调整失败：{error}")),
+    };
+    let before = params_json(edit_session.params());
+    if let Err(error) = edit_session.set_levels(levels) {
+        return error_result(format!("色阶调整失败：{error}"));
     }
     let after = params_json(edit_session.params());
     before_after(before, after)

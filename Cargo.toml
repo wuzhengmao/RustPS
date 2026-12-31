@@ -1,6 +1,6 @@
 [package]
 name = "rustps"
-version = "0.0.14"
+version = "0.0.15"
 edition = "2024"
 description = "AI natural-language photo editor: chat with an AI that drives the editing engine over MCP, with a live GPUI preview."
 license = "Apache-2.0"

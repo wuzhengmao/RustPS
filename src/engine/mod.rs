@@ -5,6 +5,7 @@ pub mod exposure;
 pub mod filter;
 pub mod history;
 pub mod image;
+pub mod levels;
 pub mod session;
 pub mod white_balance;
 
@@ -13,6 +14,7 @@ pub use exposure::Exposure;
 pub use filter::{FilterPreset, apply_filter};
 pub use history::{DEFAULT_HISTORY_LIMIT, EditHistory};
 pub use image::ImageDocument;
+pub use levels::{Levels, apply_levels, validate_levels};
 pub use session::{EditParams, EditSession};
 pub use white_balance::WhiteBalance;
 
