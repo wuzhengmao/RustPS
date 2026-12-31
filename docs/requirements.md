@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.0.6 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.0.8 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -168,6 +168,29 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - **状态一致性**：应用内对话的工具执行器与界面手动调整共用同一个 `SharedSession`（`Arc<Mutex<Option<EditSession>>>`）；AI 设置参数后，手动控件读取同一会话参数；手动调整后再次发送对话，模型看到的 `get_image_state` 为最新参数。
 - **离线验证**：以假模型 + 真实 `SessionToolExecutor` + 共享会话驱动 `ChatController`，验证「自然语言 → 工具调用 → 编辑会话参数变化 → 渲染结果变化 → 步骤与回复」全链路，不访问外网。
 
+### 2.9 DSH MCP 注册与端到端测试（v0.0.8）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-DSHE2E-01 | DSH 注册端到端测试 | 离线假模型驱动 DSH headless 会话，经 stdio MCP 调用 RustPS 工具完成修图并保存 | P0 |
+| F-DSHE2E-02 | DSH 注册示例与说明 | 提供可复制的补丁 YAML 与注册/运行说明文档 | P1 |
+
+**DSH 注册端到端测试（v0.0.8）**
+
+- **目的**：验证 RustPS MCP 服务可被 DeepSeek Harness（`dsh` CLI，`headless` profile）作为 stdio MCP 服务器注册，并在真实 DSH 会话中通过工具调用完成修图（打开 → 曝光 → 保存）。
+- **测试入口**：`tests/dsh_mcp_e2e.rs` 中测试 `dsh_registers_rustps_mcp_and_edits_image`；仅当环境变量 `RUSTPS_DSH_E2E=1` 时真实执行，否则直接返回并通过（默认 `cargo test` 不依赖 dsh、不联网）。`dsh` 可执行文件优先取环境变量 `RUSTPS_DSH_BIN`，否则从 `PATH` 查找；找不到时提前返回并在 stdout 打印「跳过：…」。
+- **离线模型**：测试内置假 OpenAI 兼容服务（`127.0.0.1` 随机端口，SSE 流式响应），按对话中已回传的工具结果数量推进脚本：第 1 轮返回工具调用 `mcp__rustps__open_image`，第 2 轮 `mcp__rustps__adjust_exposure`（`ev=1.0`），第 3 轮 `mcp__rustps__save_image`，第 4 轮返回文本；`tools` 为空的辅助请求（如标题生成）返回普通文本且不推进脚本。
+- **临时注册方式**：测试写临时 DSH 补丁 YAML（`llm-pi-ai` 的 fake provider 指向假服务、`agent-default-model` 指向 fake/fake-model、`insert` 一条 `@deepseek-ai/dsh-mcp-client` 行：`serverName: rustps`、`transport: stdio`、`command: <测试构建的 rustps 可执行文件>`、`args: ["--mcp"]`、`failOnStartupError: true`），以临时 `DSH_HOME`（软链真实 `~/.dsh/profiles` 与存在的 `~/.dsh/skills`，会话写入临时目录，不污染真实 `~/.dsh/sessions`）执行：
+  `dsh --profile headless --patch <补丁 YAML> --json "<修图任务>"`，超时 120 秒。
+- **断言**：
+  1. dsh 退出码为 0，NDJSON 最后的 `final` 事件 `reason.kind == "completed"`，`text` 为假模型返回的文本；
+  2. 输出中至少各出现一次 `mcp__rustps__open_image` / `mcp__rustps__adjust_exposure` / `mcp__rustps__save_image` 的 `tool_call`，对应 `tool_result` 的 `status == "completed"` 且 `result` 含 `"ok":true`；
+  3. 假服务收到的 `tools` 数组包含全部 7 个 `mcp__rustps__<工具名>`；
+  4. 保存的输出文件存在、可解码，尺寸与输入一致（16x16），像素亮度显著高于输入（如输出 R 通道 > 输入 100）；
+  5. 测试结束（含失败）清理临时目录、假服务线程与子进程。
+- **示例与文档**：`docs/dsh/rustps-mcp.patch.yml` 为可复制的注册补丁模板（`command` 用占位说明）；`docs/dsh-mcp.md` 说明如何用 `--patch` 临时注册、工具名前缀 `mcp__rustps__`、在 DSH 会话中修图的示例与测试运行方式（`RUSTPS_DSH_E2E=1 cargo test --test dsh_mcp_e2e -- --nocapture`）。
+- **范围外**：真实 LLM API 调用（测试只用假模型）；不修改 DSH 自身配置或安装目录；不修改 RustPS `src/` 生产代码（除非测试暴露 MCP 缺陷，见报告说明）。
+
 ---
 
 ## 三、非功能需求
@@ -219,7 +242,11 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.0.4 | 裁剪与旋转（工具条、裁剪模式、任意角度旋转） | 已完成 |
 | v0.0.5 | 白平衡（色温/色调/自动/重置、调整栏页签） | 已完成 |
 | v0.0.6 | MCP 工具完善（open/save/state、结构化结果）+ LLM 对接（OpenAI 兼容客户端与工具调用循环） | 已完成 |
-| v0.0.7 | 端到端自然语言修图（对话输入与 LLM 接入界面、AI 设置、操作历史） | 进行中 |
+| v0.0.7 | 端到端自然语言修图（对话输入与 LLM 接入界面、AI 设置、操作历史） | 已完成 |
+| v0.0.8 | DSH MCP 注册端到端测试（离线假模型 + DSH headless 会话）与注册文档 | 进行中 |
+| v0.0.9 | 对话 Harness：模型配置与选择、流式调用 | |
+| v0.0.10 | 对话 Harness：会话管理与上下文（裁剪/压缩、工具结果截断） | |
+| v0.0.11 | 对话 Harness：技能与记忆 | |
 | v0.1.0 | 曲线/色阶 + 降噪/锐化 + 滤镜预设 + 撤销重做 | |
 | v0.2.0 | AI 擦除/修复 + 智能抠图 + 操作历史完善 | |
 | v0.3.0 | 语义分割/分层 + 色调映射 + 批量操作 | |

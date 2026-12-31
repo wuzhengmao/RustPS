@@ -1,0 +1,45 @@
+# RustPS MCP 的 DSH 注册补丁模板（临时注册，不修改 DSH 自身配置）
+#
+# 用法：把本文件复制到任意位置，将下方 command 的占位替换为 RustPS 可执行文件的绝对路径
+# （例如 cargo build 生成的 target/debug/rustps，或 cargo build --release 生成的
+# target/release/rustps / rustps.exe），然后执行：
+#   dsh --profile headless --patch <本文件路径> --json "把图片调亮一点并保存"
+#
+# 说明：
+# 1. 带 id 的行会替换对应配置行（config 整体替换），insert 会向 profile 追加新行。
+# 2. 下方 llm-pi-ai 与 agent-default-model 两段把默认模型指向本机假服务，仅用于离线演示
+#    与端到端测试（需要 127.0.0.1:18766 上有 OpenAI 兼容 SSE 假服务）。接入真实模型时，
+#    请把 providers 下的 baseURL / apiKeyEnv / models 换成你自己的 OpenAI 兼容服务；
+#    如果 DSH 自身已配置好 provider，也可以删除这两段、只保留下方 insert 段。
+# 3. apiKeyEnv 是环境变量名（不是密钥本身），请把 API Key 放在该环境变量中，不要写进本文件。
+# 4. DSH 会把 MCP 工具暴露为 mcp__rustps__<工具名>，共 7 个：
+#    open_image、save_image、get_image_state、adjust_exposure、rotate、crop、adjust_white_balance。
+
+- id: llm-pi-ai
+  name: '@deepseek-ai/dsh-llm-pi-ai'
+  config:
+    providers:
+      fake:
+        api: openai-completions
+        baseURL: http://127.0.0.1:18766/v1
+        apiKeyEnv: RUSTPS_DSH_E2E_KEY
+        models:
+          - id: fake-model
+            name: Fake Model
+            contextWindow: 128000
+- id: agent-default-model
+  name: '@deepseek-ai/dsh-agent-default-model'
+  config:
+    provider: fake
+    model: fake-model
+- insert:
+    - id: mcp-rustps
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: rustps
+        transport: stdio
+        # 替换为 RustPS 可执行文件的绝对路径（Windows 下形如 C:\path\to\rustps.exe）
+        command: '<RustPS 可执行文件绝对路径>'
+        args: ['--mcp']
+        failOnStartupError: true
+        startupTimeoutMs: 15000

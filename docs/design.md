@@ -259,6 +259,27 @@ struct CropParams {
 - **App 集成**：`App.chat` 保存对话状态；`App.chat_input: Entity<TextInput>` 单行输入；`App.chat_controller: Arc<Mutex<ChatController>>`（`OpenAiClient` + `SessionToolExecutor(shared_session)`，配置取自 `settings::effective_llm_config`）。发送流程：`trim` 后为空或 `is_busy` 则忽略；否则 `push_user`、`is_busy = true`、清空输入框、`cx.notify()`；把控制器取出到后台任务（`cx.background_executor().spawn` 或 std 线程 + GPUI 定时器轮询，二者任选）执行 `send`；回到界面线程后按成功/失败更新 `ChatState`，写入当前会话步骤，再同步预览（见 §4.5）。后台执行期间不得持有 `SharedSession` 锁跨越 `send` 调用；界面渲染只在取参数时短暂加锁。
 - **AI 设置弹窗**：`ui/settings.rs` 分类导航「外观」「AI」，`App.settings_category: SettingsCategory { Appearance, Ai }`；AI 页由三个 `TextInput` 实体承载 Base URL / 模型 / API Key（API Key 以 `mask_secret` 渲染），底部「保存」按钮调用 `AiSettingsDraft::validate`，成功后 `settings::save_llm_config` 写入配置文件、用 `settings::effective_llm_config` 调用 `chat_controller.lock().unwrap().set_config(...)`，并显示「已保存」或错误文案。打开设置弹窗时三个输入框以当前配置文件值（`settings::load_llm_config`）重新填充。
 
+### 3.7 DSH MCP 注册与离线端到端测试（v0.0.8）
+
+- **原理**：DeepSeek Harness 支持 `dsh --profile headless --patch <yaml> --json <任务>` 一次性会话；`--patch` 为 profile 补丁列表，带 `id` 的行替换字段且 `config` 整体替换，`insert: [...]` 追加行。测试补丁含三部分：
+  1. `llm-pi-ai` 行：`providers.fake = { api: openai-completions, baseURL: "http://127.0.0.1:<端口>/v1", apiKeyEnv: "RUSTPS_DSH_E2E_KEY", models: [{ id: "fake-model", name: "Fake Model", contextWindow: 128000 }] }`（`config` 整体替换，故只需列出 fake 路由）；
+  2. `agent-default-model` 行：`{ provider: "fake", model: "fake-model" }`；
+  3. `insert`: 一条 `@deepseek-ai/dsh-mcp-client` 行：`{ serverName: "rustps", transport: "stdio", command: <rustps 可执行文件绝对路径>, args: ["--mcp"], failOnStartupError: true, startupTimeoutMs: 15000 }`。
+- **DSH 行为要点（探针实测，测试实现需遵守）**：
+  - 对 `/v1/chat/completions` 的请求固定带 `stream: true`，假服务必须回 SSE：`Content-Type: text/event-stream`，正文为若干 `data: <chunk JSON>\n\n` 加结尾 `data: [DONE]\n\n`；chunk 形如 `{id, object:"chat.completion.chunk", created, model, choices:[{index:0, delta, finish_reason}]}`。工具调用轮：`delta: {role:"assistant", tool_calls:[{index:0, id, type:"function", function:{name, arguments (JSON 字符串)}}]}` 且 `finish_reason: "tool_calls"`；文本轮：`delta: {role:"assistant", content: "..."}` 且 `finish_reason: "stop"`。缺 `finish_reason` 时 DSH 报 `TRANSPORT: Stream ended without finish_reason`。
+  - MCP 工具以 `mcp__<serverName>__<toolName>` 暴露，RustPS 共 7 个。
+  - DSH 会额外发送 `tools` 为空的辅助请求（实测首次会话出现 `tools=0, messages=2`）：假服务对此返回普通文本（`finish_reason: "stop"`）且不推进工具脚本；脚本推进只看请求中 `role:"tool"` 消息的条数。
+  - `headless` profile 禁用了 `credentials-local`，无法读本机凭据；自定义 provider 的 `apiKeyEnv` 指向测试进程设置的环境变量（如 `RUSTPS_DSH_E2E_KEY=test`），不依赖真实 API Key。
+  - 会话隔离：`DSH_HOME=<临时目录>`，把真实 `~/.dsh/profiles`（及存在时的 `~/.dsh/skills`）以软链放入临时目录，会话写入 `<临时目录>/sessions`，不污染真实 DSH 数据。
+- **测试实现**（`tests/dsh_mcp_e2e.rs`，gated）：
+  - 内置 HTTP 假服务：`std::net::TcpListener` 绑 `127.0.0.1:0`，按 `Content-Length` 读取请求体、按 SSE 写回；记录每次请求的 `tools` 名称列表与 `role:"tool"` 结果文本；响应在后台线程处理，测试结束关闭监听并回收线程（或 daemon 化，确保不阻塞退出）。
+  - 输入图：用 `image` crate 生成 16x16 `Rgb<u8>(100,100,100)` PNG；输出图断言像素 R 通道高于输入（如 > 100）。
+  - 子进程：`std::process::Command` 运行 `dsh`（`--profile headless --patch <yaml> --json <任务>`，cwd 为临时目录，`env("DSH_HOME", temp)`、`env("RUSTPS_DSH_E2E_KEY", "test")`、`env("PATH", 继承)`）；用线程读取 stdout/stderr，超时（120s）未结束则 kill 子进程并测试失败。
+  - NDJSON 事件断言：`type: "tool_call"`（`tool`、`input`、`callId`）、`type: "tool_result"`（`status`、`result`）、`type: "final"`（`reason.kind`、`text`）；按需求 §2.9 断言。
+  - 门控：未设 `RUSTPS_DSH_E2E=1` 或找不到 dsh 时直接返回并打印跳过原因（测试通过）；设了变量则必须真实执行并通过。
+- **示例补丁与文档**：`docs/dsh/rustps-mcp.patch.yml` 为带注释模板（`command` 占位 `<RustPS 可执行文件绝对路径>`；`apiKeyEnv` 指向用户自己的环境变量名，或直接使用 DSH 自身的 provider 配置）；`docs/dsh-mcp.md` 给出临时注册命令、工具名前缀说明、在 DSH 会话中的修图示例和测试运行命令。
+- **不改生产代码**：本版本不动 `src/`；若端到端测试暴露 MCP 缺陷，报告需单列并修复（附说明）。
+
 ---
 
 ## 四、UI 布局
@@ -408,6 +429,8 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 对话后台执行 | `ChatController::send` 在后台线程运行，完成后回界面线程更新状态并同步预览 | 网络请求耗时不可阻塞 GPUI 事件循环 |
 | 文本输入实现 | 自建轻量 `TextInput` 实体实现 GPUI `EntityInputHandler`（参考 gpui 自带示例思路，不引入第三方组件库） | 支持中文输入法组合、无额外依赖、可控样式与可单测的纯状态 |
 | AI 设置保存语义 | 只把用户输入值写入 settings.json，生效配置再由环境变量覆盖得到 | 环境变量不被固化为配置，提示清晰 |
+| DSH 端到端驱动方式 | 假 OpenAI 兼容 SSE 服务 + `dsh --profile headless --patch`，测试默认门控（`RUSTPS_DSH_E2E=1` 才执行） | 离线可重复、不依赖真实 API Key；无 dsh 的开发机不失败；能真实穿过 DSH 的 MCP 客户端与工具调用链 |
+| DSH 会话隔离 | 临时 `DSH_HOME` + 软链 `profiles`/`skills` | 测试不污染用户 `~/.dsh/sessions` 与真实配置 |
 
 ---
 
