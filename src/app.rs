@@ -18,7 +18,8 @@ use crate::chat_sessions::{
 };
 use crate::engine::{Crop, EditParams, EditSession, ImageDocument};
 use crate::llm::{
-    ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models,
+    ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models, load_memory,
+    load_skills, memory,
 };
 use crate::mcp::{SharedImage, SharedSession};
 use crate::settings::{
@@ -81,6 +82,8 @@ pub struct App {
     ai_base_url_input: Entity<TextInput>,
     ai_model_input: Entity<TextInput>,
     ai_api_key_input: Entity<TextInput>,
+    /// 长期记忆输入框（每行一条偏好）。
+    ai_memory_input: Entity<TextInput>,
     /// 模型档案列表与当前选中档案。
     pub model_settings: ModelSettings,
     /// 对话面板模型菜单是否展开。
@@ -152,6 +155,8 @@ impl App {
         let llm_config =
             settings::effective_model_config(&model_settings, |key| std::env::var_os(key));
         let chat_sessions = chat_sessions::load_chat_sessions();
+        let initial_memory = load_memory();
+        let initial_skills = load_skills();
         let mut chat = ChatState::default();
         let (initial_messages, initial_history) = match chat_sessions.active() {
             Some(active) => (
@@ -166,10 +171,14 @@ impl App {
             Box::new(OpenAiClient::new()),
             Box::new(SessionToolExecutor::new(session.clone())),
         )));
-        chat_controller
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .set_history(initial_history);
+        {
+            let mut controller = chat_controller
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            controller.set_skills(initial_skills);
+            controller.set_memory(initial_memory.clone());
+            controller.set_history(initial_history);
+        }
 
         let settings = settings::load();
         let palette = theme::resolve(settings.theme, system_dark);
@@ -249,6 +258,15 @@ impl App {
             &initial_profile.api_key,
             true,
             palette,
+            app_weak.clone(),
+        );
+        let ai_memory_input = make_ai_input(
+            cx,
+            "ai-memory-input",
+            "每行一条偏好，例如：喜欢明亮通透的风格",
+            &initial_memory,
+            false,
+            palette,
             app_weak,
         );
 
@@ -267,6 +285,7 @@ impl App {
             ai_base_url_input,
             ai_model_input,
             ai_api_key_input,
+            ai_memory_input,
             model_settings,
             model_menu_open: false,
             ai_models: Vec::new(),
@@ -339,6 +358,8 @@ impl App {
         self.ai_model_input
             .update(cx, |input, cx| input.set_palette(palette, cx));
         self.ai_api_key_input
+            .update(cx, |input, cx| input.set_palette(palette, cx));
+        self.ai_memory_input
             .update(cx, |input, cx| input.set_palette(palette, cx));
     }
 
@@ -578,7 +599,19 @@ impl App {
             Ok(()) => {
                 self.apply_effective_model_config();
                 self.reload_ai_inputs(cx);
-                self.ai_save_status = Some(Ok(()));
+                let notes = self.ai_memory_input.read(cx).value().trim().to_string();
+                match memory::save_memory(&notes) {
+                    Ok(()) => {
+                        self.chat_controller
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner())
+                            .set_memory(notes);
+                        self.ai_save_status = Some(Ok(()));
+                    }
+                    Err(error) => {
+                        self.ai_save_status = Some(Err(format!("保存记忆失败：{error}")));
+                    }
+                }
             }
             Err(error) => {
                 self.ai_save_status = Some(Err(format!("保存配置失败：{error}")));
@@ -1844,6 +1877,7 @@ impl Render for App {
                 &self.ai_base_url_input,
                 &self.ai_model_input,
                 &self.ai_api_key_input,
+                &self.ai_memory_input,
                 &self.model_settings,
                 &self.ai_models,
                 self.ai_models_error.as_deref(),

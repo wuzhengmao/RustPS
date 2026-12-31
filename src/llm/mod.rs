@@ -3,6 +3,8 @@
 pub mod client;
 pub mod context;
 pub mod controller;
+pub mod memory;
+pub mod skills;
 
 pub use client::{
     CANCELED_MESSAGE, ChatMessage, ChatModel, ChatResponse, OpenAiClient, SseAccumulator,
@@ -16,4 +18,12 @@ pub use context::{
 pub use controller::{
     ChatController, ExecutedStep, MAX_MODEL_REQUESTS, SessionToolExecutor, SYSTEM_PROMPT,
     ToolExecutor,
+};
+pub use memory::{
+    MEMORY_PROMPT_PREFIX, load_memory, load_memory_from, memory_path_for, memory_prompt,
+    normalize_memory_notes, save_memory, save_memory_to,
+};
+pub use skills::{
+    Skill, USE_SKILL_TOOL_NAME, execute_skill_tool, find_skill, load_skills, load_skills_from,
+    parse_skill, skill_tool_definitions, skills_dir, skills_index_prompt,
 };

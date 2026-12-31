@@ -4,6 +4,10 @@ use serde_json::{Value, json};
 
 use crate::llm::client::{CANCELED_MESSAGE, ChatMessage, ChatModel, ChatResponse, ToolCall};
 use crate::llm::context::{MAX_HISTORY_CHARS, compact_tool_result, trim_history};
+use crate::llm::memory::memory_prompt;
+use crate::llm::skills::{
+    Skill, USE_SKILL_TOOL_NAME, execute_skill_tool, skill_tool_definitions, skills_index_prompt,
+};
 use crate::mcp::executor::{SharedSession, execute_tool};
 use crate::mcp::tools::{is_known_tool, llm_tools};
 use crate::settings::LlmConfig;
@@ -105,6 +109,8 @@ pub struct ChatController {
     executor: Box<dyn ToolExecutor>,
     history: Vec<ChatMessage>,
     steps: Vec<ExecutedStep>,
+    skills: Vec<Skill>,
+    memory: String,
 }
 
 impl ChatController {
@@ -119,6 +125,8 @@ impl ChatController {
             executor,
             history: vec![ChatMessage::system(SYSTEM_PROMPT)],
             steps: Vec::new(),
+            skills: Vec::new(),
+            memory: String::new(),
         }
     }
 
@@ -140,14 +148,50 @@ impl ChatController {
         self.config = config;
     }
 
+    /// 替换可用技能，并同步更新历史首条系统提示。
+    pub fn set_skills(&mut self, skills: Vec<Skill>) {
+        self.skills = skills;
+        self.refresh_system_prompt();
+    }
+
+    /// 设置长期记忆文本，并同步更新历史首条系统提示。
+    pub fn set_memory(&mut self, notes: impl Into<String>) {
+        self.memory = notes.into();
+        self.refresh_system_prompt();
+    }
+
+    /// 当前生效的系统提示：内置提示 + 技能索引 + 长期记忆。
+    pub fn system_prompt(&self) -> String {
+        format!(
+            "{SYSTEM_PROMPT}{}{}",
+            skills_index_prompt(&self.skills),
+            memory_prompt(&self.memory)
+        )
+    }
+
+    fn refresh_system_prompt(&mut self) {
+        let prompt = self.system_prompt();
+        if let Some(ChatMessage::System { content }) = self.history.first_mut() {
+            *content = prompt;
+        }
+    }
+
+    fn effective_tools(&self) -> Vec<Value> {
+        let mut tools = llm_tools();
+        if !self.skills.is_empty() {
+            tools.extend(skill_tool_definitions());
+        }
+        tools
+    }
+
     /// 按上下文预算裁剪历史，返回移除的消息条数。
     pub fn trim_context(&mut self) -> usize {
         trim_history(&mut self.history, MAX_HISTORY_CHARS)
     }
 
-    /// 用给定消息替换历史：过滤系统消息后前置内置系统提示，并清空步骤。
+    /// 用给定消息替换历史：过滤系统消息后前置系统提示，并清空步骤。
     pub fn set_history(&mut self, messages: Vec<ChatMessage>) {
-        self.history = vec![ChatMessage::system(SYSTEM_PROMPT)];
+        self.history = vec![ChatMessage::system(self.system_prompt())];
         self.history.extend(
             messages
                 .into_iter()
@@ -156,9 +200,9 @@ impl ChatController {
         self.steps.clear();
     }
 
-    /// 清空对话历史与步骤，只保留内置系统提示。
+    /// 清空对话历史与步骤，只保留系统提示。
     pub fn clear_history(&mut self) {
-        self.history = vec![ChatMessage::system(SYSTEM_PROMPT)];
+        self.history = vec![ChatMessage::system(self.system_prompt())];
         self.steps.clear();
     }
 
@@ -186,7 +230,7 @@ impl ChatController {
             return Err(CANCELED_MESSAGE.to_string());
         }
         self.history.push(ChatMessage::user(user_text));
-        let tools = llm_tools();
+        let tools = self.effective_tools();
         for request_index in 0..MAX_MODEL_REQUESTS {
             if should_cancel() {
                 self.rollback_turn(user_text);
@@ -258,7 +302,8 @@ impl ChatController {
     }
 
     fn run_tool_call(&mut self, call: &ToolCall) -> Value {
-        if !is_known_tool(&call.name) {
+        let is_skill_tool = call.name == USE_SKILL_TOOL_NAME;
+        if !is_skill_tool && !is_known_tool(&call.name) {
             let parsed = serde_json::from_str::<Value>(call.arguments.trim())
                 .unwrap_or_else(|_| json!({}));
             let step_arguments = if parsed.is_object() { parsed } else { json!({}) };
@@ -299,9 +344,13 @@ impl ChatController {
             });
             return tool_error(error);
         }
-        let result = match self.executor.execute(&call.name, &arguments) {
-            Ok(result) => result,
-            Err(error) => tool_error(format!("工具执行失败：{error}")),
+        let result = if is_skill_tool {
+            execute_skill_tool(&self.skills, &call.name, &arguments)
+        } else {
+            match self.executor.execute(&call.name, &arguments) {
+                Ok(result) => result,
+                Err(error) => tool_error(format!("工具执行失败：{error}")),
+            }
         };
         let (ok, error) = interpret_tool_result(&result);
         self.steps.push(ExecutedStep {

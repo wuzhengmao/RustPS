@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.0.11 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.0.12 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -283,6 +283,50 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
   - `confirm_rename_session()`：取 `session_name_input` 值 trim，非空则 `rename(active_id, name)` 并保存、关闭重命名；为空则仅关闭重命名不修改。
 - **离线验证**：会话存储与预算纯逻辑用临时文件 / 内存数据验证；控制器裁剪用假 `ChatModel` 捕获请求中的 `messages` 验证，不访问外网。
 
+### 2.13 技能与记忆（v0.0.12）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-SKILL-01 | 技能目录加载 | 从配置目录 `skills/<id>/SKILL.md` 加载技能（可选 front matter 提供 name/description），按 id 排序；目录缺失为空 | P0 |
+| F-SKILL-02 | 技能索引注入 | 系统提示中只列出技能 id 与描述，不注入正文；正文按需通过工具读取 | P0 |
+| F-SKILL-03 | 按需加载工具 | 存在技能时模型工具列表额外包含 `use_skill`（参数 `{"name": "<技能 id 或名称>"}`），返回技能正文；未知技能返回错误并记录失败步骤；无技能时工具仍为 7 个 | P0 |
+| F-MEM-01 | 长期记忆存储 | 用户偏好文本保存到配置目录 `memory.json`（`{"notes": "..."}`），按行拆条注入系统提示 | P0 |
+| F-MEM-02 | 记忆编辑界面 | 设置弹窗 AI 页新增「长期记忆」输入框（id `ai-memory-input`），随保存 AI 设置一并持久化并立即作用于下一次请求 | P1 |
+| F-SKILL-04 | 技能格式说明 | 在 README 或 docs 中说明 `skills/<id>/SKILL.md` 与 front matter 格式（由文档记录，不强制测试） | P2 |
+
+**技能与记忆（v0.0.12）**
+
+- **技能解析**（`src/llm/skills.rs`）：
+  - `Skill { id: String, name: String, description: String, body: String }`。
+  - `parse_skill(id: &str, content: &str) -> Skill`：内容（trim 后）以 `---` 开头时解析 front matter：第一条 `---` 行与下一条 `---` 行之间为 `key: value`（支持 `name`、`description`，值 trim）；其余为正文（trim）；缺 `name` 用 `id`，缺 `description` 用正文第一条非空行。无 front matter 时 `name = id`、`description = 正文第一条非空行`、`body = content.trim()`。
+  - `load_skills_from(dir: &Path) -> Vec<Skill>`：读取每个子目录的 `SKILL.md`（不存在跳过；目录缺失返回空）；按 `id` 升序排序。
+  - `skills_dir() -> Option<PathBuf>`（配置目录下的 `skills`：Windows `%APPDATA%/RustPS/skills`，Unix `$XDG_CONFIG_HOME|~/.config/rustps/skills`）；`load_skills() -> Vec<Skill>`。
+  - `find_skill<'a>(skills: &'a [Skill], name: &str) -> Option<&'a Skill>`：先精确匹配 `id`，否则忽略大小写匹配 `id` 或 `name`。
+  - `skills_index_prompt(skills: &[Skill]) -> String`：空返回空串；否则以两个换行开头，含「可用技能（需要时调用 use_skill 工具读取正文）：」标题，每项一行 `- {id}：{description}`。
+  - `USE_SKILL_TOOL_NAME = "use_skill"`；`skill_tool_definitions() -> Vec<Value>`：一个 OpenAI 函数工具定义，`name`、`description`（中文说明如何读取技能正文）、`parameters = {"type":"object","properties":{"name":{"type":"string","description":"技能 id"}},"required":["name"]}`。
+  - `execute_skill_tool(skills: &[Skill], name: &str, arguments: &Value) -> Value`：`arguments["name"]` 缺失或非字符串 → `{"ok":false,"error":"use_skill 缺少技能名"}`；找不到技能 → `{"ok":false,"error":"未知技能：{name}"}`；成功 → `{"ok":true,"skill": id, "name": ..., "description": ..., "body": ...}`。
+- **记忆**（`src/llm/memory.rs`）：
+  - `MEMORY_PROMPT_PREFIX = "用户长期偏好与约定（请在修图时遵循）："`。
+  - `normalize_memory_notes(text: &str) -> Vec<String>`：按 `
+` 拆分、trim、丢弃空行（保留重复条目）。
+  - `memory_prompt(notes: &str) -> String`：无有效条目返回空串；否则 `"
+
+" + 前缀 + "
+" + 每行 "- {entry}"`（行间 `
+`）。
+  - `memory_path_for(platform, env) -> Option<PathBuf>`（配置目录 `memory.json`）；`load_memory_from(path) -> String`（JSON `{"notes": "..."}`，缺失/非法 JSON → 空串）；`load_memory() -> String`；`save_memory_to(path, notes) -> io::Result<()>`（pretty JSON，自动建目录）；`save_memory(notes) -> io::Result<()>`。
+- **控制器**（`src/llm/controller.rs`）：
+  - 字段 `skills: Vec<Skill>`、`memory: String`（默认空）；`set_skills(&mut self, skills: Vec<Skill>)`、`set_memory(&mut self, notes: impl Into<String>)`；`system_prompt(&self) -> String` 返回 `SYSTEM_PROMPT + skills_index_prompt(&skills) + memory_prompt(&memory)`；设置时若 `history[0]` 为 System 则替换其内容，并保留其它消息。
+  - 工具列表 = `llm_tools()` + 存在技能时追加 `skill_tool_definitions()`；请求与 `run_tool_call` 使用该列表。
+  - `run_tool_call`：`call.name == USE_SKILL_TOOL_NAME` 时走 `execute_skill_tool`（不调用 `ToolExecutor`），结果经 `compact_tool_result` 后写入历史，并记录 `ExecutedStep`（成功/失败判定与 MCP 工具一致）。
+  - `set_history` / `clear_history` 的系统提示使用 `system_prompt()`（保留技能与记忆注入）。
+- **界面与 App**（`src/ui/settings.rs`、`src/app.rs`）：
+  - AI 设置页新增「长期记忆」输入框（`TextInput`，id `ai-memory-input`，提示文本可含「每行一条」），预填 `load_memory()`。
+  - `save_ai_settings`：保存 LLM 配置成功后，`memory::save_memory(memory 输入值.trim())`，成功后 `chat_controller.set_memory(...)`；失败则 `ai_save_status = Err("保存记忆失败：…")`。
+  - `App::new`：启动时 `load_skills()` 与 `load_memory()` 传入控制器（构造后 `set_skills` / `set_memory`）。
+- **文档**：`docs/skills.md` 说明 `skills/<id>/SKILL.md` 与 front matter 格式、`use_skill` 工具、`memory.json` 位置（本任务交付物）。
+- **离线验证**：技能解析、加载、提示与工具纯逻辑测试；控制器用假 `ChatModel` 验证 `use_skill` 流程与工具数量；记忆文件读写用临时目录。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -336,8 +380,8 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.0.8 | DSH MCP 注册端到端测试（离线假模型 + DSH headless 会话）与注册文档 | 已完成 |
 | v0.0.9 | 模型档案与模型选择：多档案持久化、模型列表拉取、对话面板切换、设置页管理 | 已完成 |
 | v0.0.10 | 流式调用与取消（SSE 流式解析、流式显示、停止按钮） | 已完成 |
-| v0.0.11 | 对话 Harness：会话管理与上下文（多会话、持久化、上下文裁剪、工具结果截断） | 进行中 |
-| v0.0.12 | 对话 Harness：技能与记忆 | |
+| v0.0.11 | 对话 Harness：会话管理与上下文（多会话、持久化、上下文裁剪、工具结果截断） | 已完成 |
+| v0.0.12 | 对话 Harness：技能与记忆（技能目录、按需加载、长期记忆） | 进行中 |
 | v0.1.0 | 曲线/色阶 + 降噪/锐化 + 滤镜预设 + 撤销重做 | |
 | v0.2.0 | AI 擦除/修复 + 智能抠图 + 操作历史完善 | |
 | v0.3.0 | 语义分割/分层 + 色调映射 + 批量操作 | |

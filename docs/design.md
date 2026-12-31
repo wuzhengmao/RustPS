@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.0.11 | 最后更新：2026-12-31
+> 版本：v0.0.12 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -324,6 +324,28 @@ struct CropParams {
 - **控制器**（`src/llm/controller.rs`）：`send_stream` 每次请求前 `trim_context()`；工具结果入历史前 `compact_tool_result(&call.name, &result.to_string())`；`trim_context() -> usize`、`set_history(Vec<ChatMessage>) -> ()`（过滤 System 后前置 `SYSTEM_PROMPT`，并 `steps.clear()`）、`clear_history()`（回到仅系统提示与空步骤）；取消回滚改为从 `history` 末尾弹出直到移除本轮用户消息（content 等于本轮 `user_text` 的 User 消息；找不到则弹到只剩系统提示），不再使用 `turn_start` 下标，避免与裁剪冲突。
 - **App 集成**（`src/app.rs`）：新增 `chat_sessions: ChatSessions`、`session_menu_open: bool`、`renaming_session: bool`、`session_name_input: Entity<TextInput>`（id `chat-session-rename-input`）；启动时 `load_chat_sessions()` 并装载 active 会话消息与控制器历史；`send_chat` 首条消息自动设标题并保存；`finish_chat` 保存；新增 `toggle_session_menu`、`select_session(id)`、`new_chat_session()`、`delete_chat_session()`、`confirm_rename_session()`；`is_busy` 时切换 / 新建 / 删除 / 重命名均忽略；保存失败忽略不阻塞对话。
 
+### 3.11 技能与记忆（v0.0.12）
+
+- **技能模块**（`src/llm/skills.rs`，`src/llm/mod.rs` 增加 `pub mod skills;` 与导出）：
+  - `pub struct Skill { pub id: String, pub name: String, pub description: String, pub body: String }`。
+  - `parse_skill(id: &str, content: &str) -> Skill`：trim 后以 `---` 开头时解析首尾 `---` 之间的 `key: value`（`name`、`description`），正文为剩余内容；缺省 `name = id`、`description = 正文第一条非空行`；无 front matter 时 `body = content.trim()`。
+  - `load_skills_from(dir: &Path) -> Vec<Skill>`：遍历子目录读取 `SKILL.md`，缺失目录/无文件返回空，按 `id` 排序；`skills_dir() -> Option<PathBuf>`（配置目录 `skills`）；`load_skills() -> Vec<Skill>`。
+  - `find_skill<'a>(&'a [Skill], name: &str) -> Option<&'a Skill>`：先精确 `id`，再忽略大小写匹配 `id` 或 `name`。
+  - `skills_index_prompt(&[Skill]) -> String`：空 → 空串；否则 `"
+
+可用技能（需要时调用 use_skill 工具读取正文）：
+- {id}：{description}
+..."`。
+  - `pub const USE_SKILL_TOOL_NAME: &str = "use_skill"`；`skill_tool_definitions() -> Vec<Value>`（单个 OpenAI 函数工具，`parameters.type == "object"`、`required == ["name"]`）；`execute_skill_tool(&[Skill], name: &str, arguments: &Value) -> Value`（缺参「use_skill 缺少技能名」、未知「未知技能：{name}」、成功 `{"ok":true,"skill",...,"body"}`）。
+- **记忆模块**（`src/llm/memory.rs`，`src/llm/mod.rs` 导出）：
+  - `MEMORY_PROMPT_PREFIX`、`normalize_memory_notes(&str) -> Vec<String>`（按行拆、trim、丢空行）、`memory_prompt(&str) -> String`（无条目 → 空串；否则 `"
+
+" + 前缀 + 每行 "- {entry}"`）。
+  - `memory_path_for(platform, env) -> Option<PathBuf>`（配置目录 `memory.json`）、`load_memory_from`/`load_memory`（JSON `{"notes":"..."}`，缺失/非法 → 空串）、`save_memory_to`/`save_memory`（pretty JSON、自动建目录）。
+- **控制器**（`src/llm/controller.rs`）：新增字段 `skills: Vec<Skill>`、`memory: String`；`set_skills`、`set_memory`（设置时同步替换 `history[0]` 的 System 内容，保留其它历史）；`system_prompt(&self) -> String`；工具列表 `effective_tools()` = `llm_tools()` + 有技能时 `skill_tool_definitions()`；`run_tool_call` 对 `use_skill` 走 `execute_skill_tool`（绕过 `ToolExecutor`）并记录 `ExecutedStep`；`set_history`/`clear_history` 使用 `system_prompt()`。默认无技能/无记忆时系统提示与工具列表与 v0.0.11 完全一致（既有测试不变）。
+- **App 集成**（`src/app.rs`、`src/ui/settings.rs`）：`App::new` 加载 `load_skills()` 与 `load_memory()` 并写入控制器；AI 设置页新增 `ai-memory-input`（`TextInput`，单行），预填 `load_memory()`；`save_ai_settings` 保存 LLM 配置成功后保存记忆文本（trim）并 `set_memory`，失败记 `Err("保存记忆失败：…")`。
+- **文档**：`docs/skills.md` 说明技能目录、`SKILL.md` 格式（含 front matter 示例）、`use_skill` 工具与 `memory.json`。
+
 ## 四、UI 布局
 
 ```
@@ -457,6 +479,11 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **展开菜单**：会话标题下方依次显示：会话列表（每项 id `chat-session-option-<id>`，当前项 `palette.active_bg`，显示标题，点击 `select_session`）、操作行：「新建会话」（id `chat-session-new`）、「重命名」（id `chat-session-rename`）、「删除会话」（id `chat-session-delete`）；点击「重命名」进入编辑态：`chat-session-rename-input`（预填当前标题，Enter 提交）+「确定」（id `chat-session-rename-confirm`）。
 - **禁用规则**：`is_busy` 时上述会话操作均不生效（点击忽略），菜单项不改变当前会话。
 
+
+### 4.9 长期记忆输入（v0.0.12）
+
+- AI 设置页在原有 Base URL / 模型 / API Key / 获取模型列表之后新增「长期记忆」标签与单行输入框（id `ai-memory-input`，placeholder「每行一条偏好，例如：喜欢明亮通透的风格」）；输入框内容在保存 AI 设置时 trim 后保存到 `memory.json` 并立即注入控制器系统提示。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -509,6 +536,12 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 工具结果截断 | 超 12,000 字符保留头 4,000 + 尾 4,000，中间标记 `[TOOL RESULT COMPACTED FOR CONTEXT]` | 防止一次工具输出挤爆上下文窗口；保留首尾信息，纯字符估算不引入分词依赖 |
 | 上下文裁剪 | 每次请求前 `trim_history` 以 24,000 字符为预算保留最新后缀，切点对齐 User 消息边界 | 不孤立的 Tool / Assistant 消息，保证 OpenAI 兼容接口接受的消息序列合法 |
 | 取消回滚与裁剪兼容 | 取消时从历史末尾弹出到本轮 User 消息为止，而非按旧下标截断 | 裁剪可能丢掉旧消息使下标失效；按内容回滚更稳健 |
+| 技能加载方式 | 系统提示只列 id 与描述，正文由 `use_skill` 工具按需读取（参考 dbx skill_tools 的按需技能模式） | 技能正文不占系统提示常驻上下文；技能较多时仍可控 |
+| 技能工具注入条件 | 仅当控制器有技能时在工具列表追加 `use_skill`，默认仍为 7 个 MCP 工具 | 既有工具数量断言与 MCP 协议保持不变；无技能时零开销 |
+| 记忆存储 | 配置目录 `memory.json` 的 `notes` 文本，按行拆条注入系统提示 | 纯文本文件便于用户直接编辑，与 settings/sessions 同目录；无需额外依赖 |
+| 设置页记忆保存 | 随「保存 AI 设置」一并保存记忆文本，并立即 `set_memory` | 与现有保存交互一致，不新增独立按钮与分类 |
+
+
 
 
 

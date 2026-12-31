@@ -185,6 +185,7 @@ pub fn render(
     base_url_input: &Entity<TextInput>,
     model_input: &Entity<TextInput>,
     api_key_input: &Entity<TextInput>,
+    memory_input: &Entity<TextInput>,
     model_settings: &ModelSettings,
     ai_models: &[String],
     ai_models_error: Option<&str>,
@@ -455,6 +456,7 @@ pub fn render(
                         .child(hint),
                 );
             }
+            content = content.child(labeled_input("长期记忆", memory_input, palette));
             let save_button = action_button("ai-settings-save", "保存", palette).on_click(
                 cx.listener(|this, _: &ClickEvent, _window, cx| {
                     this.save_ai_settings(cx);
