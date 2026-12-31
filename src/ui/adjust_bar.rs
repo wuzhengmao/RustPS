@@ -12,7 +12,8 @@ use gpui::{
 
 use crate::app::App;
 use crate::engine::levels::Levels;
-use crate::engine::{Detail, FilterPreset};
+use crate::engine::{Curve, Detail, FilterPreset};
+use crate::ui::curve_bar;
 use crate::ui::detail_bar;
 use crate::ui::filter_bar;
 use crate::ui::levels_bar;
@@ -27,6 +28,8 @@ pub const EXPOSURE_STEP: f32 = 0.05;
 pub const ADJUST_BAR_HEIGHT: f32 = 48.0;
 /// 色阶页签两行布局时的调整栏高度（px）。
 pub const LEVELS_BAR_HEIGHT: f32 = 84.0;
+/// 曲线页签两行布局时的调整栏高度（px）。
+pub const CURVE_BAR_HEIGHT: f32 = 84.0;
 
 const SLIDER_WIDTH: f32 = 240.0;
 const SLIDER_HEIGHT: f32 = 24.0;
@@ -42,6 +45,7 @@ pub enum AdjustTab {
     WhiteBalance,
     Filter,
     Levels,
+    Curve,
     Detail,
 }
 
@@ -246,7 +250,7 @@ fn exposure_content(
         .child(reset)
 }
 
-/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜/色阶/细节）与当前页签内容。
+/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜/色阶/曲线/细节）与当前页签内容。
 pub fn render(
     ev: f32,
     tab: AdjustTab,
@@ -254,6 +258,7 @@ pub fn render(
     tint: f32,
     filter: FilterPreset,
     levels: Levels,
+    curve: Curve,
     detail: Detail,
     palette: &'static Theme,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -262,6 +267,9 @@ pub fn render(
     levels_black_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     levels_white_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     levels_gamma_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    curve_shadows_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    curve_midtones_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    curve_highlights_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     detail_sharpen_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     detail_denoise_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     cx: &mut Context<App>,
@@ -309,6 +317,15 @@ pub fn render(
             AdjustTab::Levels,
         ))
         .child(tab_button(
+            "adjust-tab-curve",
+            "曲线",
+            tab == AdjustTab::Curve,
+            palette,
+            cx,
+            App::set_adjust_tab,
+            AdjustTab::Curve,
+        ))
+        .child(tab_button(
             "adjust-tab-detail",
             "细节",
             tab == AdjustTab::Detail,
@@ -318,10 +335,10 @@ pub fn render(
             AdjustTab::Detail,
         ));
 
-    let bar_height = if tab == AdjustTab::Levels {
-        LEVELS_BAR_HEIGHT
-    } else {
-        ADJUST_BAR_HEIGHT
+    let bar_height = match tab {
+        AdjustTab::Levels => LEVELS_BAR_HEIGHT,
+        AdjustTab::Curve => CURVE_BAR_HEIGHT,
+        _ => ADJUST_BAR_HEIGHT,
     };
 
     let bar = div()
@@ -355,6 +372,14 @@ pub fn render(
             levels_black_slider_bounds,
             levels_white_slider_bounds,
             levels_gamma_slider_bounds,
+            cx,
+        )),
+        AdjustTab::Curve => bar.child(curve_bar::render(
+            curve,
+            palette,
+            curve_shadows_slider_bounds,
+            curve_midtones_slider_bounds,
+            curve_highlights_slider_bounds,
             cx,
         )),
         AdjustTab::Detail => bar.child(detail_bar::render(

@@ -16,7 +16,9 @@ use crate::chat_sessions::{
     self, ChatSessions, chat_messages_from_session, llm_history_from_session,
     session_messages_from_chat,
 };
-use crate::engine::{Crop, Detail, EditParams, EditSession, FilterPreset, ImageDocument, Levels};
+use crate::engine::{
+    Crop, Curve, Detail, EditParams, EditSession, FilterPreset, ImageDocument, Levels,
+};
 use crate::llm::{
     ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models, load_memory,
     load_skills, memory,
@@ -33,7 +35,8 @@ pub use crate::ui::settings::SettingsCategory;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
 use crate::ui::{
-    adjust_bar, detail_bar, levels_bar, preview, status_bar, title_bar, toolbar, white_balance_bar,
+    adjust_bar, curve_bar, detail_bar, levels_bar, preview, status_bar, title_bar, toolbar,
+    white_balance_bar,
 };
 
 actions!(rustps, [OpenImage, Undo, Redo]);
@@ -116,6 +119,12 @@ pub struct App {
     levels_white_dragging: bool,
     levels_gamma_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     levels_gamma_dragging: bool,
+    curve_shadows_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    curve_shadows_dragging: bool,
+    curve_midtones_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    curve_midtones_dragging: bool,
+    curve_highlights_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    curve_highlights_dragging: bool,
     detail_sharpen_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     detail_sharpen_dragging: bool,
     detail_denoise_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -323,6 +332,12 @@ impl App {
             levels_white_dragging: false,
             levels_gamma_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             levels_gamma_dragging: false,
+            curve_shadows_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            curve_shadows_dragging: false,
+            curve_midtones_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            curve_midtones_dragging: false,
+            curve_highlights_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            curve_highlights_dragging: false,
             detail_sharpen_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             detail_sharpen_dragging: false,
             detail_denoise_slider_bounds: Rc::new(Cell::new(Bounds::default())),
@@ -1061,6 +1076,9 @@ impl App {
         self.levels_black_dragging = false;
         self.levels_white_dragging = false;
         self.levels_gamma_dragging = false;
+        self.curve_shadows_dragging = false;
+        self.curve_midtones_dragging = false;
+        self.curve_highlights_dragging = false;
         self.detail_sharpen_dragging = false;
         self.detail_denoise_dragging = false;
     }
@@ -1169,6 +1187,9 @@ impl App {
                 self.levels_black_dragging = false;
                 self.levels_white_dragging = false;
                 self.levels_gamma_dragging = false;
+                self.curve_shadows_dragging = false;
+                self.curve_midtones_dragging = false;
+                self.curve_highlights_dragging = false;
                 self.detail_sharpen_dragging = false;
                 self.detail_denoise_dragging = false;
                 self.crop_mode = false;
@@ -2147,6 +2168,263 @@ impl App {
         self.end_session_interaction();
     }
 
+    /// 把曲线参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
+    pub(crate) fn set_curve(&mut self, curve: Curve, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if session.params().curve == curve {
+                return;
+            }
+            match session.set_curve(curve) {
+                Ok(()) => Ok(session.render()),
+                Err(error) => Err(format!("曲线设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 重置曲线为默认参数并刷新预览；无变化时也刷新界面。
+    pub(crate) fn reset_curve(&mut self, cx: &mut Context<Self>) {
+        self.curve_shadows_dragging = false;
+        self.curve_midtones_dragging = false;
+        self.curve_highlights_dragging = false;
+        let outcome: std::result::Result<Option<ImageDocument>, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let changed = session.params().curve != Curve::default();
+            match session.set_curve(Curve::default()) {
+                Ok(()) if changed => Ok(Some(session.render())),
+                Ok(()) => Ok(None),
+                Err(error) => Err(format!("曲线设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(Some(rendered)) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                cx.notify();
+            }
+            Ok(None) => cx.notify(),
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn on_curve_shadows_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.curve_shadows_dragging = true;
+        self.begin_session_interaction();
+        let shadows = curve_bar::value_at_position(
+            self.curve_shadows_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_curve(
+            Curve {
+                shadows,
+                ..current.curve
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_curve_shadows_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.curve_shadows_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.curve_shadows_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let shadows = curve_bar::value_at_position(
+            self.curve_shadows_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_curve(
+            Curve {
+                shadows,
+                ..current.curve
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_curve_shadows_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.curve_shadows_dragging = false;
+        self.end_session_interaction();
+    }
+
+    pub(crate) fn on_curve_midtones_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.curve_midtones_dragging = true;
+        self.begin_session_interaction();
+        let midtones = curve_bar::value_at_position(
+            self.curve_midtones_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_curve(
+            Curve {
+                midtones,
+                ..current.curve
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_curve_midtones_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.curve_midtones_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.curve_midtones_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let midtones = curve_bar::value_at_position(
+            self.curve_midtones_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_curve(
+            Curve {
+                midtones,
+                ..current.curve
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_curve_midtones_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.curve_midtones_dragging = false;
+        self.end_session_interaction();
+    }
+
+    pub(crate) fn on_curve_highlights_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.curve_highlights_dragging = true;
+        self.begin_session_interaction();
+        let highlights = curve_bar::value_at_position(
+            self.curve_highlights_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_curve(
+            Curve {
+                highlights,
+                ..current.curve
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_curve_highlights_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.curve_highlights_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.curve_highlights_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let highlights = curve_bar::value_at_position(
+            self.curve_highlights_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_curve(
+            Curve {
+                highlights,
+                ..current.curve
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_curve_highlights_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.curve_highlights_dragging = false;
+        self.end_session_interaction();
+    }
+
     fn on_canvas_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let Some(image_size) = self.image_size() else {
             return;
@@ -2479,6 +2757,7 @@ impl Render for App {
                 params.tint,
                 params.filter,
                 params.levels,
+                params.curve,
                 params.detail,
                 palette,
                 self.exposure_slider_bounds.clone(),
@@ -2487,6 +2766,9 @@ impl Render for App {
                 self.levels_black_slider_bounds.clone(),
                 self.levels_white_slider_bounds.clone(),
                 self.levels_gamma_slider_bounds.clone(),
+                self.curve_shadows_slider_bounds.clone(),
+                self.curve_midtones_slider_bounds.clone(),
+                self.curve_highlights_slider_bounds.clone(),
                 self.detail_sharpen_slider_bounds.clone(),
                 self.detail_denoise_slider_bounds.clone(),
                 cx,
@@ -2515,6 +2797,9 @@ impl Render for App {
             .on_mouse_move(cx.listener(Self::on_levels_black_mouse_move))
             .on_mouse_move(cx.listener(Self::on_levels_white_mouse_move))
             .on_mouse_move(cx.listener(Self::on_levels_gamma_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_curve_shadows_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_curve_midtones_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_curve_highlights_mouse_move))
             .on_mouse_move(cx.listener(Self::on_detail_sharpen_mouse_move))
             .on_mouse_move(cx.listener(Self::on_detail_denoise_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_titlebar_mouse_up))
@@ -2525,6 +2810,9 @@ impl Render for App {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_levels_black_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_levels_white_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_levels_gamma_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_curve_shadows_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_curve_midtones_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_curve_highlights_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_detail_sharpen_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_detail_denoise_mouse_up))
             .child(title_bar::render(&title, palette, is_maximized, cx));

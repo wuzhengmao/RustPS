@@ -1,6 +1,7 @@
 //! Image editing engine: pure operations on an [`ImageDocument`].
 
 pub mod crop;
+pub mod curve;
 pub mod detail;
 pub mod exposure;
 pub mod filter;
@@ -11,6 +12,7 @@ pub mod session;
 pub mod white_balance;
 
 pub use crop::{Crop, Rotation};
+pub use curve::{Curve, apply_curve, build_curve_lut, validate_curve};
 pub use detail::{
     Detail, MAX_DENOISE_STRENGTH, MAX_SHARPEN_AMOUNT, apply_detail, validate_detail,
 };

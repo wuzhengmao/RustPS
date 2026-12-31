@@ -3,6 +3,7 @@
 use anyhow::Result;
 
 use super::crop::{Crop, Rotation, normalize_rotation, rotated_dimensions, validate_crop};
+use super::curve::{Curve, apply_curve, validate_curve};
 use super::detail::{Detail, apply_detail, validate_detail};
 use super::exposure::{Exposure, validate_ev};
 use super::filter::{FilterPreset, apply_filter};
@@ -29,6 +30,8 @@ pub struct EditParams {
     pub filter: FilterPreset,
     /// 色阶参数，默认 (0.0, 255.0, 1.0)。
     pub levels: Levels,
+    /// 曲线参数，默认 (64.0, 128.0, 192.0)。
+    pub curve: Curve,
     /// 细节参数（锐化与降噪），默认 (0.0, 0.0)。
     pub detail: Detail,
 }
@@ -43,6 +46,7 @@ impl Default for EditParams {
             tint: 0.0,
             filter: FilterPreset::None,
             levels: Levels::default(),
+            curve: Curve::default(),
             detail: Detail::default(),
         }
     }
@@ -224,6 +228,18 @@ impl EditSession {
         Ok(())
     }
 
+    /// 设置曲线参数：先校验，非法时返回错误且不改状态不记历史；值相同不记历史。
+    pub fn set_curve(&mut self, curve: Curve) -> std::result::Result<(), String> {
+        validate_curve(curve.shadows, curve.midtones, curve.highlights)?;
+        if self.params.curve == curve {
+            return Ok(());
+        }
+        let before = self.params;
+        self.params.curve = curve;
+        self.record_change(before);
+        Ok(())
+    }
+
     /// 设置细节参数：先校验，非法时返回错误且不改状态不记历史；值相同不记历史。
     pub fn set_detail(&mut self, detail: Detail) -> std::result::Result<(), String> {
         validate_detail(detail.sharpen_amount, detail.denoise_strength)?;
@@ -253,6 +269,9 @@ impl EditSession {
         let _ = WhiteBalance::new(self.params.temperature_k, self.params.tint).apply(&mut rendered);
         if !self.params.levels.is_identity() {
             rendered.pixels = apply_levels(&rendered.pixels, &self.params.levels);
+        }
+        if !self.params.curve.is_identity() {
+            rendered.pixels = apply_curve(&rendered.pixels, &self.params.curve);
         }
         if self.params.filter != FilterPreset::None {
             rendered.pixels = apply_filter(&rendered.pixels, self.params.filter);

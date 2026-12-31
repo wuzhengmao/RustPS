@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.0.16 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.0.17 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -128,7 +128,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 **MCP 工具与 LLM 对接（v0.0.6）**
 
-- **工具清单（固定名称，MCP 服务与应用内对话共用）**：`open_image(path)`、`save_image(path)`、`get_image_state()`、`adjust_exposure(ev)`、`rotate(degrees)`、`crop(x, y, width, height)`、`adjust_white_balance(temperature_k, tint?)`，共 7 个（v0.0.14 起新增 `apply_filter(preset)`，v0.0.15 起新增 `adjust_levels(black_point, white_point, gamma)`，共 9 个；v0.0.16 起新增 `adjust_detail(sharpen_amount, denoise_strength)`，共 10 个）。
+- **工具清单（固定名称，MCP 服务与应用内对话共用）**：`open_image(path)`、`save_image(path)`、`get_image_state()`、`adjust_exposure(ev)`、`rotate(degrees)`、`crop(x, y, width, height)`、`adjust_white_balance(temperature_k, tint?)`，共 7 个（v0.0.14 起新增 `apply_filter(preset)`，v0.0.15 起新增 `adjust_levels(black_point, white_point, gamma)`，共 9 个；v0.0.16 起新增 `adjust_detail(sharpen_amount, denoise_strength)`，共 10 个；v0.0.17 起新增 `adjust_curve(shadows, midtones, highlights)`，共 11 个）。
 - **绝对参数语义**：`adjust_exposure(ev)` 把曝光设为 `ev`（范围 -5..5，非有限或越界返回失败且不改参数）；`rotate(degrees)` 把旋转设为给定角度（规范化到 [0°,360°)，角度变化时清空裁剪，与界面一致）；`crop(x,y,width,height)` 在**当前显示图像**（旋转后、已有裁剪之后）的像素坐标中裁剪并叠加到已有裁剪之上（与界面「确认裁剪」等价）；`adjust_white_balance(temperature_k, tint)` 设为给定色温/色调（2000–50000K、-1..1，`tint` 缺省为 0）。任一调整失败都不修改当前参数。
 - **结果 JSON**：成功为 `{"ok": true, ...}`；失败为 `{"ok": false, "error": "可读中文原因"}` 且 MCP 层标记 `isError: true`。
   - 调整类：`{"ok": true, "before": <params>, "after": <params>}`
@@ -410,6 +410,24 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - **界面**：调整栏页签顺序 曝光 / 白平衡 / 滤镜 / 色阶 / 细节（id `adjust-tab-detail`）；细节页签为单行（高 48px）：「锐化」滑块（id `detail-sharpen-slider`，范围 0..3，步进 0.05，显示两位小数）、「降噪」滑块（id `detail-denoise-slider`，范围 0..1，步进 0.01，显示两位小数）、「重置」按钮（id `detail-reset`，恢复 0 / 0）。轨道宽 56px、数值宽 44px；拖动实时预览并在松开时合并为一条历史记录。
 
 
+### 2.18 曲线（v0.0.17）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-CURVE-01 | 曲线调整 | 色调曲线 5 个锚点（0 与 255 固定，暗部 64、中间调 128、高光 192 三点的输出值 0..255 可调） | P0 |
+| F-CURVE-02 | 手动交互 | 调整栏新增「曲线」页签：暗部/中间调/高光滑块与「重置」按钮，拖动实时预览 | P0 |
+| F-CURVE-03 | 状态与撤销 | 曲线属于编辑参数：可撤销/重做、随渲染结果保存，AI 可经 MCP 修改 | P0 |
+| F-CURVE-04 | MCP 工具 | 新增 `adjust_curve` 工具（`shadows`、`midtones`、`highlights`），返回 `before`/`after` | P0 |
+
+**曲线（v0.0.17）**
+
+- **参数与校验**：`shadows ∈ [0, 255]`、`midtones ∈ [0, 255]`、`highlights ∈ [0, 255]`，都为有限数；非有限数返回「曲线参数必须是有限数值」；`shadows` 越界返回「暗部点 {v} 超出允许范围 [0, 255]」；`midtones` 越界返回「中间调点 {v} 超出允许范围 [0, 255]」；`highlights` 越界返回「高光点 {v} 超出允许范围 [0, 255]」。
+- **像素映射**：用 256 项 LUT 对 R/G/B 三通道做同一映射（alpha 原样、尺寸不变）。锚点为 `(0, 0)`、`(64, shadows)`、`(128, midtones)`、`(192, highlights)`、`(255, 255)`；对每个输入 `x ∈ 0..=255`，找到所在锚点区间 `[x0, x1]`，按 `y = y0 + (y1 - y0) × (x - x0) / (x1 - x0)` 线性插值，四舍五入并钳制到 0..=255 得到 `lut[x]`。默认值 `(64, 128, 192)` 时 LUT 为恒等映射、结果逐字节不变。
+- **渲染顺序**：旋转 → 裁剪 → 曝光 → 白平衡 → 色阶 → 曲线 → 滤镜 → 降噪 → 锐化。
+- **参数与工具**：`params` JSON 增加 `"curve": {"shadows": f32, "midtones": f32, "highlights": f32}`（`get_image_state`、`before`/`after` 均包含）；`adjust_curve` 三个参数均为必填，缺字段/类型错按参数解析错误返回，校验失败返回「曲线调整失败：…」，未打开图片返回「尚未打开图片」。
+- **界面**：调整栏页签顺序 曝光 / 白平衡 / 滤镜 / 色阶 / 曲线 / 细节（id `adjust-tab-curve`）；曲线页签下调整栏高度 84px（两行），其余页签维持原高度。第一行：暗部滑块（id `curve-shadows-slider`，0..255 整数）、中间调滑块（id `curve-midtones-slider`）；第二行：高光滑块（id `curve-highlights-slider`）、「重置」按钮（id `curve-reset`，恢复 64 / 128 / 192）。滑块轨道宽 64px、数值宽 44px；拖动实时预览并在松开时合并为一条历史记录。
+
+
 
 ## 三、非功能需求
 
@@ -469,8 +487,9 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.0.13 | 撤销与重做（参数级历史、拖拽合并、快捷键与工具栏按钮） | 已完成 |
 | v0.0.14 | 滤镜预设（滤镜引擎、调整栏滤镜页签、apply_filter MCP 工具） | 已完成 |
 | v0.0.15 | 色阶（黑场/白场/伽马、自动色阶、调整栏色阶页签、adjust_levels 工具） | 已完成 |
-| v0.0.16 | 细节（降噪与锐化、调整栏细节页签、adjust_detail 工具） | 进行中 |
-| v0.1.0 | 曲线 + 更多预设与操作历史完善 | |
+| v0.0.16 | 细节（降噪与锐化、调整栏细节页签、adjust_detail 工具） | 已完成 |
+| v0.0.17 | 曲线（调整栏曲线页签、adjust_curve 工具） | 进行中 |
+| v0.1.0 | 更多预设与操作历史完善（v0.0.17 起曲线已完成） | |
 | v0.2.0 | AI 擦除/修复 + 智能抠图 + 操作历史完善 | |
 | v0.3.0 | 语义分割/分层 + 色调映射 + 批量操作 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

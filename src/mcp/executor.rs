@@ -10,13 +10,14 @@ use serde_json::{json, Value};
 
 use crate::engine::crop::rotated_dimensions;
 use crate::engine::{
-    Crop, Detail, EditParams, EditSession, FilterPreset, ImageDocument, Levels,
+    Crop, Curve, Detail, EditParams, EditSession, FilterPreset, ImageDocument, Levels,
 };
 use crate::mcp::tools::{
-    AdjustDetailParams, AdjustLevelsParams, ApplyFilterParams, CropParams, ExposureParams,
-    OpenImageParams, RotateParams, SaveImageParams, WhiteBalanceParams, TOOL_ADJUST_DETAIL,
-    TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_LEVELS, TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER,
-    TOOL_CROP, TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
+    AdjustCurveParams, AdjustDetailParams, AdjustLevelsParams, ApplyFilterParams, CropParams,
+    ExposureParams, OpenImageParams, RotateParams, SaveImageParams, WhiteBalanceParams,
+    TOOL_ADJUST_CURVE, TOOL_ADJUST_DETAIL, TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_LEVELS,
+    TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER, TOOL_CROP, TOOL_GET_IMAGE_STATE,
+    TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
 };
 
 /// MCP 服务与对话控制器共享的非破坏性编辑会话句柄。
@@ -53,6 +54,11 @@ fn params_json(params: EditParams) -> Value {
         "detail": {
             "sharpen_amount": params.detail.sharpen_amount,
             "denoise_strength": params.detail.denoise_strength,
+        },
+        "curve": {
+            "shadows": params.curve.shadows,
+            "midtones": params.curve.midtones,
+            "highlights": params.curve.highlights,
         },
     })
 }
@@ -101,6 +107,7 @@ pub fn execute_tool(session: &SharedSession, name: &str, arguments: &Value) -> V
         TOOL_APPLY_FILTER => execute_apply_filter(session, arguments),
         TOOL_ADJUST_LEVELS => execute_adjust_levels(session, arguments),
         TOOL_ADJUST_DETAIL => execute_adjust_detail(session, arguments),
+        TOOL_ADJUST_CURVE => execute_adjust_curve(session, arguments),
         other => error_result(format!("未知工具：{other}")),
     }
 }
@@ -376,6 +383,27 @@ fn execute_adjust_detail(session: &SharedSession, arguments: &Value) -> Value {
     let before = params_json(edit_session.params());
     if let Err(error) = edit_session.set_detail(detail) {
         return error_result(format!("细节调整失败：{error}"));
+    }
+    let after = params_json(edit_session.params());
+    before_after(before, after)
+}
+
+fn execute_adjust_curve(session: &SharedSession, arguments: &Value) -> Value {
+    let params: AdjustCurveParams = match parse_params(TOOL_ADJUST_CURVE, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let curve = match Curve::new(params.shadows, params.midtones, params.highlights) {
+        Ok(curve) => curve,
+        Err(error) => return error_result(format!("曲线调整失败：{error}")),
+    };
+    let before = params_json(edit_session.params());
+    if let Err(error) = edit_session.set_curve(curve) {
+        return error_result(format!("曲线调整失败：{error}"));
     }
     let after = params_json(edit_session.params());
     before_after(before, after)

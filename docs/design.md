@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.0.16 | 最后更新：2026-12-31
+> 版本：v0.0.17 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -101,6 +101,7 @@ main.rs
         ├── ui/filter_bar.rs (调整栏滤镜页签预设按钮，v0.0.14)
         ├── ui/levels_bar.rs (调整栏色阶页签滑块与映射，v0.0.15)
         ├── ui/detail_bar.rs (调整栏细节页签滑块与映射，v0.0.16)
+        ├── ui/curve_bar.rs (调整栏曲线页签滑块与映射，v0.0.17)
         ├── ui/chat.rs       (对话面板与 ChatState，v0.0.7)
         ├── ui/text_input.rs (文本输入组件：纯状态 TextInputState + GPUI 实体，支持输入法组合，v0.0.7)
         ├── ui/ai_settings.rs(AI 设置草稿/校验/密文/环境变量提示纯函数，v0.0.7)
@@ -118,6 +119,7 @@ main.rs
         │     ├── filter.rs  (滤镜预设纯函数，v0.0.14)
         │     ├── levels.rs  (色阶纯函数与自动色阶，v0.0.15)
         │     ├── detail.rs  (降噪与锐化纯函数，v0.0.16)
+        │     ├── curve.rs   (色调曲线 LUT 纯函数，v0.0.17)
         │     └── history.rs (撤销历史，v0.0.13)
         └── mcp/             (MCP 通信)
               ├── server.rs
@@ -215,9 +217,10 @@ struct CropParams {
 | `apply_filter` | `preset: string` | `before, after` | 把滤镜设为给定预设（v0.0.14，见 §3.13） |
 | `adjust_levels` | `black_point: float, white_point: float, gamma: float` | `before, after` | 设置色阶黑场/白场/伽马（v0.0.15，见 §3.14） |
 | `adjust_detail` | `sharpen_amount: float, denoise_strength: float` | `before, after` | 设置锐化与降噪强度（v0.0.16，见 §3.15） |
+| `adjust_curve` | `shadows: float, midtones: float, highlights: float` | `before, after` | 设置色调曲线三个锚点的输出值（v0.0.17，见 §3.16） |
 
 - 所有成功结果为 `{"ok": true, ...}`；失败为 `{"ok": false, "error": "可读中文原因"}` 且 MCP 层 `isError: true`。
-- `<params>`：`{"exposure_ev": f32, "rotation_degrees": f32, "crop": {"x","y","width","height"} | null, "temperature_k": f32, "tint": f32, "filter": "<id>", "levels": {"black_point": f32, "white_point": f32, "gamma": f32}, "detail": {"sharpen_amount": f32, "denoise_strength": f32}}`（`filter` 自 v0.0.14、`levels` 自 v0.0.15、`detail` 自 v0.0.16 增加）。
+- `<params>`：`{"exposure_ev": f32, "rotation_degrees": f32, "crop": {"x","y","width","height"} | null, "temperature_k": f32, "tint": f32, "filter": "<id>", "levels": {"black_point": f32, "white_point": f32, "gamma": f32}, "detail": {"sharpen_amount": f32, "denoise_strength": f32}, "curve": {"shadows": f32, "midtones": f32, "highlights": f32}}`（`filter` 自 v0.0.14、`levels` 自 v0.0.15、`detail` 自 v0.0.16、`curve` 自 v0.0.17 增加）。
 - `format` 取图片文件扩展名小写，未知时为 `"unknown"`；`image` 的宽高为当前渲染结果的尺寸。
 - 旧版此表中的 `crop_image`、`rotate_image`、`value`、`temperature` 等为草案命名，已由实际上线名称取代。
 
@@ -232,7 +235,7 @@ struct CropParams {
   - 调整类结果：`before` 为调用前 `params`，`after` 为调用成功后 `params`；失败时无 `after` 且参数未变。
 - **工具定义唯一来源**：工具注册表（名称、描述、参数 JSON schema、执行语义）同时供 MCP 服务注册与 LLM `tools` 请求使用。参数 schema 由既有参数结构（`ExposureParams`、`CropParams`、`RotateParams`、`WhiteBalanceParams` 及新增 `OpenImageParams`、`SaveImageParams`）经 `schemars` 生成；`get_image_state` 无参数（schema 为无属性对象）。
 - **结果编码**：工具结果内容为 JSON 文本（成功 `{"ok": true, ...}`、失败 `{"ok": false, "error": "..."}`）；失败时 MCP 结果标记 `isError: true`。浮点按 serde_json 默认序列化；`tint` 缺省为 `0.0`。
-- **`--mcp` 模式端到端**：测试以 `env!("CARGO_BIN_EXE_rustps")` 启动 `--mcp`，经 stdin/stdout 发送 newline-delimited JSON-RPC：`initialize` → `notifications/initialized` → `tools/list`（v0.0.16 起 10 个工具）→ `tools/call open_image` → `get_image_state` → `adjust_exposure(ev=1.0)` → `adjust_white_balance` → `save_image`（断言输出文件存在且尺寸正确）。所有测试不得访问外网。
+- **`--mcp` 模式端到端**：测试以 `env!("CARGO_BIN_EXE_rustps")` 启动 `--mcp`，经 stdin/stdout 发送 newline-delimited JSON-RPC：`initialize` → `notifications/initialized` → `tools/list`（v0.0.17 起 11 个工具）→ `tools/call open_image` → `get_image_state` → `adjust_exposure(ev=1.0)` → `adjust_white_balance` → `save_image`（断言输出文件存在且尺寸正确）。所有测试不得访问外网。
 
 ### 3.5 LLM 客户端与对话控制器（v0.0.6）
 
@@ -252,7 +255,7 @@ struct CropParams {
 - **测试要求（全部离线）**：
   - 假 HTTP 服务：`std::net::TcpListener` 绑定 `127.0.0.1:0` 返回脚本化响应，验证客户端请求方法/路径/鉴权头/请求体（含 `tools`、`tool_choice`、`messages` 中回传的 `tool` 结果）与解析（`tool_calls`、空 `content`、非 2xx、坏 JSON）。
   - 假模型/假工具驱动控制器：第一轮返回工具调用、第二轮返回文本 → 断言工具被调用一次、历史与最终文本正确；连续 9 轮工具调用 → 断言 8 次请求后停止并给出上限提示；未知工具/坏 JSON → 断言回传错误且继续。
-  - 工具定义一致性：MCP 服务工具名集合（v0.0.16 起 10 个）与 LLM `tools` 数组名称集合相等；每个参数 schema 为 `type: object`。
+  - 工具定义一致性：MCP 服务工具名集合（v0.0.17 起 11 个）与 LLM `tools` 数组名称集合相等；每个参数 schema 为 `type: object`。
 
 ---
 
@@ -277,7 +280,7 @@ struct CropParams {
   3. `insert`: 一条 `@deepseek-ai/dsh-mcp-client` 行：`{ serverName: "rustps", transport: "stdio", command: <rustps 可执行文件绝对路径>, args: ["--mcp"], failOnStartupError: true, startupTimeoutMs: 15000 }`。
 - **DSH 行为要点（探针实测，测试实现需遵守）**：
   - 对 `/v1/chat/completions` 的请求固定带 `stream: true`，假服务必须回 SSE：`Content-Type: text/event-stream`，正文为若干 `data: <chunk JSON>\n\n` 加结尾 `data: [DONE]\n\n`；chunk 形如 `{id, object:"chat.completion.chunk", created, model, choices:[{index:0, delta, finish_reason}]}`。工具调用轮：`delta: {role:"assistant", tool_calls:[{index:0, id, type:"function", function:{name, arguments (JSON 字符串)}}]}` 且 `finish_reason: "tool_calls"`；文本轮：`delta: {role:"assistant", content: "..."}` 且 `finish_reason: "stop"`。缺 `finish_reason` 时 DSH 报 `TRANSPORT: Stream ended without finish_reason`。
-  - MCP 工具以 `mcp__<serverName>__<toolName>` 暴露，RustPS 共 10 个（v0.0.16 起）。
+  - MCP 工具以 `mcp__<serverName>__<toolName>` 暴露，RustPS 共 11 个（v0.0.17 起）。
   - DSH 会额外发送 `tools` 为空的辅助请求（实测首次会话出现 `tools=0, messages=2`）：假服务对此返回普通文本（`finish_reason: "stop"`）且不推进工具脚本；脚本推进只看请求中 `role:"tool"` 消息的条数。
   - `headless` profile 禁用了 `credentials-local`，无法读本机凭据；自定义 provider 的 `apiKeyEnv` 指向测试进程设置的环境变量（如 `RUSTPS_DSH_E2E_KEY=test`），不依赖真实 API Key。
   - 会话隔离：`DSH_HOME=<临时目录>`，把真实 `~/.dsh/profiles`（及存在时的 `~/.dsh/skills`）以软链放入临时目录，会话写入 `<临时目录>/sessions`，不污染真实 DSH 数据。
@@ -600,6 +603,34 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - 宽度预算（最小窗口 1024px，预览列 644px）：页签 5 项 = 46+60+46+46+46 + 4×4 = 260px；左内边距 32px；页签与内容间距 12px；内容 = 28+56+44+12+28+56+44+12+46 = 326px；合计 630px ≤ 644px（测试 `detail_tab_fits_minimum_window` 断言）。
 - 拖动行为：与曝光/色阶滑块一致（按下记录交互起点、拖动写入并刷新、松开结束交互合并一条历史）。
 
+### 3.16 曲线（v0.0.17）
+
+- **引擎模块**（`src/engine/curve.rs`，纯函数、无 GPUI 依赖）：
+  - 常量：`pub const DEFAULT_SHADOWS: f32 = 64.0`、`pub const DEFAULT_MIDTONES: f32 = 128.0`、`pub const DEFAULT_HIGHLIGHTS: f32 = 192.0`、`pub const MIN_CURVE_VALUE: f32 = 0.0`、`pub const MAX_CURVE_VALUE: f32 = 255.0`
+  - `pub struct Curve { pub shadows: f32, pub midtones: f32, pub highlights: f32 }`（derive `Debug, Clone, Copy, PartialEq`），`Default` 为 `(64.0, 128.0, 192.0)`
+  - `Curve::new(shadows, midtones, highlights) -> Result<Self, String>`（调用 `validate_curve`）；`Curve::is_identity(&self) -> bool`（等于默认值）
+  - `pub fn validate_curve(shadows: f32, midtones: f32, highlights: f32) -> Result<(), String>`：非有限 → 「曲线参数必须是有限数值」；`shadows` 越界 → 「暗部点 {v} 超出允许范围 [0, 255]」；`midtones` 越界 → 「中间调点 {v} 超出允许范围 [0, 255]」；`highlights` 越界 → 「高光点 {v} 超出允许范围 [0, 255]」
+  - `pub fn build_curve_lut(curve: &Curve) -> [u8; 256]`：锚点 `[(0,0), (64,shadows), (128,midtones), (192,highlights), (255,255)]`；对每个输入 `x ∈ 0..=255` 找到所在区间 `[x0,x1]`，`y = y0 + (y1 - y0) * (x - x0) as f32 / (x1 - x0) as f32`，`round` 后钳制到 0..=255 即 `lut[x]`；默认曲线得到恒等 LUT（`lut[x] == x`）
+  - `pub fn apply_curve(image: &RgbaImage, curve: &Curve) -> RgbaImage`：对每个像素的 R/G/B 通道应用 `lut[v]`，alpha 原样，尺寸不变；`is_identity()` 时逐字节相同副本
+- **参数与会话**：`EditParams` 增加 `curve: Curve`（默认）；`EditSession::set_curve(&mut self, curve: Curve) -> Result<(), String>`（先 `validate_curve`；值相同直接 `Ok(())` 不记历史；否则经既有 `record_change` 记录历史后写入）；`render()` 顺序为 旋转 → 裁剪 → 曝光 → 白平衡 → 色阶 → **曲线** → 滤镜 → 降噪 → 锐化（即色阶之后、滤镜之前调用 `apply_curve`）；`params_json` 增加 `"curve": {"shadows": f32, "midtones": f32, "highlights": f32}`。
+- **MCP 工具**：`src/mcp/tools.rs` 增加 `TOOL_ADJUST_CURVE = "adjust_curve"` 与 `AdjustCurveParams { shadows: f32, midtones: f32, highlights: f32 }`（三个字段必填），`TOOL_NAMES` 扩为 11 个（追加在 `adjust_detail` 之后）；`execute_tool` 分发 `execute_adjust_curve`：未打开图片沿用既有 NO_IMAGE 错误，`parse_params` 失败沿用「参数解析失败：…」，校验/设置失败返回 `{"ok": false, "error": "曲线调整失败：{error}"}`，成功返回 `{"ok": true, "before": …, "after": …}`。
+- **系统提示**：`SYSTEM_PROMPT` 工具说明补充 `adjust_curve`（含范围 0–255）。
+- **界面**（`src/ui/curve_bar.rs` + `src/ui/adjust_bar.rs`）：
+  - `AdjustTab` 增加 `Curve` 变体；页签按钮 id `adjust-tab-curve`（文案「曲线」，排在「色阶」之后、「细节」之前）；`adjust_bar.rs` 增加 `pub const CURVE_BAR_HEIGHT: f32 = 84.0`；高度按 `if matches!(tab, AdjustTab::Levels | AdjustTab::Curve) { 84.0 } else { ADJUST_BAR_HEIGHT }` 选择（或等价）。
+  - `curve_bar.rs` 常量：`pub const CURVE_TRACK_WIDTH: f32 = 64.0`、`pub const CURVE_VALUE_WIDTH: f32 = 44.0`；纯映射函数 `fraction_from_curve_value(value: f32) -> f32`（`value / 255.0` 钳制 0..1）、`curve_value_from_fraction(fraction: f32) -> f32`（`(fraction.clamp(0,1) * 255.0).round()`）。
+  - `curve_bar::render(curve: Curve, palette: &'static Theme, shadows_bounds: Rc<Cell<Bounds<Pixels>>>, midtones_bounds: Rc<Cell<Bounds<Pixels>>>, highlights_bounds: Rc<Cell<Bounds<Pixels>>>, cx: &mut Context<App>) -> impl IntoElement + use<>`：两行（`flex_col` `gap_1`）——第一行「暗部」滑块 `curve-shadows-slider` + 数值（整数 `{:.0}`）+「中间调」滑块 `curve-midtones-slider` + 数值；第二行「高光」滑块 `curve-highlights-slider` + 数值 +「重置」按钮 `curve-reset`（调用 `App::reset_curve`）。滑块与按钮样式复用既有页签样式（轨道宽 `CURVE_TRACK_WIDTH`、数值宽 `CURVE_VALUE_WIDTH`）。
+  - `App` 新增字段：`curve_shadows_slider_bounds`、`curve_shadows_dragging`、`curve_midtones_slider_bounds`、`curve_midtones_dragging`、`curve_highlights_slider_bounds`、`curve_highlights_dragging`；回调 `on_curve_shadows_slider_mouse_down`/`on_curve_shadows_mouse_up`、`on_curve_midtones_slider_mouse_down`/`on_curve_midtones_mouse_up`、`on_curve_highlights_slider_mouse_down`/`on_curve_highlights_mouse_up`（与色阶滑块同模式：按下 `begin_interaction`、拖动实时写参数并渲染、松开 `end_interaction`）；`set_curve(curve, cx)`（写入会话并渲染，失败写 `status_message` 如 `曲线设置失败：{error}`）；`reset_curve(cx)`（恢复默认并渲染）；`render` 中调整栏调用传参并在 `on_mouse_up` 注册新回调。
+- **测试更新（由 lead 完成）**：`EXPECTED_TOOLS` 加入 `adjust_curve`（11 个），`tests/mcp_stdio_test.rs` 的期望工具名循环加入 `adjust_curve` 且 `names.len() >= 11`；CC 不得修改既有测试文件。
+
+### 4.13 曲线页签交互（v0.0.17）
+
+- 页签顺序：曝光、白平衡、滤镜、色阶、曲线、细节；页签 id `adjust-tab-curve`。
+- 内容两行（高 `CURVE_BAR_HEIGHT = 84.0`）：
+  - 第一行：「暗部」标签 + 滑块（`CURVE_TRACK_WIDTH = 64.0`）+ 数值（`CURVE_VALUE_WIDTH = 44.0`，整数）+「中间调」标签 + 滑块 + 数值。
+  - 第二行：「高光」标签 + 滑块 + 数值 +「重置」按钮。
+- 宽度预算（最小窗口 1024px，预览列 644px）：页签 6 项 = 46+60+46+46+46+46 + 5×4 = 310px；左内边距 32px；页签与内容间距 12px；内容第一行 = 28+64+44+12+28+64+44 = 284px；合计 638px ≤ 644px（测试 `curve_tab_fits_minimum_window` 断言）。
+- 拖动行为：与色阶滑块一致（按下记录交互起点、拖动写入并刷新、松开结束交互合并一条历史）。
+
 
 ## 五、技术决策记录
 
@@ -654,7 +685,11 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 上下文裁剪 | 每次请求前 `trim_history` 以 24,000 字符为预算保留最新后缀，切点对齐 User 消息边界 | 不孤立的 Tool / Assistant 消息，保证 OpenAI 兼容接口接受的消息序列合法 |
 | 取消回滚与裁剪兼容 | 取消时从历史末尾弹出到本轮 User 消息为止，而非按旧下标截断 | 裁剪可能丢掉旧消息使下标失效；按内容回滚更稳健 |
 | 技能加载方式 | 系统提示只列 id 与描述，正文由 `use_skill` 工具按需读取（参考 dbx skill_tools 的按需技能模式） | 技能正文不占系统提示常驻上下文；技能较多时仍可控 |
-| 技能工具注入条件 | 仅当控制器有技能时在工具列表追加 `use_skill`，默认仍为基础 MCP 工具（v0.0.16 起 10 个） | 既有工具数量断言与 MCP 协议保持不变；无技能时零开销 |
+| 技能工具注入条件 | 仅当控制器有技能时在工具列表追加 `use_skill`，默认仍为基础 MCP 工具（v0.0.17 起 11 个） | 既有工具数量断言与 MCP 协议保持不变；无技能时零开销 |
+| 曲线参数模型 | 5 锚点（0/64/128/192/255），三个内点输出值 0..255 可调 | 保持 `EditParams: Copy`，UI 用滑块即可完成曲线调整，可离线精确断言 |
+| 曲线插值 | 锚点间分段线性插值生成 256 项 LUT | 简单、确定、恒等时逐字节不变，性能好 |
+| 曲线在色阶之后、滤镜之前 | 渲染顺序 …色阶→曲线→滤镜→降噪→锐化 | 色阶先拉伸动态范围再由曲线塑形，滤镜/细节作用在最终色调上 |
+| 曲线页签两行 84px | 轨道 64px、数值 44px、重置按钮 | 6 个页签下仍满足最小窗口宽度预算 |
 | 降噪算法 | 3×3 邻域均值按强度混合 | 实现简单、确定性好、可离线断言，不引入第三方依赖 |
 | 锐化算法 | 基于 3×3 邻域均值的反锐化掩膜（USM） | 常见直观，强度 0 为精确恒等 |
 | 细节在滤镜之后 | 渲染顺序 旋转→裁剪→曝光→白平衡→色阶→滤镜→降噪→锐化 | 降噪/锐化作用在最终成像上，避免被色阶/滤镜放大 |

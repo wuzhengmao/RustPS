@@ -29,9 +29,11 @@ pub const TOOL_APPLY_FILTER: &str = "apply_filter";
 pub const TOOL_ADJUST_LEVELS: &str = "adjust_levels";
 /// 工具 `adjust_detail` 的名称。
 pub const TOOL_ADJUST_DETAIL: &str = "adjust_detail";
+/// 工具 `adjust_curve` 的名称。
+pub const TOOL_ADJUST_CURVE: &str = "adjust_curve";
 
-/// 固定的 10 个工具名称（顺序与需求文档工具表一致）。
-pub const TOOL_NAMES: [&str; 10] = [
+/// 固定的 11 个工具名称（顺序与需求文档工具表一致）。
+pub const TOOL_NAMES: [&str; 11] = [
     TOOL_OPEN_IMAGE,
     TOOL_SAVE_IMAGE,
     TOOL_GET_IMAGE_STATE,
@@ -42,6 +44,7 @@ pub const TOOL_NAMES: [&str; 10] = [
     TOOL_APPLY_FILTER,
     TOOL_ADJUST_LEVELS,
     TOOL_ADJUST_DETAIL,
+    TOOL_ADJUST_CURVE,
 ];
 
 /// Parameters for the `adjust_exposure` tool.
@@ -132,6 +135,17 @@ pub struct AdjustDetailParams {
     pub denoise_strength: f32,
 }
 
+/// Parameters for the `adjust_curve` tool.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AdjustCurveParams {
+    /// 暗部点输出值，范围 0 到 255。
+    pub shadows: f32,
+    /// 中间调点输出值，范围 0 到 255。
+    pub midtones: f32,
+    /// 高光点输出值，范围 0 到 255。
+    pub highlights: f32,
+}
+
 /// Parameters for the `open_image` tool.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct OpenImageParams {
@@ -172,7 +186,7 @@ fn empty_object_schema() -> Value {
     })
 }
 
-/// 工具注册表：10 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
+/// 工具注册表：11 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
 pub fn tool_definitions() -> &'static [ToolDefinition] {
     static DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
     DEFINITIONS.get_or_init(|| {
@@ -226,6 +240,11 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
                 name: TOOL_ADJUST_DETAIL,
                 description: "同时设置细节的锐化强度（0–3）与降噪强度（0–1），两个参数均为必填的绝对参数。",
                 parameters: schema_for::<AdjustDetailParams>(),
+            },
+            ToolDefinition {
+                name: TOOL_ADJUST_CURVE,
+                description: "同时设置曲线三个锚点的输出值（0-255）：暗部（输入 64）、中间调（输入 128）与高光（输入 192），三个参数均为必填的绝对参数。",
+                parameters: schema_for::<AdjustCurveParams>(),
             },
         ]
     })
