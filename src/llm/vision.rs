@@ -53,6 +53,27 @@ pub fn preview_base64(document: &ImageDocument) -> Result<(String, u32, u32), St
     Ok((encoded, width, height))
 }
 
+/// 本轮发送了图片且失败源于模型响应时，给出可操作的补充提示。
+pub fn failure_hint(error: &str, sent_image: bool) -> Option<String> {
+    if !sent_image {
+        return None;
+    }
+    if error.starts_with("LLM 网络请求失败") || error.starts_with("读取 LLM 响应失败") {
+        return None;
+    }
+    if error.starts_with("LLM 请求失败")
+        || error.starts_with("LLM 流式响应错误")
+        || error.contains("SSE")
+        || error.contains("流式响应")
+    {
+        return Some(
+            "（本轮包含图片上下文；若该模型不支持图片输入，请在模型档案中关闭「支持视觉」后重试）"
+                .to_string(),
+        );
+    }
+    None
+}
+
 /// 返回缩略 JPEG 的 data URL。
 pub fn preview_data_url(document: &ImageDocument) -> Result<String, String> {
     let (encoded, _, _) = preview_base64(document)?;

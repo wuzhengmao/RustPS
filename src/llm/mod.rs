@@ -32,6 +32,6 @@ pub use skills::{
     parse_skill, skill_tool_definitions, skills_dir, skills_index_prompt,
 };
 pub use vision::{
-    PREVIEW_JPEG_QUALITY, PREVIEW_MAX_EDGE, PREVIEW_MEDIA_TYPE, preview_base64, preview_data_url,
-    preview_jpeg,
+    PREVIEW_JPEG_QUALITY, PREVIEW_MAX_EDGE, PREVIEW_MEDIA_TYPE, failure_hint, preview_base64,
+    preview_data_url, preview_jpeg,
 };

@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.3 | 最后更新：2026-12-31
+> 版本：v0.2.4 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -911,6 +911,23 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **拖动**：四个滑块按下设置 dragging 并 `begin_session_interaction`，移动更新对应参数（`..current.beauty` 保留其它字段），松开或 `!event.dragging()` 时 `end_session_interaction`；历史合并规则同其它滑块。
 - **按钮**：一键美颜把四参数设为预设值并记一条历史，状态提示「已套用一键美颜」；重置归零并记一条历史，状态提示「已重置美颜」。
 
+### 3.28 流式健壮性与任务栏图标修复（v0.2.4）
+
+- **图标资源**（`assets/app.rc`）：内容改为单行 `1 ICON "icon.ico"`（图标组以数字 ID 1 命名）。依据：`gpui_platform_windows` 在创建窗口时调用 `load_icon()` → `LoadImageW(模块, MAKEINTRESOURCE(1), IMAGE_ICON, LR_DEFAULTSIZE | LR_SHARED)`，把结果写入窗口类 `WNDCLASS::hIcon`；字符串命名（`IDI_APP_ICON`）无法被该调用取到，`unwrap_or_default()` 后任务栏/标题栏回退系统默认图标。`build.rs`、`assets/icon.ico`、`tools/gen_icon.py`、`src/ui/app_icon.rs` 与 `src/main.rs` 的 `WindowOptions.icon` 不改。
+- **SSE 帧分类**（`src/llm/client.rs` 的 `SseAccumulator::push_line`）：解析出 `value: Value` 后按下列顺序处理，注释用简体中文说明每类帧的来源。
+  1. `value` 为对象且 `value.get("error").is_some()` → `Err(format!("LLM 流式响应错误：{summary}"))`；`summary` 依次尝试 `error.message`（字符串）、`error` 本身为字符串、否则整个载荷，截断到 200 字符（按 `chars()` 截断，超出补 `…`）。
+  2. `value.get("choices")` 为 `null`，或为数组且长度 0 → `return Ok(())`（控制帧：usage-only 或网关保活帧），不置 `saw_choice`、不调用 `on_delta`。
+  3. `value` 不含 `choices` 键，或 `choices` 为非空数组但首项不是对象 → `Err("SSE 响应缺少 choices[0]")`。
+  4. 其余逻辑（`finish_reason`、`delta.content`、`delta.tool_calls` 按 `index` 合并、`saw_choice = true`）保持不变；`[DONE]`、非法 JSON、`finish()` 的「流式响应为空」亦不变。
+  5. 非流式的 `parse_chat_response` 保持原有严格校验（响应缺 `choices[0]` 仍报「LLM 响应缺少 choices[0]」），只放宽流式路径。
+- **图片失败提示**（`src/llm/vision.rs`）：新增 `pub fn failure_hint(error: &str, sent_image: bool) -> Option<String>`（纯函数、无 IO）：
+  - `!sent_image` → `None`；
+  - 错误以「LLM 网络请求失败」或「读取 LLM 响应失败」开头 → `None`；
+  - 错误以「LLM 请求失败」「LLM 流式响应错误」开头，或包含「SSE」「流式响应」 → `Some("（本轮包含图片上下文；若该模型不支持图片输入，请在模型档案中关闭「支持视觉」后重试）")`；
+  - 其它错误 → `None`。
+  在 `src/llm/mod.rs` 的 `pub use vision::{…}` 列表里导出该函数。`src/app.rs` 在后台任务里记录 `let sent_image = image_url.is_some();`，对 `send_stream_with_image` 的 `Err(error)` 做 `map_err`：提示存在时返回 `format!("{error}{hint}")`，否则原样返回（`finish_chat` 与 UI 不改语义）。
+- **测试更新（由 lead 完成）**：`tests/llm_stream_test.rs::sse_accumulator_reports_malformed_chunk` 中 `data: {"choices":[]}` 的 `expect_err("空 choices 应报错")` 改为断言该帧被忽略（`expect` 成功、回调未收到增量、随后 `finish()` 仍报「流式响应为空」）；其余断言不变。CC 不得修改既有测试文件。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -1035,6 +1052,10 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 美颜在流水线中的位置 | 细节之后、抠图之前 | 肤质修整在全局色调与锐化降噪之后、背景透明化之前 |
 | 页签内边距收紧 | `tab_button` 内边距 4px→2px（`px_0p5()`），10 个页签总宽 390px | 容纳第 10 个「美颜」页签后仍满足 644px 最小窗口宽度预算（总计 642px） |
 | 美颜页签布局 | 三行 112px 两列：磨皮/美白、肤色/祛斑、一键美颜/重置；轨道 28px 数值 36px | 与区域页签同高保持调整栏稳定；一屏展示全部四个参数与预设入口 |
+| 图标组资源用数字 ID 1 | `assets/app.rc` 写 `1 ICON "icon.ico"` | GPUI Windows 平台用 `MAKEINTRESOURCE(1)` 加载图标并写入窗口类 `hIcon`，命名资源取不到，任务栏会回退默认图标 |
+| SSE 控制帧忽略而非报错 | `choices` 为空数组或 `null` 的帧直接跳过 | OpenAI 兼容网关普遍在流尾发 usage-only 帧；按错误处理会中断本已成功的流 |
+| 流式 `error` 载荷透传 | 载荷含 `error` 时报「LLM 流式响应错误：{摘要}」（截断 200 字符） | 服务端以 200 + 错误帧返回时（如不支持图片输入）用户能看到真实原因而不是解析错误 |
+| 图片失败提示只做文案追加 | `vision::failure_hint` 纯函数 + `app.rs` 对错误 `map_err` | 不改动控制流与历史、可离线单测；网络类错误不误导为视觉问题 |
 
 ---
 

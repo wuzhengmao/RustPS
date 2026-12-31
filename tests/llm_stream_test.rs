@@ -249,11 +249,20 @@ fn sse_accumulator_reports_malformed_chunk() {
         .expect_err("缺少 choices 应报错");
     assert!(error.contains("choices[0]"), "{error}");
 
+    // v0.2.4 起：`choices` 为空数组的帧（usage/保活控制帧）应被忽略而不是中断整条流。
     let mut accumulator = SseAccumulator::new();
-    let error = accumulator
+    accumulator
         .push_line("data: {\"choices\":[]}", &mut on_delta)
-        .expect_err("空 choices 应报错");
-    assert!(error.contains("choices[0]"), "{error}");
+        .expect("空 choices 控制帧应被忽略");
+    let error = accumulator
+        .finish()
+        .expect_err("仅有控制帧时仍是空流");
+    assert!(error.contains("流式响应为空"), "{error}");
+
+    let mut accumulator = SseAccumulator::new();
+    accumulator
+        .push_line("data: {\"choices\":null}", &mut on_delta)
+        .expect("choices 为 null 的控制帧应被忽略");
 }
 
 #[test]

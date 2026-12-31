@@ -417,8 +417,26 @@ impl SseAccumulator {
         }
         let value: Value = serde_json::from_str(payload)
             .map_err(|error| format!("SSE 行不是合法 JSON：{error}"))?;
-        let choice = value
-            .get("choices")
+        // 服务端错误帧：部分网关以 200 + `data: {"error":{...}}` 返回真实错误。
+        if let Some(error) = value.get("error") {
+            let summary = error
+                .get("message")
+                .and_then(Value::as_str)
+                .or_else(|| error.as_str())
+                .unwrap_or(payload);
+            return Err(format!(
+                "LLM 流式响应错误：{}",
+                truncate_snippet(summary, 200)
+            ));
+        }
+        // 用量/保活控制帧：usage-only 帧的 `choices` 为空数组，部分网关保活帧为 `null`。
+        let choices_value = value.get("choices");
+        if matches!(choices_value, Some(Value::Null))
+            || matches!(choices_value, Some(Value::Array(items)) if items.is_empty())
+        {
+            return Ok(());
+        }
+        let choice = choices_value
             .and_then(Value::as_array)
             .and_then(|choices| choices.first())
             .filter(|choice| choice.is_object())

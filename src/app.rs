@@ -937,14 +937,20 @@ impl App {
                     let mut guard = controller
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let outcome = guard.send_stream_with_image(
-                        &text,
-                        image_url.as_deref(),
-                        &mut |delta| {
-                            let _ = tx.send(ChatStreamEvent::Delta(delta.to_string()));
-                        },
-                        &|| cancel.load(Ordering::SeqCst),
-                    );
+                    let sent_image = image_url.is_some();
+                    let outcome = guard
+                        .send_stream_with_image(
+                            &text,
+                            image_url.as_deref(),
+                            &mut |delta| {
+                                let _ = tx.send(ChatStreamEvent::Delta(delta.to_string()));
+                            },
+                            &|| cancel.load(Ordering::SeqCst),
+                        )
+                        .map_err(|error| match vision::failure_hint(&error, sent_image) {
+                            Some(hint) => format!("{error}{hint}"),
+                            None => error,
+                        });
                     let steps = guard.steps().to_vec();
                     let _ = tx.send(ChatStreamEvent::Done(outcome.map(|text| (text, steps))));
                 })

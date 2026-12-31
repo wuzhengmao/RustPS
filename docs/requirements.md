@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.3 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.2.4 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -229,7 +229,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 **流式调用与取消（v0.0.10）**
 
-- **SSE 解析**：`sse_data_payload(line)` 识别 `data:` 行（去行尾空白后以 `data:` 开头，返回 trim 后的载荷）；注释行、`event:`、`id:`、空行忽略。载荷为 `[DONE]` 时标记流结束；其它载荷必须是合法 JSON 且含 `choices[0]`，否则返回明确中文错误（「SSE 行不是合法 JSON：…」「SSE 响应缺少 choices[0]」）。`choices[0].delta.content` 非空时作为文本增量追加并回调；`choices[0].delta.tool_calls` 按 `index` 合并 `id`、`function.name`、`function.arguments` 分片；流结束未解析到任何 choices 时报「流式响应为空」。
+- **SSE 解析**：`sse_data_payload(line)` 识别 `data:` 行（去行尾空白后以 `data:` 开头，返回 trim 后的载荷）；注释行、`event:`、`id:`、空行忽略。载荷为 `[DONE]` 时标记流结束；其它载荷必须是合法 JSON：载荷含 `error` 时透传为「LLM 流式响应错误：…」（v0.2.4 起，见 §2.30）；`choices` 为空数组或为 `null` 时视为用量/保活控制帧，忽略并继续；`choices` 缺失或首项不是对象时报「SSE 响应缺少 choices[0]」。`choices[0].delta.content` 非空时作为文本增量追加并回调；`choices[0].delta.tool_calls` 按 `index` 合并 `id`、`function.name`、`function.arguments` 分片；流结束未解析到任何 choices 时报「流式响应为空」。
 - **流式请求**：`chat_completion_stream(config, messages, tools, on_delta, should_cancel)` 与 `chat_completion` 相同的请求与错误文案，请求体增加 `"stream": true`；用 `response.into_reader()` 逐行读取并喂给解析器；每行前后检查 `should_cancel()`，为真立即返回「已取消生成」并停止读取。
 - **模型接口兼容**：`ChatModel::complete_stream(...)` 默认检查取消后调用 `complete`（`on_delta` 忽略），因此既有只实现 `complete` 的测试假模型无需改动。
 - **控制器**：`send_stream(user_text, on_delta, should_cancel)` 在未配置、请求前、响应返回后、每个工具执行前检查取消；取消时 `history.truncate(turn_start)` 并清空 `steps`，不写出半截 assistant 消息；`send` 等价于无回调、永不取消的 `send_stream`。
@@ -617,7 +617,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 - **设计**：圆角方形底（深蓝→青蓝渐变），中心为白色相片轮廓（山形与太阳）与右上角四角星（代表 AI）；矢量源 `assets/icon.svg`；PNG/ICO 由 `tools/gen_icon.py`（仅 Python 标准库）生成并提交入库；图标在 16px 下仍可辨识主体。
 - **加载与显示**：新增 `src/ui/app_icon.rs` 内嵌 PNG（`include_bytes!("../../assets/icon.png")`），提供 `app_icon_rgba()`、`window_icon()` 与标题栏渲染；标题栏在标题文字左侧显示 18×18 图标（不拦截点击、不改变既有按钮 id 与顺序）；主窗口 `WindowOptions.icon` 设为解码后的 RGBA 图像。
-- **Windows 资源**：新增 `build.rs`，仅当目标为 Windows 且能找到 windres（优先 `WINDRES` 环境变量，其次 `x86_64-w64-mingw32-windres`，再次 `windres`）时，把 `assets/app.rc`（引用 `icon.ico`）编译为目标文件并以 `cargo:rustc-link-arg-bins` 链接；找不到工具链时输出 `cargo:warning` 跳过、不阻断构建；非 Windows 目标不做任何事。
+- **Windows 资源**：新增 `build.rs`，仅当目标为 Windows 且能找到 windres（优先 `WINDRES` 环境变量，其次 `x86_64-w64-mingw32-windres`，再次 `windres`）时，把 `assets/app.rc`（引用 `icon.ico`，且图标组必须声明为数字 ID 1，见 §2.30）编译为目标文件并以 `cargo:rustc-link-arg-bins` 链接；找不到工具链时输出 `cargo:warning` 跳过、不阻断构建；非 Windows 目标不做任何事。
 
 ### 2.27 区域蒙版与分层（v0.2.1）
 
@@ -698,6 +698,27 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - **界面**：调整栏新增第 10 个页签「美颜」（id `adjust-tab-beauty`），三行两列布局、高 112px。第 1 行：磨皮滑块组（`beauty-smooth-slider` / `beauty-smooth-value`）与美白滑块组（`beauty-whiten-slider` / `beauty-whiten-value`）；第 2 行：肤色滑块组（`beauty-tone-slider` / `beauty-tone-value`）与祛斑滑块组（`beauty-blemish-slider` / `beauty-blemish-value`）；第 3 行：「一键美颜」按钮（id `beauty-preset`）与「重置」按钮（id `beauty-reset`）。滑块拖动实时预览并合并为一条历史；数值显示：磨皮/美白/祛斑两位小数（`0.00`），肤色带符号两位小数（`0.00`/`+0.50`/`-0.25`）。为容纳 10 个页签，页签按钮水平内边距由 4px 收紧到 2px；最小窗口宽度预算：页签 `9×34 + 48 + 9×4 = 390`，内容 `2×(28 + 4 + 28 + 4 + 36) + 8 = 208`，总宽 `32 + 390 + 12 + 208 = 642 ≤ 644`。
 - **一键美颜**：点击后把四个参数设为预设值（0.50、0.30、+0.10、0.40）并记一条历史；状态提示「已套用一键美颜」；重置把四个参数归零并记一条历史。
 
+### 2.30 流式健壮性与任务栏图标修复（v0.2.4）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-FIX-01 | SSE 帧容错 | 忽略不含增量的控制帧（`choices` 为空数组或为 `null`，如 usage/保活帧），不再中断整条流 | P0 |
+| F-FIX-02 | 服务端错误透传 | 流式载荷含 `error` 时报「LLM 流式响应错误：{摘要}」，不再误报「SSE 响应缺少 choices[0]」 | P0 |
+| F-FIX-03 | 图片上下文失败提示 | 本轮附带图片上下文且失败源于模型响应时，提示可在模型档案中关闭「支持视觉」后重试 | P1 |
+| F-FIX-04 | 任务栏图标 | Windows 图标资源改用数字 ID 1，使 GPUI 能加载并写入窗口类，任务栏与标题栏显示应用图标 | P0 |
+
+**修复细则（v0.2.4）**
+
+- **SSE 帧分类**（`src/llm/client.rs` 的 `SseAccumulator::push_line`）：
+  1. `data:` 载荷不是合法 JSON → 「SSE 行不是合法 JSON：{error}」（不变）。
+  2. 载荷为对象且含 `error` 字段 → 立即返回错误「LLM 流式响应错误：{摘要}」；摘要依次取 `error.message`（字符串）、`error` 本身为字符串时的该字符串，否则为截断到 200 字符的原始载荷片段。
+  3. `choices` 是空数组，或 `choices` 为 `null` → 视为用量/保活控制帧：忽略该帧、返回成功、不计入「已出现 choices」、不触发增量回调。
+  4. 载荷不含 `choices` 键，或 `choices` 为非空数组但首项不是对象 → 报错「SSE 响应缺少 choices[0]」（保留既有文案便于诊断）。
+  5. `[DONE]`、`choices[0].finish_reason`、`choices[0].delta.content`、`choices[0].delta.tool_calls` 合并逻辑不变；整条流未出现任何有效 choice 时 `finish()` 仍报「流式响应为空」。
+- **图片失败提示**（`src/llm/vision.rs` 新增纯函数 `pub fn failure_hint(error: &str, sent_image: bool) -> Option<String>`）：`sent_image` 为假返回 `None`；错误文案以「LLM 请求失败」或「LLM 流式响应错误」开头，或包含「SSE」「流式响应」时返回 `Some("（本轮包含图片上下文；若该模型不支持图片输入，请在模型档案中关闭「支持视觉」后重试）")`；网络类错误（以「LLM 网络请求失败」「读取 LLM 响应失败」开头）返回 `None`。`src/app.rs` 在展示对话失败消息时把该提示追加到错误文本末尾（仅本轮实际发送了图片时）。
+- **任务栏图标**：GPUI 的 Windows 平台创建窗口时用 `LoadImageW(模块, MAKEINTRESOURCE(1), IMAGE_ICON, …)` 读取可执行文件资源里的图标，并写入窗口类 `hIcon`（任务栏与标题栏图标来源），因此图标组资源**必须以数字 ID 1 命名**。修复方式：`assets/app.rc` 由 `IDI_APP_ICON ICON "icon.ico"` 改为 `1 ICON "icon.ico"`；`build.rs`、`assets/icon.ico`、`src/ui/app_icon.rs` 与 `WindowOptions.icon` 设置均保持不变。
+- **验收**：Windows 交叉编译产物用 `x86_64-w64-mingw32-objdump -p rustps.exe` 查看 `.rsrc` 资源目录，类型 14（RT_GROUP_ICON）下应出现 `Entry: ID: 0x000001`（而不是仅有字符串名 `IDI_APP_ICON`）；用真实模型对话不再出现「SSE 响应缺少 choices[0]」，若服务端返回错误则显示服务端错误摘要。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -767,10 +788,11 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.0 | 色调映射、输入框剪贴板与选区、应用图标 | 已完成 |
 | v0.2.1 | 语义分割/分层基础（区域蒙版图层、局部调整、工具条选区模式、adjust_region 工具） | 已完成 |
 | v0.2.2 | 人脸定位与美颜基础设施（本机 ONNX 推理、人脸检测/关键点、人像/皮肤蒙版、detect_faces 工具） | 已完成 |
-| v0.2.3 | 肤质美颜（磨皮、美白、肤色、祛斑祛痘、一键美颜） | 进行中 |
-| v0.2.4 | 脸型五官（液化变形与手动推拉笔） | |
-| v0.2.5 | 美体（瘦身/瘦腰/瘦腿/长腿等） | |
-| v0.2.6 | 妆容与立体、背景虚化 | |
-| v0.2.7 | 美颜配方与一键套用 | |
+| v0.2.3 | 肤质美颜（磨皮、美白、肤色、祛斑祛痘、一键美颜） | 已完成 |
+| v0.2.4 | 修复：SSE 流式帧容错与服务端错误透传、Windows 任务栏图标资源 ID | 进行中 |
+| v0.2.5 | 脸型五官（液化变形与手动推拉笔） | |
+| v0.2.6 | 美体（瘦身/瘦腰/瘦腿/长腿等） | |
+| v0.2.7 | 妆容与立体、背景虚化 | |
+| v0.2.8 | 美颜配方与一键套用 | |
 | v0.3.0 | 批量操作与收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |
