@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.0.15 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.0.16 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -128,7 +128,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 **MCP 工具与 LLM 对接（v0.0.6）**
 
-- **工具清单（固定名称，MCP 服务与应用内对话共用）**：`open_image(path)`、`save_image(path)`、`get_image_state()`、`adjust_exposure(ev)`、`rotate(degrees)`、`crop(x, y, width, height)`、`adjust_white_balance(temperature_k, tint?)`，共 7 个（v0.0.14 起新增 `apply_filter(preset)`，v0.0.15 起新增 `adjust_levels(black_point, white_point, gamma)`，共 9 个）。
+- **工具清单（固定名称，MCP 服务与应用内对话共用）**：`open_image(path)`、`save_image(path)`、`get_image_state()`、`adjust_exposure(ev)`、`rotate(degrees)`、`crop(x, y, width, height)`、`adjust_white_balance(temperature_k, tint?)`，共 7 个（v0.0.14 起新增 `apply_filter(preset)`，v0.0.15 起新增 `adjust_levels(black_point, white_point, gamma)`，共 9 个；v0.0.16 起新增 `adjust_detail(sharpen_amount, denoise_strength)`，共 10 个）。
 - **绝对参数语义**：`adjust_exposure(ev)` 把曝光设为 `ev`（范围 -5..5，非有限或越界返回失败且不改参数）；`rotate(degrees)` 把旋转设为给定角度（规范化到 [0°,360°)，角度变化时清空裁剪，与界面一致）；`crop(x,y,width,height)` 在**当前显示图像**（旋转后、已有裁剪之后）的像素坐标中裁剪并叠加到已有裁剪之上（与界面「确认裁剪」等价）；`adjust_white_balance(temperature_k, tint)` 设为给定色温/色调（2000–50000K、-1..1，`tint` 缺省为 0）。任一调整失败都不修改当前参数。
 - **结果 JSON**：成功为 `{"ok": true, ...}`；失败为 `{"ok": false, "error": "可读中文原因"}` 且 MCP 层标记 `isError: true`。
   - 调整类：`{"ok": true, "before": <params>, "after": <params>}`
@@ -388,6 +388,28 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - **参数与工具**：`params` JSON 增加 `"levels": {"black_point": f32, "white_point": f32, "gamma": f32}`（`get_image_state`、`before`/`after` 均包含）；`adjust_levels` 三个参数均为必填，缺字段/类型错按参数解析错误返回，校验失败返回「色阶调整失败：…」，未打开图片返回「尚未打开图片」。
 - **界面**：调整栏页签顺序 曝光 / 白平衡 / 滤镜 / 色阶（id `adjust-tab-levels`）；色阶页签下调整栏高度 84px（两行），其余页签维持 48px。第一行：黑场滑块（id `levels-black-slider`，显示 0..254 整数）、白场滑块（id `levels-white-slider`）；第二行：伽马滑块（id `levels-gamma-slider`，显示两位小数）、「自动」（id `levels-auto`）、「重置」（id `levels-reset`，恢复 0 / 255 / 1.0）。滑块轨道宽 64px、数值宽 44px；拖动实时预览并在松开时合并为一条历史记录。
 
+### 2.17 细节（降噪与锐化）（v0.0.16）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-DETAIL-01 | 降噪 | 降噪强度 0..1，3×3 邻域均值按强度混合平滑 | P0 |
+| F-DETAIL-02 | 锐化 | 锐化强度 0..3，基于 3×3 邻域均值的反锐化掩膜（USM） | P0 |
+| F-DETAIL-03 | 手动交互 | 调整栏新增「细节」页签：锐化/降噪滑块与「重置」按钮，拖动实时预览 | P0 |
+| F-DETAIL-04 | 状态与撤销 | 细节属于编辑参数：可撤销/重做、随渲染结果保存，AI 可经 MCP 工具修改 | P0 |
+| F-DETAIL-05 | MCP 工具 | 新增 `adjust_detail` 工具（`sharpen_amount`、`denoise_strength`），返回 `before`/`after` | P0 |
+
+**细节（v0.0.16）**
+
+- **参数与校验**：`sharpen_amount ∈ [0, 3]`、`denoise_strength ∈ [0, 1]`，都为有限数；非有限数返回「细节参数必须是有限数值」；`sharpen_amount` 越界返回「锐化强度 {v} 超出允许范围 [0, 3]」；`denoise_strength` 越界返回「降噪强度 {v} 超出允许范围 [0, 1]」。
+- **像素公式**：对每个像素取 3×3 邻域（越界坐标按边缘复制）的 R/G/B 均值 `m`。
+  - 降噪（先执行）：`out_d = round(v + (m - v) × denoise_strength)`，其中 `m` 为输入图的邻域均值；`denoise_strength = 0` 时降噪后逐字节不变。
+  - 锐化（后执行）：对降噪后的图像重新计算 3×3 邻域均值 `m_d`，`out = round(d + sharpen_amount × (d - m_d))`；`sharpen_amount = 0` 时逐字节不变。
+  - 结果钳制到 0..=255，alpha 通道原样保留，尺寸不变；默认值 `(0, 0)` 逐字节不变。
+- **渲染顺序**：旋转 → 裁剪 → 曝光 → 白平衡 → 色阶 → 滤镜 → 降噪 → 锐化。
+- **参数与工具**：`params` JSON 增加 `"detail": {"sharpen_amount": f32, "denoise_strength": f32}`（`get_image_state`、`before`/`after` 均包含）；`adjust_detail` 两个参数均为必填，缺字段/类型错按参数解析错误返回，校验失败返回「细节调整失败：…」，未打开图片返回「尚未打开图片」。
+- **界面**：调整栏页签顺序 曝光 / 白平衡 / 滤镜 / 色阶 / 细节（id `adjust-tab-detail`）；细节页签为单行（高 48px）：「锐化」滑块（id `detail-sharpen-slider`，范围 0..3，步进 0.05，显示两位小数）、「降噪」滑块（id `detail-denoise-slider`，范围 0..1，步进 0.01，显示两位小数）、「重置」按钮（id `detail-reset`，恢复 0 / 0）。轨道宽 56px、数值宽 44px；拖动实时预览并在松开时合并为一条历史记录。
+
+
 
 ## 三、非功能需求
 
@@ -446,8 +468,9 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.0.12 | 对话 Harness：技能与记忆（技能目录、按需加载、长期记忆） | 已完成 |
 | v0.0.13 | 撤销与重做（参数级历史、拖拽合并、快捷键与工具栏按钮） | 已完成 |
 | v0.0.14 | 滤镜预设（滤镜引擎、调整栏滤镜页签、apply_filter MCP 工具） | 已完成 |
-| v0.0.15 | 色阶（黑场/白场/伽马、自动色阶、调整栏色阶页签、adjust_levels 工具） | 进行中 |
-| v0.1.0 | 曲线 + 降噪/锐化 + 更多预设与操作历史完善 | |
+| v0.0.15 | 色阶（黑场/白场/伽马、自动色阶、调整栏色阶页签、adjust_levels 工具） | 已完成 |
+| v0.0.16 | 细节（降噪与锐化、调整栏细节页签、adjust_detail 工具） | 进行中 |
+| v0.1.0 | 曲线 + 更多预设与操作历史完善 | |
 | v0.2.0 | AI 擦除/修复 + 智能抠图 + 操作历史完善 | |
 | v0.3.0 | 语义分割/分层 + 色调映射 + 批量操作 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

@@ -3,6 +3,7 @@
 use anyhow::Result;
 
 use super::crop::{Crop, Rotation, normalize_rotation, rotated_dimensions, validate_crop};
+use super::detail::{Detail, apply_detail, validate_detail};
 use super::exposure::{Exposure, validate_ev};
 use super::filter::{FilterPreset, apply_filter};
 use super::history::EditHistory;
@@ -28,6 +29,8 @@ pub struct EditParams {
     pub filter: FilterPreset,
     /// 色阶参数，默认 (0.0, 255.0, 1.0)。
     pub levels: Levels,
+    /// 细节参数（锐化与降噪），默认 (0.0, 0.0)。
+    pub detail: Detail,
 }
 
 impl Default for EditParams {
@@ -40,6 +43,7 @@ impl Default for EditParams {
             tint: 0.0,
             filter: FilterPreset::None,
             levels: Levels::default(),
+            detail: Detail::default(),
         }
     }
 }
@@ -220,6 +224,18 @@ impl EditSession {
         Ok(())
     }
 
+    /// 设置细节参数：先校验，非法时返回错误且不改状态不记历史；值相同不记历史。
+    pub fn set_detail(&mut self, detail: Detail) -> std::result::Result<(), String> {
+        validate_detail(detail.sharpen_amount, detail.denoise_strength)?;
+        if self.params.detail == detail {
+            return Ok(());
+        }
+        let before = self.params;
+        self.params.detail = detail;
+        self.record_change(before);
+        Ok(())
+    }
+
     /// 由原图自动计算黑场与白场并写入；失败时返回错误且不改动参数。
     pub fn auto_levels(&mut self) -> std::result::Result<(), String> {
         let levels = Levels::auto_from(&self.original)?;
@@ -240,6 +256,9 @@ impl EditSession {
         }
         if self.params.filter != FilterPreset::None {
             rendered.pixels = apply_filter(&rendered.pixels, self.params.filter);
+        }
+        if !self.params.detail.is_identity() {
+            rendered.pixels = apply_detail(&rendered.pixels, &self.params.detail);
         }
         rendered
     }

@@ -9,12 +9,14 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use crate::engine::crop::rotated_dimensions;
-use crate::engine::{Crop, EditParams, EditSession, FilterPreset, ImageDocument, Levels};
+use crate::engine::{
+    Crop, Detail, EditParams, EditSession, FilterPreset, ImageDocument, Levels,
+};
 use crate::mcp::tools::{
-    AdjustLevelsParams, ApplyFilterParams, CropParams, ExposureParams, OpenImageParams,
-    RotateParams, SaveImageParams, WhiteBalanceParams, TOOL_ADJUST_EXPOSURE,
-    TOOL_ADJUST_LEVELS, TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER, TOOL_CROP,
-    TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
+    AdjustDetailParams, AdjustLevelsParams, ApplyFilterParams, CropParams, ExposureParams,
+    OpenImageParams, RotateParams, SaveImageParams, WhiteBalanceParams, TOOL_ADJUST_DETAIL,
+    TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_LEVELS, TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER,
+    TOOL_CROP, TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
 };
 
 /// MCP 服务与对话控制器共享的非破坏性编辑会话句柄。
@@ -47,6 +49,10 @@ fn params_json(params: EditParams) -> Value {
             "black_point": params.levels.black_point,
             "white_point": params.levels.white_point,
             "gamma": params.levels.gamma,
+        },
+        "detail": {
+            "sharpen_amount": params.detail.sharpen_amount,
+            "denoise_strength": params.detail.denoise_strength,
         },
     })
 }
@@ -94,6 +100,7 @@ pub fn execute_tool(session: &SharedSession, name: &str, arguments: &Value) -> V
         TOOL_ADJUST_WHITE_BALANCE => execute_adjust_white_balance(session, arguments),
         TOOL_APPLY_FILTER => execute_apply_filter(session, arguments),
         TOOL_ADJUST_LEVELS => execute_adjust_levels(session, arguments),
+        TOOL_ADJUST_DETAIL => execute_adjust_detail(session, arguments),
         other => error_result(format!("未知工具：{other}")),
     }
 }
@@ -348,6 +355,27 @@ fn execute_adjust_levels(session: &SharedSession, arguments: &Value) -> Value {
     let before = params_json(edit_session.params());
     if let Err(error) = edit_session.set_levels(levels) {
         return error_result(format!("色阶调整失败：{error}"));
+    }
+    let after = params_json(edit_session.params());
+    before_after(before, after)
+}
+
+fn execute_adjust_detail(session: &SharedSession, arguments: &Value) -> Value {
+    let params: AdjustDetailParams = match parse_params(TOOL_ADJUST_DETAIL, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let detail = match Detail::new(params.sharpen_amount, params.denoise_strength) {
+        Ok(detail) => detail,
+        Err(error) => return error_result(format!("细节调整失败：{error}")),
+    };
+    let before = params_json(edit_session.params());
+    if let Err(error) = edit_session.set_detail(detail) {
+        return error_result(format!("细节调整失败：{error}"));
     }
     let after = params_json(edit_session.params());
     before_after(before, after)

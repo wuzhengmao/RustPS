@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.0.15 | 最后更新：2026-12-31
+> 版本：v0.0.16 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -100,6 +100,7 @@ main.rs
         ├── ui/white_balance_bar.rs (调整栏白平衡控件与映射纯函数，v0.0.5)
         ├── ui/filter_bar.rs (调整栏滤镜页签预设按钮，v0.0.14)
         ├── ui/levels_bar.rs (调整栏色阶页签滑块与映射，v0.0.15)
+        ├── ui/detail_bar.rs (调整栏细节页签滑块与映射，v0.0.16)
         ├── ui/chat.rs       (对话面板与 ChatState，v0.0.7)
         ├── ui/text_input.rs (文本输入组件：纯状态 TextInputState + GPUI 实体，支持输入法组合，v0.0.7)
         ├── ui/ai_settings.rs(AI 设置草稿/校验/密文/环境变量提示纯函数，v0.0.7)
@@ -116,6 +117,7 @@ main.rs
         │     ├── white_balance.rs
         │     ├── filter.rs  (滤镜预设纯函数，v0.0.14)
         │     ├── levels.rs  (色阶纯函数与自动色阶，v0.0.15)
+        │     ├── detail.rs  (降噪与锐化纯函数，v0.0.16)
         │     └── history.rs (撤销历史，v0.0.13)
         └── mcp/             (MCP 通信)
               ├── server.rs
@@ -212,9 +214,10 @@ struct CropParams {
 | `adjust_white_balance` | `temperature_k: float, tint?: float` | `before, after` | 把色温/色调设为给定值（2000–50000K，-1..1） |
 | `apply_filter` | `preset: string` | `before, after` | 把滤镜设为给定预设（v0.0.14，见 §3.13） |
 | `adjust_levels` | `black_point: float, white_point: float, gamma: float` | `before, after` | 设置色阶黑场/白场/伽马（v0.0.15，见 §3.14） |
+| `adjust_detail` | `sharpen_amount: float, denoise_strength: float` | `before, after` | 设置锐化与降噪强度（v0.0.16，见 §3.15） |
 
 - 所有成功结果为 `{"ok": true, ...}`；失败为 `{"ok": false, "error": "可读中文原因"}` 且 MCP 层 `isError: true`。
-- `<params>`：`{"exposure_ev": f32, "rotation_degrees": f32, "crop": {"x","y","width","height"} | null, "temperature_k": f32, "tint": f32, "filter": "<id>", "levels": {"black_point": f32, "white_point": f32, "gamma": f32}}`（`filter` 自 v0.0.14、`levels` 自 v0.0.15 增加）。
+- `<params>`：`{"exposure_ev": f32, "rotation_degrees": f32, "crop": {"x","y","width","height"} | null, "temperature_k": f32, "tint": f32, "filter": "<id>", "levels": {"black_point": f32, "white_point": f32, "gamma": f32}, "detail": {"sharpen_amount": f32, "denoise_strength": f32}}`（`filter` 自 v0.0.14、`levels` 自 v0.0.15、`detail` 自 v0.0.16 增加）。
 - `format` 取图片文件扩展名小写，未知时为 `"unknown"`；`image` 的宽高为当前渲染结果的尺寸。
 - 旧版此表中的 `crop_image`、`rotate_image`、`value`、`temperature` 等为草案命名，已由实际上线名称取代。
 
@@ -229,7 +232,7 @@ struct CropParams {
   - 调整类结果：`before` 为调用前 `params`，`after` 为调用成功后 `params`；失败时无 `after` 且参数未变。
 - **工具定义唯一来源**：工具注册表（名称、描述、参数 JSON schema、执行语义）同时供 MCP 服务注册与 LLM `tools` 请求使用。参数 schema 由既有参数结构（`ExposureParams`、`CropParams`、`RotateParams`、`WhiteBalanceParams` 及新增 `OpenImageParams`、`SaveImageParams`）经 `schemars` 生成；`get_image_state` 无参数（schema 为无属性对象）。
 - **结果编码**：工具结果内容为 JSON 文本（成功 `{"ok": true, ...}`、失败 `{"ok": false, "error": "..."}`）；失败时 MCP 结果标记 `isError: true`。浮点按 serde_json 默认序列化；`tint` 缺省为 `0.0`。
-- **`--mcp` 模式端到端**：测试以 `env!("CARGO_BIN_EXE_rustps")` 启动 `--mcp`，经 stdin/stdout 发送 newline-delimited JSON-RPC：`initialize` → `notifications/initialized` → `tools/list`（v0.0.15 起 9 个工具）→ `tools/call open_image` → `get_image_state` → `adjust_exposure(ev=1.0)` → `adjust_white_balance` → `save_image`（断言输出文件存在且尺寸正确）。所有测试不得访问外网。
+- **`--mcp` 模式端到端**：测试以 `env!("CARGO_BIN_EXE_rustps")` 启动 `--mcp`，经 stdin/stdout 发送 newline-delimited JSON-RPC：`initialize` → `notifications/initialized` → `tools/list`（v0.0.16 起 10 个工具）→ `tools/call open_image` → `get_image_state` → `adjust_exposure(ev=1.0)` → `adjust_white_balance` → `save_image`（断言输出文件存在且尺寸正确）。所有测试不得访问外网。
 
 ### 3.5 LLM 客户端与对话控制器（v0.0.6）
 
@@ -249,7 +252,7 @@ struct CropParams {
 - **测试要求（全部离线）**：
   - 假 HTTP 服务：`std::net::TcpListener` 绑定 `127.0.0.1:0` 返回脚本化响应，验证客户端请求方法/路径/鉴权头/请求体（含 `tools`、`tool_choice`、`messages` 中回传的 `tool` 结果）与解析（`tool_calls`、空 `content`、非 2xx、坏 JSON）。
   - 假模型/假工具驱动控制器：第一轮返回工具调用、第二轮返回文本 → 断言工具被调用一次、历史与最终文本正确；连续 9 轮工具调用 → 断言 8 次请求后停止并给出上限提示；未知工具/坏 JSON → 断言回传错误且继续。
-  - 工具定义一致性：MCP 服务工具名集合（v0.0.15 起 9 个）与 LLM `tools` 数组名称集合相等；每个参数 schema 为 `type: object`。
+  - 工具定义一致性：MCP 服务工具名集合（v0.0.16 起 10 个）与 LLM `tools` 数组名称集合相等；每个参数 schema 为 `type: object`。
 
 ---
 
@@ -274,7 +277,7 @@ struct CropParams {
   3. `insert`: 一条 `@deepseek-ai/dsh-mcp-client` 行：`{ serverName: "rustps", transport: "stdio", command: <rustps 可执行文件绝对路径>, args: ["--mcp"], failOnStartupError: true, startupTimeoutMs: 15000 }`。
 - **DSH 行为要点（探针实测，测试实现需遵守）**：
   - 对 `/v1/chat/completions` 的请求固定带 `stream: true`，假服务必须回 SSE：`Content-Type: text/event-stream`，正文为若干 `data: <chunk JSON>\n\n` 加结尾 `data: [DONE]\n\n`；chunk 形如 `{id, object:"chat.completion.chunk", created, model, choices:[{index:0, delta, finish_reason}]}`。工具调用轮：`delta: {role:"assistant", tool_calls:[{index:0, id, type:"function", function:{name, arguments (JSON 字符串)}}]}` 且 `finish_reason: "tool_calls"`；文本轮：`delta: {role:"assistant", content: "..."}` 且 `finish_reason: "stop"`。缺 `finish_reason` 时 DSH 报 `TRANSPORT: Stream ended without finish_reason`。
-  - MCP 工具以 `mcp__<serverName>__<toolName>` 暴露，RustPS 共 9 个（v0.0.15 起）。
+  - MCP 工具以 `mcp__<serverName>__<toolName>` 暴露，RustPS 共 10 个（v0.0.16 起）。
   - DSH 会额外发送 `tools` 为空的辅助请求（实测首次会话出现 `tools=0, messages=2`）：假服务对此返回普通文本（`finish_reason: "stop"`）且不推进工具脚本；脚本推进只看请求中 `role:"tool"` 消息的条数。
   - `headless` profile 禁用了 `credentials-local`，无法读本机凭据；自定义 provider 的 `apiKeyEnv` 指向测试进程设置的环境变量（如 `RUSTPS_DSH_E2E_KEY=test`），不依赖真实 API Key。
   - 会话隔离：`DSH_HOME=<临时目录>`，把真实 `~/.dsh/profiles`（及存在时的 `~/.dsh/skills`）以软链放入临时目录，会话写入 `<临时目录>/sessions`，不污染真实 DSH 数据。
@@ -572,6 +575,31 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - 宽度预算（最小窗口 1024px，预览列 644px）：页签组 4 项约 46+60+46+46+3×4 = 210px；左内边距 32px；页签与内容间距 12px；内容第一行约 `28+64+44+12+28+64+44 = 284px`（或按实现实际 gap 计）≤ 390px 可用；实现后请用测试 `levels_tab_fits_minimum_window` 断言总宽 ≤ 644px。
 - 拖动行为：与曝光滑块一致（按下记录交互起点、拖动量化后写入 `EditLevels`、松开结束交互合并为一条历史）。
 
+### 3.15 细节（降噪与锐化）（v0.0.16）
+
+- **引擎模块**（`src/engine/detail.rs`，纯函数、无 GPUI 依赖）：
+  - 常量：`pub const MAX_SHARPEN_AMOUNT: f32 = 3.0`、`pub const MAX_DENOISE_STRENGTH: f32 = 1.0`
+  - `pub struct Detail { pub sharpen_amount: f32, pub denoise_strength: f32 }`（derive `Debug, Clone, Copy, PartialEq`），`Default` 为 `(0.0, 0.0)`
+  - `Detail::new(sharpen_amount, denoise_strength) -> Result<Self, String>`（调用 `validate_detail`）；`Detail::is_identity(&self) -> bool`（等于默认值）
+  - `pub fn validate_detail(sharpen_amount: f32, denoise_strength: f32) -> Result<(), String>`：非有限 → 「细节参数必须是有限数值」；`sharpen_amount` 不在 [0, 3] → 「锐化强度 {v} 超出允许范围 [0, 3]」；`denoise_strength` 不在 [0, 1] → 「降噪强度 {v} 超出允许范围 [0, 1]」
+  - `pub fn apply_detail(image: &RgbaImage, detail: &Detail) -> RgbaImage`：按 §2.17 公式；默认值逐字节不变；尺寸与 alpha 不变。3×3 邻域均值用坐标钳制（边缘复制）实现：`for dy in -1..=1 { for dx in -1..=1 { x.clamp(0,w-1), y.clamp(0,h-1) } }`，均值 = 9 个采样之和 / 9（用 f32 计算）；降噪阶段用输入图均值，锐化阶段对降噪后的图像重新计算均值。
+- **参数与会话**：`EditParams` 增加 `detail: Detail`（默认）；`EditSession::set_detail(&mut self, detail: Detail) -> Result<(), String>`（先 `validate_detail`；值相同直接 `Ok(())` 不记历史；否则经既有 `record_change` 记录历史后写入）；`render()` 顺序为 旋转 → 裁剪 → 曝光 → 白平衡 → 色阶 → 滤镜 → **降噪 → 锐化**（滤镜之后调用 `apply_detail`）；`params_json` 增加 `"detail": {"sharpen_amount": f32, "denoise_strength": f32}`。
+- **MCP 工具**：`src/mcp/tools.rs` 增加 `TOOL_ADJUST_DETAIL = "adjust_detail"` 与 `AdjustDetailParams { sharpen_amount: f32, denoise_strength: f32 }`（两个字段必填），`TOOL_NAMES` 扩为 10 个；`execute_tool` 分发 `execute_adjust_detail`：未打开图片沿用既有 NO_IMAGE 错误，`parse_params` 失败沿用「参数解析失败：…」，校验/设置失败返回 `{"ok": false, "error": "细节调整失败：{error}"}`，成功返回 `{"ok": true, "before": …, "after": …}`。
+- **系统提示**：`SYSTEM_PROMPT` 工具说明补充 `adjust_detail`（含范围）。
+- **界面**（`src/ui/detail_bar.rs` + `src/ui/adjust_bar.rs`）：
+  - `AdjustTab` 增加 `Detail` 变体；页签按钮 id `adjust-tab-detail`（文案「细节」，排在「色阶」之后）；高度沿用 `ADJUST_BAR_HEIGHT`（48）。
+  - `detail_bar.rs` 常量：`pub const DETAIL_TRACK_WIDTH: f32 = 56.0`、`pub const DETAIL_VALUE_WIDTH: f32 = 44.0`；纯映射函数 `fraction_from_sharpen(amount: f32) -> f32`（`amount / MAX_SHARPEN_AMOUNT` 钳制 0..1）、`sharpen_from_fraction(fraction: f32) -> f32`（`(fraction.clamp(0,1) * MAX_SHARPEN_AMOUNT / 0.05).round() * 0.05`，钳制到 [0, 3]）、`fraction_from_denoise(strength: f32) -> f32`（钳制 0..1）、`denoise_from_fraction(fraction: f32) -> f32`（`(fraction.clamp(0,1) / 0.01).round() * 0.01`，钳制到 [0, 1]）。
+  - `detail_bar::render(detail: Detail, palette: &'static Theme, sharpen_bounds: Rc<Cell<Bounds<Pixels>>>, denoise_bounds: Rc<Cell<Bounds<Pixels>>>, cx: &mut Context<App>) -> impl IntoElement + use<>`：单行：`锐化` 标签 + 滑块 `detail-sharpen-slider` + 数值（`{:.2}`）+ `降噪` 标签 + 滑块 `detail-denoise-slider` + 数值（`{:.2}`）+「重置」按钮 `detail-reset`（调用 `App::reset_detail`）。滑块与按钮样式复用既有页签样式。
+  - `App` 新增字段：`detail_sharpen_slider_bounds`、`detail_sharpen_dragging`、`detail_denoise_slider_bounds`、`detail_denoise_dragging`；回调 `on_detail_sharpen_slider_mouse_down`/`on_detail_sharpen_mouse_up`、`on_detail_denoise_slider_mouse_down`/`on_detail_denoise_mouse_up`（与曝光/色阶滑块同模式：按下 `begin_interaction`、拖动实时写参数并渲染、松开 `end_interaction`）；`set_detail(detail, cx)`（写入会话并渲染，失败写 `status_message` 如 `细节设置失败：{error}`）；`reset_detail(cx)`（恢复默认并渲染）；`render` 中调整栏调用传参并在 `on_mouse_up` 注册新回调。
+- **测试更新（由 lead 完成）**：`EXPECTED_TOOLS` 加入 `adjust_detail`（10 个），`tests/mcp_stdio_test.rs` 的期望工具名循环加入 `adjust_detail` 且 `names.len() >= 10`；CC 不得修改既有测试文件。
+
+### 4.12 细节页签交互（v0.0.16）
+
+- 页签顺序：曝光、白平衡、滤镜、色阶、细节；页签 id `adjust-tab-detail`。
+- 内容单行（高 48px）：「锐化」标签 + 滑块（`DETAIL_TRACK_WIDTH = 56.0`）+ 数值（`DETAIL_VALUE_WIDTH = 44.0`，两位小数）+「降噪」标签 + 滑块 + 数值（两位小数）+「重置」按钮。
+- 宽度预算（最小窗口 1024px，预览列 644px）：页签 5 项 = 46+60+46+46+46 + 4×4 = 260px；左内边距 32px；页签与内容间距 12px；内容 = 28+56+44+12+28+56+44+12+46 = 326px；合计 630px ≤ 644px（测试 `detail_tab_fits_minimum_window` 断言）。
+- 拖动行为：与曝光/色阶滑块一致（按下记录交互起点、拖动写入并刷新、松开结束交互合并一条历史）。
+
 
 ## 五、技术决策记录
 
@@ -626,7 +654,11 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 上下文裁剪 | 每次请求前 `trim_history` 以 24,000 字符为预算保留最新后缀，切点对齐 User 消息边界 | 不孤立的 Tool / Assistant 消息，保证 OpenAI 兼容接口接受的消息序列合法 |
 | 取消回滚与裁剪兼容 | 取消时从历史末尾弹出到本轮 User 消息为止，而非按旧下标截断 | 裁剪可能丢掉旧消息使下标失效；按内容回滚更稳健 |
 | 技能加载方式 | 系统提示只列 id 与描述，正文由 `use_skill` 工具按需读取（参考 dbx skill_tools 的按需技能模式） | 技能正文不占系统提示常驻上下文；技能较多时仍可控 |
-| 技能工具注入条件 | 仅当控制器有技能时在工具列表追加 `use_skill`，默认仍为基础 MCP 工具（v0.0.15 起 9 个） | 既有工具数量断言与 MCP 协议保持不变；无技能时零开销 |
+| 技能工具注入条件 | 仅当控制器有技能时在工具列表追加 `use_skill`，默认仍为基础 MCP 工具（v0.0.16 起 10 个） | 既有工具数量断言与 MCP 协议保持不变；无技能时零开销 |
+| 降噪算法 | 3×3 邻域均值按强度混合 | 实现简单、确定性好、可离线断言，不引入第三方依赖 |
+| 锐化算法 | 基于 3×3 邻域均值的反锐化掩膜（USM） | 常见直观，强度 0 为精确恒等 |
+| 细节在滤镜之后 | 渲染顺序 旋转→裁剪→曝光→白平衡→色阶→滤镜→降噪→锐化 | 降噪/锐化作用在最终成像上，避免被色阶/滤镜放大 |
+| 细节页签单行紧凑布局 | 轨道 56px、数值 44px、重置按钮 | 5 个页签下仍满足最小窗口宽度预算 |
 | 记忆存储 | 配置目录 `memory.json` 的 `notes` 文本，按行拆条注入系统提示 | 纯文本文件便于用户直接编辑，与 settings/sessions 同目录；无需额外依赖 |
 | 设置页记忆保存 | 随「保存 AI 设置」一并保存记忆文本，并立即 `set_memory` | 与现有保存交互一致，不新增独立按钮与分类 |
 | 撤销历史存放位置 | `EditHistory` 放在 `EditSession` 内，随参数 setter 自动记录 | AI/MCP 与手动修改共用同一历史，撤销覆盖全部来源；引擎层纯逻辑可单测 |

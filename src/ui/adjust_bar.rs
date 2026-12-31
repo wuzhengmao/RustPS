@@ -12,7 +12,8 @@ use gpui::{
 
 use crate::app::App;
 use crate::engine::levels::Levels;
-use crate::engine::FilterPreset;
+use crate::engine::{Detail, FilterPreset};
+use crate::ui::detail_bar;
 use crate::ui::filter_bar;
 use crate::ui::levels_bar;
 use crate::ui::theme::Theme;
@@ -41,6 +42,7 @@ pub enum AdjustTab {
     WhiteBalance,
     Filter,
     Levels,
+    Detail,
 }
 
 /// 把 EV 映射到滑块位置比例（0.0..=1.0）。
@@ -244,7 +246,7 @@ fn exposure_content(
         .child(reset)
 }
 
-/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜/色阶）与当前页签内容。
+/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜/色阶/细节）与当前页签内容。
 pub fn render(
     ev: f32,
     tab: AdjustTab,
@@ -252,6 +254,7 @@ pub fn render(
     tint: f32,
     filter: FilterPreset,
     levels: Levels,
+    detail: Detail,
     palette: &'static Theme,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     temperature_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -259,6 +262,8 @@ pub fn render(
     levels_black_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     levels_white_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     levels_gamma_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    detail_sharpen_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    detail_denoise_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     cx: &mut Context<App>,
 ) -> impl IntoElement {
     let tabs = div()
@@ -302,6 +307,15 @@ pub fn render(
             cx,
             App::set_adjust_tab,
             AdjustTab::Levels,
+        ))
+        .child(tab_button(
+            "adjust-tab-detail",
+            "细节",
+            tab == AdjustTab::Detail,
+            palette,
+            cx,
+            App::set_adjust_tab,
+            AdjustTab::Detail,
         ));
 
     let bar_height = if tab == AdjustTab::Levels {
@@ -341,6 +355,13 @@ pub fn render(
             levels_black_slider_bounds,
             levels_white_slider_bounds,
             levels_gamma_slider_bounds,
+            cx,
+        )),
+        AdjustTab::Detail => bar.child(detail_bar::render(
+            detail,
+            palette,
+            detail_sharpen_slider_bounds,
+            detail_denoise_slider_bounds,
             cx,
         )),
     }
