@@ -12,8 +12,9 @@ use gpui::{
 
 use crate::app::App;
 use crate::engine::levels::Levels;
-use crate::engine::{Curve, Detail, FilterPreset};
+use crate::engine::{Curve, Cutout, Detail, FilterPreset};
 use crate::ui::curve_bar;
+use crate::ui::cutout_bar;
 use crate::ui::detail_bar;
 use crate::ui::filter_bar;
 use crate::ui::levels_bar;
@@ -30,6 +31,8 @@ pub const ADJUST_BAR_HEIGHT: f32 = 48.0;
 pub const LEVELS_BAR_HEIGHT: f32 = 84.0;
 /// 曲线页签两行布局时的调整栏高度（px）。
 pub const CURVE_BAR_HEIGHT: f32 = 84.0;
+/// 抠图页签两行布局时的调整栏高度（px）。
+pub const CUTOUT_BAR_HEIGHT: f32 = 84.0;
 
 const SLIDER_WIDTH: f32 = 240.0;
 const SLIDER_HEIGHT: f32 = 24.0;
@@ -47,6 +50,7 @@ pub enum AdjustTab {
     Levels,
     Curve,
     Detail,
+    Cutout,
 }
 
 /// 把 EV 映射到滑块位置比例（0.0..=1.0）。
@@ -250,7 +254,7 @@ fn exposure_content(
         .child(reset)
 }
 
-/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜/色阶/曲线/细节）与当前页签内容。
+/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜/色阶/曲线/细节/抠图）与当前页签内容。
 pub fn render(
     ev: f32,
     tab: AdjustTab,
@@ -260,6 +264,7 @@ pub fn render(
     levels: Levels,
     curve: Curve,
     detail: Detail,
+    cutout: Cutout,
     palette: &'static Theme,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     temperature_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -272,6 +277,8 @@ pub fn render(
     curve_highlights_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     detail_sharpen_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     detail_denoise_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    cutout_tolerance_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    cutout_feather_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     cx: &mut Context<App>,
 ) -> impl IntoElement {
     let tabs = div()
@@ -333,11 +340,19 @@ pub fn render(
             cx,
             App::set_adjust_tab,
             AdjustTab::Detail,
+        ))
+        .child(tab_button(
+            "adjust-tab-cutout",
+            "抠图",
+            tab == AdjustTab::Cutout,
+            palette,
+            cx,
+            App::set_adjust_tab,
+            AdjustTab::Cutout,
         ));
 
     let bar_height = match tab {
-        AdjustTab::Levels => LEVELS_BAR_HEIGHT,
-        AdjustTab::Curve => CURVE_BAR_HEIGHT,
+        AdjustTab::Levels | AdjustTab::Curve | AdjustTab::Cutout => 84.0,
         _ => ADJUST_BAR_HEIGHT,
     };
 
@@ -387,6 +402,13 @@ pub fn render(
             palette,
             detail_sharpen_slider_bounds,
             detail_denoise_slider_bounds,
+            cx,
+        )),
+        AdjustTab::Cutout => bar.child(cutout_bar::render(
+            cutout,
+            palette,
+            cutout_tolerance_slider_bounds,
+            cutout_feather_slider_bounds,
             cx,
         )),
     }

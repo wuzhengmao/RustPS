@@ -7,7 +7,7 @@ use rmcp::ServerHandler;
 use rustps::mcp::{RustPsServer, SharedSession, TOOL_NAMES, execute_tool, llm_tools, tool_definitions};
 use serde_json::{Value, json};
 
-const EXPECTED_TOOLS: [&str; 12] = [
+const EXPECTED_TOOLS: [&str; 13] = [
     "open_image",
     "save_image",
     "get_image_state",
@@ -19,6 +19,7 @@ const EXPECTED_TOOLS: [&str; 12] = [
     "adjust_levels",
     "adjust_detail",
     "adjust_curve",
+    "adjust_cutout",
     "get_image_preview",
 ];
 

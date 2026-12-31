@@ -5,6 +5,7 @@ pub mod ai_settings;
 pub mod chat;
 pub mod crop_tool;
 pub mod curve_bar;
+pub mod cutout_bar;
 pub mod detail_bar;
 pub mod filter_bar;
 pub mod history_panel;

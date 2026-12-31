@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.1.3 | 状态：MVP 定义 | 最后更新：2026-12-31
+> 版本：v0.1.4 | 状态：MVP 定义 | 最后更新：2026-12-31
 
 ## 一、产品定位
 
@@ -510,6 +510,32 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
   - `send_stream_with_image` 循环中在每次请求前：若 `estimate_history_chars(&self.history) > MAX_HISTORY_CHARS` 则检查 `should_cancel()`（为真则回滚本轮、脱水并返回 `Err(CANCELED_MESSAGE)`），调用 `self.compact_context()`：`Err(error) if error == CANCELED_MESSAGE` → 回滚、脱水、返回该错误；其它 `Err` 或 `Ok(_)` → 继续；随后仍调用 `self.trim_context()` 兜底。压缩后再次检查 `should_cancel()`（为真则回滚、脱水、返回 `CANCELED_MESSAGE`）。
 - **离线验证**：假 `ChatModel` 按系统提示是否为 `COMPACT_SYSTEM_PROMPT` 区分摘要请求与正式请求，捕获消息断言；不访问外网。
 
+### 2.22 智能抠图（背景移除）（v0.1.4）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-CUTOUT-01 | 背景移除 | 启用后按边框参考色做连通区域判定，把背景像素 alpha 置 0，输出透明背景 | P0 |
+| F-CUTOUT-02 | 容差与羽化 | 容差 0..100（颜色相似阈值）、羽化 0..10（边缘 alpha 平滑半径，像素） | P0 |
+| F-CUTOUT-03 | 手动交互 | 调整栏新增「抠图」页签：启用/关闭按钮、容差滑块、羽化滑块、「重置」按钮，拖动实时预览 | P0 |
+| F-CUTOUT-04 | 状态与撤销 | 抠图属于编辑参数：可撤销/重做、随渲染结果保存，AI 可经 MCP 工具修改 | P0 |
+| F-CUTOUT-05 | MCP 工具 | 新增 `adjust_cutout` 工具（`enabled`、`tolerance`、`feather`），返回 `before`/`after` | P0 |
+
+**智能抠图（背景移除）（v0.1.4）**
+
+- **参数与校验**：`Cutout { enabled: bool, tolerance: f32, feather: f32 }`，默认 `enabled = false`、`tolerance = 30.0`、`feather = 0.0`；`tolerance ∈ [0, 100]`、`feather ∈ [0, 10]`，必须为有限数。非有限数返回「抠图参数必须是有限数值」；`tolerance` 越界返回「抠图容差 {v} 超出允许范围 [0, 100]」；`feather` 越界返回「抠图羽化 {v} 超出允许范围 [0, 10]」。`enabled = false` 时为恒等操作（`is_identity()` 为真，结果逐字节不变）。
+- **算法（背景判定）**：
+  1. 参考色：取图像 1 像素边框（首行、末行、首列、末列，角像素只计一次）全部像素 RGB 的算术平均值（f32）。
+  2. 颜色距离：像素与参考色各通道绝对差的最大值（`max(|dr|, |dg|, |db|)`，范围 0..255）；阈值 `threshold = tolerance / 100.0 * 255.0`。
+  3. 背景掩码：以所有到参考色距离 ≤ 阈值 的边框像素为种子，做 4 邻域（上下左右）连通扩散；仅与边框连通且距离 ≤ 阈值的像素算背景（被前景包围的同色孔洞不算背景）。
+  4. alpha：背景掩码内 alpha 置 0，其余保持原 alpha；RGB 三个通道在所有像素上保持不变（含被置透明的像素）。
+  5. 羽化：`feather > 0` 时把二值前景 alpha（背景 0 / 前景 255）做可分离盒式模糊（先水平后垂直，半径 `r = feather.round() as usize`，窗口为 `[x-r, x+r]` 并按图像边界裁剪，取窗口内像素均值），最终 alpha = `round(blurred * original_alpha / 255)` 钳制到 0..=255；`feather = 0` 时不模糊（alpha 精确为 0 或原值）。
+  6. 尺寸不变；`enabled = false` 时返回逐字节相同的副本。
+- **渲染顺序**：旋转 → 裁剪 → 曝光 → 白平衡 → 色阶 → 曲线 → 滤镜 → 降噪 → 锐化 → 抠图（RGB 逐字节不变，仅 alpha 可能变化）。
+- **保存**：PNG / WebP 保留透明 alpha；JPEG 不支持 alpha（既有保存逻辑转 RGB8，背景像素保留原 RGB 颜色）。
+- **参数与工具**：`params` JSON 增加 `"cutout": {"enabled": bool, "tolerance": f32, "feather": f32}`（`get_image_state`、`before`/`after` 均包含）；`adjust_cutout` 三个参数均为必填，缺字段/类型错按参数解析错误返回，校验失败返回「抠图调整失败：…」，未打开图片返回「尚未打开图片」；系统提示工具说明补充 `adjust_cutout`。
+- **界面**：调整栏页签顺序 曝光 / 白平衡 / 滤镜 / 色阶 / 曲线 / 细节 / 抠图（id `adjust-tab-cutout`）；抠图页签两行布局（高 `CUTOUT_BAR_HEIGHT = 84.0`）：第一行「启用抠图/关闭抠图」切换按钮（id `cutout-toggle`，启用后文案变为「关闭抠图」）与「重置」按钮（id `cutout-reset`，恢复默认：未启用、容差 30、羽化 0）；第二行「容差」滑块（id `cutout-tolerance-slider`，0..100 整数显示）+「羽化」滑块（id `cutout-feather-slider`，0..10 整数显示）。滑块轨道宽 `CUTOUT_TRACK_WIDTH = 48.0`、数值宽 `CUTOUT_VALUE_WIDTH = 36.0`；拖动实时预览并在松开时合并为一条历史记录。容差/羽化滑块在未启用时仍可调整（参数保留，启用后生效）。
+- **历史标签**：`describe_change` 中 `cutout` 变化时，`after.cutout.enabled == true` 输出「抠图」，否则输出「关闭抠图」。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -573,8 +599,8 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.1.0 | 里程碑：曲线/细节/滤镜/撤销重做全部完成（对应 v0.0.13–v0.0.17 功能集） | 已完成 |
 | v0.1.1 | 操作历史完善（历史条目与标签、历史面板、任意跳转） | 已完成 |
 | v0.1.2 | 按图片单会话（去掉手动多会话管理）与图片上下文（视觉缩略图、get_image_preview 工具） | 已完成 |
-| v0.1.3 | 摘要式上下文压缩（超阈值时用模型摘要替换旧轮次，保留最近轮次与工具对完整） | 进行中 |
-| v0.1.4 | 智能抠图（背景移除） | |
+| v0.1.3 | 摘要式上下文压缩（超阈值时用模型摘要替换旧轮次，保留最近轮次与工具对完整） | 已完成 |
+| v0.1.4 | 智能抠图（背景移除：边框连通容差抠图、羽化、adjust_cutout 工具） | 进行中 |
 | v0.1.5 | AI 擦除/修复 | |
 | v0.2.0 | 语义分割/分层 + 色调映射 + 批量操作 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

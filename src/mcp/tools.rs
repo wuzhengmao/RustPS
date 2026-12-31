@@ -31,11 +31,13 @@ pub const TOOL_ADJUST_LEVELS: &str = "adjust_levels";
 pub const TOOL_ADJUST_DETAIL: &str = "adjust_detail";
 /// 工具 `adjust_curve` 的名称。
 pub const TOOL_ADJUST_CURVE: &str = "adjust_curve";
+/// 工具 `adjust_cutout` 的名称。
+pub const TOOL_ADJUST_CUTOUT: &str = "adjust_cutout";
 /// 工具 `get_image_preview` 的名称。
 pub const TOOL_GET_IMAGE_PREVIEW: &str = "get_image_preview";
 
-/// 固定的 12 个工具名称（顺序与需求文档工具表一致）。
-pub const TOOL_NAMES: [&str; 12] = [
+/// 固定的 13 个工具名称（顺序与需求文档工具表一致）。
+pub const TOOL_NAMES: [&str; 13] = [
     TOOL_OPEN_IMAGE,
     TOOL_SAVE_IMAGE,
     TOOL_GET_IMAGE_STATE,
@@ -47,6 +49,7 @@ pub const TOOL_NAMES: [&str; 12] = [
     TOOL_ADJUST_LEVELS,
     TOOL_ADJUST_DETAIL,
     TOOL_ADJUST_CURVE,
+    TOOL_ADJUST_CUTOUT,
     TOOL_GET_IMAGE_PREVIEW,
 ];
 
@@ -149,6 +152,17 @@ pub struct AdjustCurveParams {
     pub highlights: f32,
 }
 
+/// Parameters for the `adjust_cutout` tool.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AdjustCutoutParams {
+    /// 是否启用抠图（背景移除）。
+    pub enabled: bool,
+    /// 颜色相似容差，范围 0 到 100。
+    pub tolerance: f32,
+    /// 边缘羽化半径，范围 0 到 10。
+    pub feather: f32,
+}
+
 /// Parameters for the `open_image` tool.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct OpenImageParams {
@@ -189,7 +203,7 @@ fn empty_object_schema() -> Value {
     })
 }
 
-/// 工具注册表：12 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
+/// 工具注册表：13 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
 pub fn tool_definitions() -> &'static [ToolDefinition] {
     static DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
     DEFINITIONS.get_or_init(|| {
@@ -248,6 +262,11 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
                 name: TOOL_ADJUST_CURVE,
                 description: "同时设置曲线三个锚点的输出值（0-255）：暗部（输入 64）、中间调（输入 128）与高光（输入 192），三个参数均为必填的绝对参数。",
                 parameters: schema_for::<AdjustCurveParams>(),
+            },
+            ToolDefinition {
+                name: TOOL_ADJUST_CUTOUT,
+                description: "设置智能抠图（背景移除）：enabled 是否启用、容差 0–100、羽化 0–10，三个参数均为必填的绝对参数。",
+                parameters: schema_for::<AdjustCutoutParams>(),
             },
             ToolDefinition {
                 name: TOOL_GET_IMAGE_PREVIEW,

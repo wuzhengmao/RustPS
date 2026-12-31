@@ -17,7 +17,7 @@ use crate::chat_sessions::{
     session_messages_from_chat,
 };
 use crate::engine::{
-    Crop, Curve, Detail, EditParams, EditSession, FilterPreset, ImageDocument, Levels,
+    Crop, Curve, Cutout, Detail, EditParams, EditSession, FilterPreset, ImageDocument, Levels,
 };
 use crate::llm::{
     ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models, load_memory,
@@ -35,8 +35,8 @@ pub use crate::ui::settings::SettingsCategory;
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
 use crate::ui::{
-    adjust_bar, curve_bar, detail_bar, history_panel, levels_bar, preview, status_bar, title_bar,
-    toolbar, white_balance_bar,
+    adjust_bar, curve_bar, cutout_bar, detail_bar, history_panel, levels_bar, preview, status_bar,
+    title_bar, toolbar, white_balance_bar,
 };
 
 actions!(rustps, [OpenImage, Undo, Redo]);
@@ -127,6 +127,10 @@ pub struct App {
     detail_sharpen_dragging: bool,
     detail_denoise_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     detail_denoise_dragging: bool,
+    cutout_tolerance_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    cutout_tolerance_dragging: bool,
+    cutout_feather_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
+    cutout_feather_dragging: bool,
     crop_mode: bool,
     crop_selection: Option<Crop>,
     crop_anchor: Option<(f32, f32)>,
@@ -328,6 +332,10 @@ impl App {
             detail_sharpen_dragging: false,
             detail_denoise_slider_bounds: Rc::new(Cell::new(Bounds::default())),
             detail_denoise_dragging: false,
+            cutout_tolerance_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            cutout_tolerance_dragging: false,
+            cutout_feather_slider_bounds: Rc::new(Cell::new(Bounds::default())),
+            cutout_feather_dragging: false,
             crop_mode: false,
             crop_selection: None,
             crop_anchor: None,
@@ -998,6 +1006,8 @@ impl App {
         self.curve_highlights_dragging = false;
         self.detail_sharpen_dragging = false;
         self.detail_denoise_dragging = false;
+        self.cutout_tolerance_dragging = false;
+        self.cutout_feather_dragging = false;
     }
 
     fn sync_preview_from_session(&mut self) {
@@ -1116,6 +1126,8 @@ impl App {
                 self.curve_highlights_dragging = false;
                 self.detail_sharpen_dragging = false;
                 self.detail_denoise_dragging = false;
+                self.cutout_tolerance_dragging = false;
+                self.cutout_feather_dragging = false;
                 self.crop_mode = false;
                 self.crop_selection = None;
                 self.crop_anchor = None;
@@ -2095,6 +2107,212 @@ impl App {
         self.end_session_interaction();
     }
 
+    /// 把抠图参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
+    pub(crate) fn set_cutout(&mut self, cutout: Cutout, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if session.params().cutout == cutout {
+                return;
+            }
+            match session.set_cutout(cutout) {
+                Ok(()) => Ok(session.render()),
+                Err(error) => Err(format!("抠图设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 翻转抠图的启用状态并刷新预览。
+    pub(crate) fn toggle_cutout(&mut self, cx: &mut Context<Self>) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.set_cutout(
+            Cutout {
+                enabled: !current.cutout.enabled,
+                ..current.cutout
+            },
+            cx,
+        );
+    }
+
+    /// 重置抠图为默认参数并刷新预览；无变化时也刷新界面。
+    pub(crate) fn reset_cutout(&mut self, cx: &mut Context<Self>) {
+        self.cutout_tolerance_dragging = false;
+        self.cutout_feather_dragging = false;
+        let outcome: std::result::Result<Option<ImageDocument>, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let changed = session.params().cutout != Cutout::default();
+            match session.set_cutout(Cutout::default()) {
+                Ok(()) if changed => Ok(Some(session.render())),
+                Ok(()) => Ok(None),
+                Err(error) => Err(format!("抠图设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(Some(rendered)) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                cx.notify();
+            }
+            Ok(None) => cx.notify(),
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    pub(crate) fn on_cutout_tolerance_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.cutout_tolerance_dragging = true;
+        self.begin_session_interaction();
+        let tolerance = cutout_bar::tolerance_at_position(
+            self.cutout_tolerance_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_cutout(
+            Cutout {
+                tolerance,
+                ..current.cutout
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_cutout_tolerance_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.cutout_tolerance_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.cutout_tolerance_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let tolerance = cutout_bar::tolerance_at_position(
+            self.cutout_tolerance_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_cutout(
+            Cutout {
+                tolerance,
+                ..current.cutout
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_cutout_tolerance_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.cutout_tolerance_dragging = false;
+        self.end_session_interaction();
+    }
+
+    pub(crate) fn on_cutout_feather_slider_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        self.cutout_feather_dragging = true;
+        self.begin_session_interaction();
+        let feather = cutout_bar::feather_at_position(
+            self.cutout_feather_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_cutout(
+            Cutout {
+                feather,
+                ..current.cutout
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_cutout_feather_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.cutout_feather_dragging {
+            return;
+        }
+        if !event.dragging() {
+            self.cutout_feather_dragging = false;
+            self.end_session_interaction();
+            return;
+        }
+        let Some(current) = self.session_params() else {
+            return;
+        };
+        let feather = cutout_bar::feather_at_position(
+            self.cutout_feather_slider_bounds.get(),
+            event.position.x,
+        );
+        self.set_cutout(
+            Cutout {
+                feather,
+                ..current.cutout
+            },
+            cx,
+        );
+    }
+
+    pub(crate) fn on_cutout_feather_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.cutout_feather_dragging = false;
+        self.end_session_interaction();
+    }
+
     /// 把曲线参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
     pub(crate) fn set_curve(&mut self, curve: Curve, cx: &mut Context<Self>) {
         let outcome: std::result::Result<ImageDocument, String> = {
@@ -2689,6 +2907,7 @@ impl Render for App {
                 params.levels,
                 params.curve,
                 params.detail,
+                params.cutout,
                 palette,
                 self.exposure_slider_bounds.clone(),
                 self.wb_temperature_slider_bounds.clone(),
@@ -2701,6 +2920,8 @@ impl Render for App {
                 self.curve_highlights_slider_bounds.clone(),
                 self.detail_sharpen_slider_bounds.clone(),
                 self.detail_denoise_slider_bounds.clone(),
+                self.cutout_tolerance_slider_bounds.clone(),
+                self.cutout_feather_slider_bounds.clone(),
                 cx,
             ));
         }
@@ -2732,6 +2953,8 @@ impl Render for App {
             .on_mouse_move(cx.listener(Self::on_curve_highlights_mouse_move))
             .on_mouse_move(cx.listener(Self::on_detail_sharpen_mouse_move))
             .on_mouse_move(cx.listener(Self::on_detail_denoise_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_cutout_tolerance_mouse_move))
+            .on_mouse_move(cx.listener(Self::on_cutout_feather_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_titlebar_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_exposure_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_angle_mouse_up))
@@ -2745,6 +2968,8 @@ impl Render for App {
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_curve_highlights_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_detail_sharpen_mouse_up))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_detail_denoise_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_cutout_tolerance_mouse_up))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::on_cutout_feather_mouse_up))
             .child(title_bar::render(&title, palette, is_maximized, cx));
         if document.is_some() {
             let toolbar_mode = if self.crop_mode {

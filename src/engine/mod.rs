@@ -2,6 +2,7 @@
 
 pub mod crop;
 pub mod curve;
+pub mod cutout;
 pub mod detail;
 pub mod exposure;
 pub mod filter;
@@ -13,6 +14,10 @@ pub mod white_balance;
 
 pub use crop::{Crop, Rotation};
 pub use curve::{Curve, apply_curve, build_curve_lut, validate_curve};
+pub use cutout::{
+    Cutout, DEFAULT_TOLERANCE, MAX_FEATHER, MAX_TOLERANCE, apply_cutout, background_mask,
+    border_reference_color, feather_alpha, validate_cutout,
+};
 pub use detail::{
     Detail, MAX_DENOISE_STRENGTH, MAX_SHARPEN_AMOUNT, apply_detail, validate_detail,
 };

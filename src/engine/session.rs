@@ -4,6 +4,7 @@ use anyhow::Result;
 
 use super::crop::{Crop, Rotation, normalize_rotation, rotated_dimensions, validate_crop};
 use super::curve::{Curve, apply_curve, validate_curve};
+use super::cutout::{Cutout, apply_cutout, validate_cutout};
 use super::detail::{Detail, apply_detail, validate_detail};
 use super::exposure::{Exposure, validate_ev};
 use super::filter::{FilterPreset, apply_filter};
@@ -34,6 +35,8 @@ pub struct EditParams {
     pub curve: Curve,
     /// 细节参数（锐化与降噪），默认 (0.0, 0.0)。
     pub detail: Detail,
+    /// 抠图参数（背景移除），默认未启用。
+    pub cutout: Cutout,
 }
 
 impl Default for EditParams {
@@ -48,6 +51,7 @@ impl Default for EditParams {
             levels: Levels::default(),
             curve: Curve::default(),
             detail: Detail::default(),
+            cutout: Cutout::default(),
         }
     }
 }
@@ -281,6 +285,18 @@ impl EditSession {
         Ok(())
     }
 
+    /// 设置抠图参数：先校验，非法时返回错误且不改状态不记历史；值相同不记历史。
+    pub fn set_cutout(&mut self, cutout: Cutout) -> std::result::Result<(), String> {
+        validate_cutout(cutout.tolerance, cutout.feather)?;
+        if self.params.cutout == cutout {
+            return Ok(());
+        }
+        let before = self.params;
+        self.params.cutout = cutout;
+        self.record_change(before);
+        Ok(())
+    }
+
     /// 由原图自动计算黑场与白场并写入；失败时返回错误且不改动参数。
     pub fn auto_levels(&mut self) -> std::result::Result<(), String> {
         let levels = Levels::auto_from(&self.original)?;
@@ -307,6 +323,9 @@ impl EditSession {
         }
         if !self.params.detail.is_identity() {
             rendered.pixels = apply_detail(&rendered.pixels, &self.params.detail);
+        }
+        if !self.params.cutout.is_identity() {
+            rendered.pixels = apply_cutout(&rendered.pixels, &self.params.cutout);
         }
         rendered
     }

@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.1.3 | 最后更新：2026-12-31
+> 版本：v0.1.4 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -721,6 +721,36 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **测试**：`tests/context_compaction_test.rs`（函数行为）与 `tests/controller_compaction_test.rs`（控制器集成、假模型区分摘要请求与正式请求）。
 - **既有测试适配**：`tests/session_context_test.rs::controller_trims_history_before_model_request` 原本断言超预算历史只发 1 个请求；v0.1.3 起超预算先发摘要请求，该测试最小适配为 2 个请求（先 `COMPACT_SYSTEM_PROMPT` 摘要请求、后正式请求），正式请求断言系统提示、`SUMMARY_PREFIX` 摘要消息、保留后缀以 User 开头、最新用户消息保留与预算上限。
 
+### 3.20 智能抠图（背景移除）（v0.1.4）
+
+- **引擎模块**（`src/engine/cutout.rs`，纯函数、无 GPUI 依赖）：
+  - 常量：`pub const DEFAULT_TOLERANCE: f32 = 30.0`、`pub const MAX_TOLERANCE: f32 = 100.0`、`pub const MAX_FEATHER: f32 = 10.0`
+  - `pub struct Cutout { pub enabled: bool, pub tolerance: f32, pub feather: f32 }`（derive `Debug, Clone, Copy, PartialEq`），`Default` 为 `{ enabled: false, tolerance: 30.0, feather: 0.0 }`
+  - `Cutout::new(enabled: bool, tolerance: f32, feather: f32) -> Result<Self, String>`（调用 `validate_cutout`）；`Cutout::is_identity(&self) -> bool`（`!self.enabled`）
+  - `pub fn validate_cutout(tolerance: f32, feather: f32) -> Result<(), String>`：非有限 → 「抠图参数必须是有限数值」；`tolerance` 不在 [0, 100] → 「抠图容差 {v} 超出允许范围 [0, 100]」；`feather` 不在 [0, 10] → 「抠图羽化 {v} 超出允许范围 [0, 10]」
+  - `pub fn border_reference_color(image: &RgbaImage) -> [f32; 3]`：1 像素边框全部像素（角只计一次）RGB 均值
+  - `pub fn background_mask(image: &RgbaImage, tolerance: f32) -> Vec<bool>`：按 §2.22 规则从边框种子做 4 邻域 BFS；返回长度 `w*h` 的掩码（true = 背景）
+  - `pub fn feather_alpha(alpha: &[u8], width: u32, height: u32, radius: usize) -> Vec<u8>`：对前景 alpha 平面（背景 0/前景 255）做可分离盒式模糊——先水平后垂直，窗口 `[x-r, x+r]` 按边界裁剪取均值，结果四舍五入回 u8（用滑动和实现 O(w*h)）
+  - `pub fn apply_cutout(image: &RgbaImage, cutout: &Cutout) -> RgbaImage`：按 §2.22 流程：未启用直接 `clone`；否则算掩码 → 置背景 alpha 0 → 若 `feather.round() as usize > 0` 用 `feather_alpha` 生成平滑 alpha 并与原 alpha 相乘 `round(blurred * original_alpha / 255)` → 写回 alpha，RGB 不变
+- **参数与会话**：`EditParams` 增加 `cutout: Cutout`（默认）；`EditSession::set_cutout(&mut self, cutout: Cutout) -> Result<(), String>`（先 `validate_cutout`；值相同直接 `Ok(())` 不记历史；否则经 `record_change` 记录历史后写入）；`render()` 在细节之后调用 `apply_cutout`（`if !cutout.is_identity()`）；`history::describe_change` 增加「抠图」/「关闭抠图」标签；`params_json` 增加 `"cutout": {"enabled": bool, "tolerance": f32, "feather": f32}`。
+- **MCP 工具**：`src/mcp/tools.rs` 增加 `TOOL_ADJUST_CUTOUT = "adjust_cutout"` 与 `AdjustCutoutParams { enabled: bool, tolerance: f32, feather: f32 }`（三个字段必填），`TOOL_NAMES` 扩为 13 个（追加在 `adjust_curve` 之后）；`execute_tool` 分发 `execute_adjust_cutout`：未打开图片沿用既有 NO_IMAGE 错误，`parse_params` 失败沿用「参数解析失败：…」，校验失败返回 `{"ok": false, "error": "抠图调整失败：{error}"}`，成功返回 `{"ok": true, "before": …, "after": …}`。
+- **系统提示**：`SYSTEM_PROMPT` 工具说明补充 `adjust_cutout`（启用、容差 0–100、羽化 0–10，透明背景）。
+- **界面**（`src/ui/cutout_bar.rs` + `src/ui/adjust_bar.rs`）：
+  - `AdjustTab` 增加 `Cutout` 变体；页签按钮 id `adjust-tab-cutout`（文案「抠图」，排在「细节」之后）；`adjust_bar.rs` 增加 `pub const CUTOUT_BAR_HEIGHT: f32 = 84.0`；高度选择为 `Levels | Curve | Cutout => 84.0`。
+  - `cutout_bar.rs` 常量：`CUTOUT_TRACK_WIDTH: f32 = 48.0`、`CUTOUT_VALUE_WIDTH: f32 = 36.0`；纯映射函数 `fraction_from_tolerance`/`tolerance_from_fraction`（0..=100 量化到整数）、`fraction_from_feather`/`feather_from_fraction`（0..=10 量化到整数）、`cutout_toggle_label(enabled: bool) -> &'static str`（未启用「启用抠图」，启用「关闭抠图」）。
+  - `cutout_bar::render(cutout: Cutout, palette: &'static Theme, tolerance_bounds: Rc<Cell<Bounds<Pixels>>>, feather_bounds: Rc<Cell<Bounds<Pixels>>>, cx: &mut Context<App>) -> impl IntoElement + use<>`：两行（`flex_col` `gap_1`）：第一行切换按钮 `cutout-toggle`（`cutout_toggle_label`）+「重置」按钮 `cutout-reset`；第二行「容差」+ 滑块 `cutout-tolerance-slider` + 数值（整数）+「羽化」+ 滑块 `cutout-feather-slider` + 数值（整数）。
+  - `App` 新增字段：`cutout_tolerance_slider_bounds`、`cutout_tolerance_dragging`、`cutout_feather_slider_bounds`、`cutout_feather_dragging`；回调 `toggle_cutout(cx)`（取当前参数翻转 `enabled` 后写入）、`reset_cutout(cx)`（恢复 `Cutout::default()`）、`set_cutout(cutout, cx)`（写入并渲染，失败写 `status_message` 如 `抠图设置失败：{error}`）；滑块回调 `on_cutout_tolerance_slider_mouse_down`/`on_cutout_tolerance_mouse_move`/`on_cutout_tolerance_mouse_up` 与羽化同组（按下 `begin_session_interaction`、拖动实时写参数并渲染、松开 `end_session_interaction`）。
+- **测试更新（由 lead 完成）**：`tests/mcp_tools_test.rs` 的 `EXPECTED_TOOLS` 加入 `adjust_cutout`（13 个）；`tests/mcp_preview_test.rs` 两处 `12` 改为 `13` 并加 `assert!(TOOL_NAMES.contains(&"adjust_cutout"))`；CC 不得修改既有测试文件。
+
+### 4.16 抠图页签交互（v0.1.4）
+
+- 页签顺序：曝光、白平衡、滤镜、色阶、曲线、细节、抠图；抠图页签 id `adjust-tab-cutout`。
+- 内容两行（高 `CUTOUT_BAR_HEIGHT = 84.0`）：
+  - 第一行：切换按钮（`cutout-toggle`，文案「启用抠图」/「关闭抠图」）+「重置」按钮（`cutout-reset`）。
+  - 第二行：「容差」标签 + 滑块（`CUTOUT_TRACK_WIDTH = 48.0`）+ 数值（`CUTOUT_VALUE_WIDTH = 36.0`，整数）+「羽化」标签 + 滑块 + 数值（整数）。
+- 宽度预算（最小窗口 1024px，预览列 644px）：页签 7 项 = 46+60+46+46+46+46+46 + 6×4 = 360px；左内边距 32px；页签与内容间距 12px；内容第二行 = 28+48+36+8+28+48+36 = 232px；合计 636px ≤ 644px（测试 `cutout_tab_fits_minimum_window` 断言）。
+- 拖动行为：与色阶/细节滑块一致（按下记录交互起点、拖动写入并刷新、松开结束交互合并一条历史）；未启用时拖动仍写入参数（启用后生效）。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -815,6 +845,11 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 摘要失败回退 | 摘要请求失败或返回空文本时忽略摘要、退回 `trim_history` 直接裁剪 | 摘要不应阻断正常对话；失败时可预期地降级 |
 | 压缩切点对齐用户边界 | `compaction_cut_index` 从预算切点向后找第一条用户消息；找不到则不做摘要压缩 | 保留后缀以用户消息开头，避免孤立工具结果或半截工具调用 |
 | 摘要消息不持久化 | 摘要只存在控制器内存历史中，不写入 `sessions.json` | 避免把生成摘要误当用户消息持久化；重新打开会话按需重新压缩 |
+
+| 抠图算法选型 | 边框参考色 + 4 邻域连通扩散（容差阈值）+ 可选盒式羽化，纯 Rust 实现 | 无模型依赖、离线可测、结果确定；符合「背景与边框连续相似」的常见照片场景 |
+| 抠图只改 alpha | RGB 三通道保持不变，背景像素仅 alpha 置 0 | 非破坏性：关闭抠图或调整参数不损失原始颜色；PNG/WebP 保留透明 |
+| 抠图存储与渲染位置 | `EditParams.cutout`，渲染流水线最后一步 | 统一撤销/重做/MCP/保存参数视图；颜色调整不受 alpha 影响 |
+| 抠图页签布局 | 两行（84px）：第一行启用/重置按钮，第二行容差+羽化滑块，轨道 48px、数值 36px | 7 个页签下仍满足最小窗口 644px 宽度预算 |
 
 ---
 
