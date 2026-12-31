@@ -127,7 +127,7 @@ fn client_request_uses_openai_chat_completions() {
     assert_eq!(body["messages"][1]["role"], "user");
     assert_eq!(body["messages"][1]["content"], "你好");
     let tools = body["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 7);
+    assert_eq!(tools.len(), rustps::mcp::TOOL_NAMES.len());
     assert_eq!(tools[0]["type"], "function");
     assert!(tools[0]["function"]["name"].is_string());
     assert_eq!(tools[0]["function"]["parameters"]["type"], "object");

@@ -7,7 +7,7 @@ use rmcp::ServerHandler;
 use rustps::mcp::{RustPsServer, SharedSession, TOOL_NAMES, execute_tool, llm_tools, tool_definitions};
 use serde_json::{Value, json};
 
-const EXPECTED_TOOLS: [&str; 7] = [
+const EXPECTED_TOOLS: [&str; 8] = [
     "open_image",
     "save_image",
     "get_image_state",
@@ -15,6 +15,7 @@ const EXPECTED_TOOLS: [&str; 7] = [
     "rotate",
     "crop",
     "adjust_white_balance",
+    "apply_filter",
 ];
 
 struct TempDir(PathBuf);
@@ -86,10 +87,10 @@ fn error_text(value: &Value) -> String {
 }
 
 #[test]
-fn mcp_tools_list_contains_seven_tools() {
+fn mcp_tools_list_contains_expected_tools() {
     let server = RustPsServer::new(empty_session());
-    assert_eq!(TOOL_NAMES.len(), 7);
-    assert_eq!(tool_definitions().len(), 7);
+    assert_eq!(TOOL_NAMES.len(), EXPECTED_TOOLS.len());
+    assert_eq!(tool_definitions().len(), EXPECTED_TOOLS.len());
 
     for name in EXPECTED_TOOLS {
         let tool = server
@@ -119,7 +120,7 @@ fn mcp_tools_list_contains_seven_tools() {
 fn llm_tools_match_mcp_tool_definitions() {
     let server = RustPsServer::new(empty_session());
     let llm = llm_tools();
-    assert_eq!(llm.len(), 7);
+    assert_eq!(llm.len(), EXPECTED_TOOLS.len());
 
     let definitions = tool_definitions();
     let mut llm_names = BTreeSet::new();
@@ -154,7 +155,7 @@ fn llm_tools_match_mcp_tool_definitions() {
         .map(|definition| definition.name.to_string())
         .collect();
     assert_eq!(llm_names, registry_names);
-    assert_eq!(registry_names.len(), 7);
+    assert_eq!(registry_names.len(), EXPECTED_TOOLS.len());
 }
 
 #[test]

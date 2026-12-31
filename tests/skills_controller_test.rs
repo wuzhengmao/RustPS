@@ -113,7 +113,7 @@ impl ToolExecutor for RecordingTool {
 }
 
 #[test]
-fn controller_without_skills_keeps_seven_tools() {
+fn controller_without_skills_keeps_base_tools() {
     let model = FakeModel::new(vec![Ok(ChatResponse::text("好的"))]);
     let tool = RecordingTool::new(json!({ "ok": true }));
     let mut controller = ChatController::new(
@@ -125,7 +125,7 @@ fn controller_without_skills_keeps_seven_tools() {
     assert_eq!(controller.send("你好").unwrap(), "好的");
     let requests = model.requests();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].tools.len(), 7);
+    assert_eq!(requests[0].tools.len(), rustps::mcp::TOOL_NAMES.len());
     assert!(
         requests[0]
             .tools
@@ -153,7 +153,7 @@ fn controller_with_skills_exposes_use_skill_tool() {
     assert_eq!(controller.send("修一下人像").unwrap(), "完成");
     let requests = model.requests();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].tools.len(), 8);
+    assert_eq!(requests[0].tools.len(), rustps::mcp::TOOL_NAMES.len() + 1);
     assert!(requests[0].tools.iter().any(|definition| {
         definition["function"]["name"] == "use_skill"
             && definition["function"]["parameters"]["type"] == "object"

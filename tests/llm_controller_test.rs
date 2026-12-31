@@ -334,7 +334,7 @@ fn controller_sends_tool_result_back_to_model() {
     assert_eq!(requests.len(), 2);
 
     let first = &requests[0];
-    assert_eq!(first.tools.len(), 7);
+    assert_eq!(first.tools.len(), rustps::mcp::TOOL_NAMES.len());
     assert!(first.tools.iter().any(|tool| {
         tool["function"]["name"].as_str() == Some("adjust_exposure")
             && tool["function"]["parameters"]["type"] == "object"

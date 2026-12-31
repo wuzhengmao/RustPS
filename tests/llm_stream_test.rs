@@ -331,7 +331,7 @@ fn chat_completion_stream_sends_stream_true_and_parses_sse() {
     );
     assert_eq!(body["stream"], true);
     assert_eq!(body["model"], "gpt-test");
-    assert_eq!(body["tools"].as_array().map(Vec::len), Some(7));
+    assert_eq!(body["tools"].as_array().map(Vec::len), Some(rustps::mcp::TOOL_NAMES.len()));
     assert_eq!(body["tool_choice"], "auto");
 }
 

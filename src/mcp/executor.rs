@@ -9,11 +9,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use crate::engine::crop::rotated_dimensions;
-use crate::engine::{Crop, EditParams, EditSession, ImageDocument};
+use crate::engine::{Crop, EditParams, EditSession, FilterPreset, ImageDocument};
 use crate::mcp::tools::{
-    CropParams, ExposureParams, OpenImageParams, RotateParams, SaveImageParams, WhiteBalanceParams,
-    TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_WHITE_BALANCE, TOOL_CROP, TOOL_GET_IMAGE_STATE,
-    TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
+    ApplyFilterParams, CropParams, ExposureParams, OpenImageParams, RotateParams, SaveImageParams,
+    WhiteBalanceParams, TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER,
+    TOOL_CROP, TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
 };
 
 /// MCP 服务与对话控制器共享的非破坏性编辑会话句柄。
@@ -41,6 +41,7 @@ fn params_json(params: EditParams) -> Value {
         "crop": crop,
         "temperature_k": params.temperature_k,
         "tint": params.tint,
+        "filter": params.filter.id(),
     })
 }
 
@@ -63,7 +64,7 @@ fn parse_params<T: DeserializeOwned>(tool: &str, arguments: &Value) -> Result<T,
         arguments.clone()
     };
     serde_json::from_value(value)
-        .map_err(|error| error_result(format!("工具 {tool} 的参数无效：{error}")))
+        .map_err(|error| error_result(format!("参数解析失败：工具 {tool} 的参数无效：{error}")))
 }
 
 fn lock_session(session: &SharedSession) -> std::sync::MutexGuard<'_, Option<EditSession>> {
@@ -85,6 +86,7 @@ pub fn execute_tool(session: &SharedSession, name: &str, arguments: &Value) -> V
         TOOL_ROTATE => execute_rotate(session, arguments),
         TOOL_CROP => execute_crop(session, arguments),
         TOOL_ADJUST_WHITE_BALANCE => execute_adjust_white_balance(session, arguments),
+        TOOL_APPLY_FILTER => execute_apply_filter(session, arguments),
         other => error_result(format!("未知工具：{other}")),
     }
 }
@@ -298,6 +300,26 @@ fn execute_adjust_white_balance(session: &SharedSession, arguments: &Value) -> V
     }
     if let Err(error) = edit_session.set_white_balance(params.temperature_k, params.tint) {
         return error_result(format!("白平衡调整失败：{error}"));
+    }
+    let after = params_json(edit_session.params());
+    before_after(before, after)
+}
+
+fn execute_apply_filter(session: &SharedSession, arguments: &Value) -> Value {
+    let params: ApplyFilterParams = match parse_params(TOOL_APPLY_FILTER, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let Some(preset) = FilterPreset::from_id(&params.preset) else {
+        return error_result(format!("应用滤镜失败：未知滤镜 {}", params.preset));
+    };
+    let before = params_json(edit_session.params());
+    if let Err(error) = edit_session.set_filter(preset) {
+        return error_result(format!("应用滤镜失败：{error}"));
     }
     let after = params_json(edit_session.params());
     before_after(before, after)

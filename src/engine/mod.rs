@@ -2,6 +2,7 @@
 
 pub mod crop;
 pub mod exposure;
+pub mod filter;
 pub mod history;
 pub mod image;
 pub mod session;
@@ -9,6 +10,7 @@ pub mod white_balance;
 
 pub use crop::{Crop, Rotation};
 pub use exposure::Exposure;
+pub use filter::{FilterPreset, apply_filter};
 pub use history::{DEFAULT_HISTORY_LIMIT, EditHistory};
 pub use image::ImageDocument;
 pub use session::{EditParams, EditSession};

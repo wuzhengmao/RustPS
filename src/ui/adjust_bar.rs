@@ -11,6 +11,8 @@ use gpui::{
 };
 
 use crate::app::App;
+use crate::engine::FilterPreset;
+use crate::ui::filter_bar;
 use crate::ui::theme::Theme;
 use crate::ui::white_balance_bar;
 
@@ -33,6 +35,7 @@ const HANDLE_HOVER_SIZE: f32 = 14.0;
 pub enum AdjustTab {
     Exposure,
     WhiteBalance,
+    Filter,
 }
 
 /// 把 EV 映射到滑块位置比例（0.0..=1.0）。
@@ -236,12 +239,13 @@ fn exposure_content(
         .child(reset)
 }
 
-/// 渲染调整栏：左侧页签（曝光/白平衡）与当前页签内容。
+/// 渲染调整栏：左侧页签（曝光/白平衡/滤镜）与当前页签内容。
 pub fn render(
     ev: f32,
     tab: AdjustTab,
     temperature_k: f32,
     tint: f32,
+    filter: FilterPreset,
     palette: &'static Theme,
     slider_bounds: Rc<Cell<Bounds<Pixels>>>,
     temperature_slider_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -271,6 +275,15 @@ pub fn render(
             cx,
             App::set_adjust_tab,
             AdjustTab::WhiteBalance,
+        ))
+        .child(tab_button(
+            "adjust-tab-filter",
+            "滤镜",
+            tab == AdjustTab::Filter,
+            palette,
+            cx,
+            App::set_adjust_tab,
+            AdjustTab::Filter,
         ));
 
     let bar = div()
@@ -297,5 +310,6 @@ pub fn render(
             tint_slider_bounds,
             cx,
         )),
+        AdjustTab::Filter => bar.child(filter_bar::render(filter, palette, cx)),
     }
 }

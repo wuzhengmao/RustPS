@@ -4,6 +4,7 @@ use anyhow::Result;
 
 use super::crop::{Crop, Rotation, normalize_rotation, rotated_dimensions, validate_crop};
 use super::exposure::{Exposure, validate_ev};
+use super::filter::{FilterPreset, apply_filter};
 use super::history::EditHistory;
 use super::image::ImageDocument;
 use super::white_balance::{WhiteBalance, validate_white_balance};
@@ -22,6 +23,8 @@ pub struct EditParams {
     pub temperature_k: f32,
     /// 色调，范围 -1.0..=1.0，默认 0.0（中性）。
     pub tint: f32,
+    /// 滤镜预设，默认 `FilterPreset::None`。
+    pub filter: FilterPreset,
 }
 
 impl Default for EditParams {
@@ -32,6 +35,7 @@ impl Default for EditParams {
             crop: None,
             temperature_k: 6500.0,
             tint: 0.0,
+            filter: FilterPreset::None,
         }
     }
 }
@@ -183,6 +187,17 @@ impl EditSession {
         Ok(())
     }
 
+    /// 设置滤镜预设；预设未变化时直接返回且不记历史。
+    pub fn set_filter(&mut self, preset: FilterPreset) -> Result<()> {
+        if self.params.filter == preset {
+            return Ok(());
+        }
+        let before = self.params;
+        self.params.filter = preset;
+        self.record_change(before);
+        Ok(())
+    }
+
     /// 由原图估算白平衡参数并写入；失败时返回错误且不改动参数。
     pub fn auto_white_balance(&mut self) -> Result<()> {
         let estimate = WhiteBalance::auto_from(&self.original)?;
@@ -198,6 +213,9 @@ impl EditSession {
         }
         let _ = Exposure::new(self.params.exposure_ev).apply(&mut rendered);
         let _ = WhiteBalance::new(self.params.temperature_k, self.params.tint).apply(&mut rendered);
+        if self.params.filter != FilterPreset::None {
+            rendered.pixels = apply_filter(&rendered.pixels, self.params.filter);
+        }
         rendered
     }
 }

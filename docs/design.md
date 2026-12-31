@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.0.13 | 最后更新：2026-12-31
+> 版本：v0.0.14 | 最后更新：2026-12-31
 
 ## 一、总体架构
 
@@ -98,6 +98,7 @@ main.rs
         ├── ui/crop_tool.rs  (裁剪选区数学与遮罩渲染，v0.0.4)
         ├── ui/adjust_bar.rs (调整栏：页签与曝光滑块等手动调整)
         ├── ui/white_balance_bar.rs (调整栏白平衡控件与映射纯函数，v0.0.5)
+        ├── ui/filter_bar.rs (调整栏滤镜页签预设按钮，v0.0.14)
         ├── ui/chat.rs       (对话面板与 ChatState，v0.0.7)
         ├── ui/text_input.rs (文本输入组件：纯状态 TextInputState + GPUI 实体，支持输入法组合，v0.0.7)
         ├── ui/ai_settings.rs(AI 设置草稿/校验/密文/环境变量提示纯函数，v0.0.7)
@@ -111,7 +112,9 @@ main.rs
         │     ├── session.rs (非破坏性编辑会话)
         │     ├── exposure.rs
         │     ├── crop.rs
-        │     └── white_balance.rs
+        │     ├── white_balance.rs
+        │     ├── filter.rs  (滤镜预设纯函数，v0.0.14)
+        │     └── history.rs (撤销历史，v0.0.13)
         └── mcp/             (MCP 通信)
               ├── server.rs
               ├── executor.rs (共享会话执行器，v0.0.6)
@@ -205,9 +208,10 @@ struct CropParams {
 | `crop` | `x, y, width, height: uint` | `before, after` | 在当前显示图像坐标中裁剪 |
 | `rotate` | `degrees: float` | `before, after` | 把顺时针旋转设为 `degrees`（规范化到 [0,360)） |
 | `adjust_white_balance` | `temperature_k: float, tint?: float` | `before, after` | 把色温/色调设为给定值（2000–50000K，-1..1） |
+| `apply_filter` | `preset: string` | `before, after` | 把滤镜设为给定预设（v0.0.14，见 §3.13） |
 
 - 所有成功结果为 `{"ok": true, ...}`；失败为 `{"ok": false, "error": "可读中文原因"}` 且 MCP 层 `isError: true`。
-- `<params>`：`{"exposure_ev": f32, "rotation_degrees": f32, "crop": {"x","y","width","height"} | null, "temperature_k": f32, "tint": f32}`。
+- `<params>`：`{"exposure_ev": f32, "rotation_degrees": f32, "crop": {"x","y","width","height"} | null, "temperature_k": f32, "tint": f32, "filter": "<id>"}`（`filter` 字段自 v0.0.14 增加）。
 - `format` 取图片文件扩展名小写，未知时为 `"unknown"`；`image` 的宽高为当前渲染结果的尺寸。
 - 旧版此表中的 `crop_image`、`rotate_image`、`value`、`temperature` 等为草案命名，已由实际上线名称取代。
 
@@ -222,7 +226,7 @@ struct CropParams {
   - 调整类结果：`before` 为调用前 `params`，`after` 为调用成功后 `params`；失败时无 `after` 且参数未变。
 - **工具定义唯一来源**：工具注册表（名称、描述、参数 JSON schema、执行语义）同时供 MCP 服务注册与 LLM `tools` 请求使用。参数 schema 由既有参数结构（`ExposureParams`、`CropParams`、`RotateParams`、`WhiteBalanceParams` 及新增 `OpenImageParams`、`SaveImageParams`）经 `schemars` 生成；`get_image_state` 无参数（schema 为无属性对象）。
 - **结果编码**：工具结果内容为 JSON 文本（成功 `{"ok": true, ...}`、失败 `{"ok": false, "error": "..."}`）；失败时 MCP 结果标记 `isError: true`。浮点按 serde_json 默认序列化；`tint` 缺省为 `0.0`。
-- **`--mcp` 模式端到端**：测试以 `env!("CARGO_BIN_EXE_rustps")` 启动 `--mcp`，经 stdin/stdout 发送 newline-delimited JSON-RPC：`initialize` → `notifications/initialized` → `tools/list`（7 个工具）→ `tools/call open_image` → `get_image_state` → `adjust_exposure(ev=1.0)` → `adjust_white_balance` → `save_image`（断言输出文件存在且尺寸正确）。所有测试不得访问外网。
+- **`--mcp` 模式端到端**：测试以 `env!("CARGO_BIN_EXE_rustps")` 启动 `--mcp`，经 stdin/stdout 发送 newline-delimited JSON-RPC：`initialize` → `notifications/initialized` → `tools/list`（v0.0.14 起 8 个工具）→ `tools/call open_image` → `get_image_state` → `adjust_exposure(ev=1.0)` → `adjust_white_balance` → `save_image`（断言输出文件存在且尺寸正确）。所有测试不得访问外网。
 
 ### 3.5 LLM 客户端与对话控制器（v0.0.6）
 
@@ -242,7 +246,7 @@ struct CropParams {
 - **测试要求（全部离线）**：
   - 假 HTTP 服务：`std::net::TcpListener` 绑定 `127.0.0.1:0` 返回脚本化响应，验证客户端请求方法/路径/鉴权头/请求体（含 `tools`、`tool_choice`、`messages` 中回传的 `tool` 结果）与解析（`tool_calls`、空 `content`、非 2xx、坏 JSON）。
   - 假模型/假工具驱动控制器：第一轮返回工具调用、第二轮返回文本 → 断言工具被调用一次、历史与最终文本正确；连续 9 轮工具调用 → 断言 8 次请求后停止并给出上限提示；未知工具/坏 JSON → 断言回传错误且继续。
-  - 工具定义一致性：MCP 服务工具名集合（7 个）与 LLM `tools` 数组名称集合相等；每个参数 schema 为 `type: object`。
+  - 工具定义一致性：MCP 服务工具名集合（v0.0.14 起 8 个）与 LLM `tools` 数组名称集合相等；每个参数 schema 为 `type: object`。
 
 ---
 
@@ -267,7 +271,7 @@ struct CropParams {
   3. `insert`: 一条 `@deepseek-ai/dsh-mcp-client` 行：`{ serverName: "rustps", transport: "stdio", command: <rustps 可执行文件绝对路径>, args: ["--mcp"], failOnStartupError: true, startupTimeoutMs: 15000 }`。
 - **DSH 行为要点（探针实测，测试实现需遵守）**：
   - 对 `/v1/chat/completions` 的请求固定带 `stream: true`，假服务必须回 SSE：`Content-Type: text/event-stream`，正文为若干 `data: <chunk JSON>\n\n` 加结尾 `data: [DONE]\n\n`；chunk 形如 `{id, object:"chat.completion.chunk", created, model, choices:[{index:0, delta, finish_reason}]}`。工具调用轮：`delta: {role:"assistant", tool_calls:[{index:0, id, type:"function", function:{name, arguments (JSON 字符串)}}]}` 且 `finish_reason: "tool_calls"`；文本轮：`delta: {role:"assistant", content: "..."}` 且 `finish_reason: "stop"`。缺 `finish_reason` 时 DSH 报 `TRANSPORT: Stream ended without finish_reason`。
-  - MCP 工具以 `mcp__<serverName>__<toolName>` 暴露，RustPS 共 7 个。
+  - MCP 工具以 `mcp__<serverName>__<toolName>` 暴露，RustPS 共 8 个（v0.0.14 起）。
   - DSH 会额外发送 `tools` 为空的辅助请求（实测首次会话出现 `tools=0, messages=2`）：假服务对此返回普通文本（`finish_reason: "stop"`）且不推进工具脚本；脚本推进只看请求中 `role:"tool"` 消息的条数。
   - `headless` profile 禁用了 `credentials-local`，无法读本机凭据；自定义 provider 的 `apiKeyEnv` 指向测试进程设置的环境变量（如 `RUSTPS_DSH_E2E_KEY=test`），不依赖真实 API Key。
   - 会话隔离：`DSH_HOME=<临时目录>`，把真实 `~/.dsh/profiles`（及存在时的 `~/.dsh/skills`）以软链放入临时目录，会话写入 `<临时目录>/sessions`，不污染真实 DSH 数据。
@@ -514,6 +518,29 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
   - 工具栏左侧新增 `undo-button`（文本「撤销」，点击调用 `App::undo`）与 `redo-button`（文本「重做」，点击调用 `App::redo`），在可撤销/可重做时正常显示，否则 `.opacity(0.4)` 且不绑定 `on_click`
   - 工具栏与裁剪按钮间距保持不变，最小窗口 1024px 下不溢出（新增两个按钮约 90px；当前工具栏在最小窗口有 644px 可用，请核对布局）
 
+### 3.13 滤镜预设（v0.0.14）
+
+- **引擎模块**（`src/engine/filter.rs`，纯函数、无 GPUI 依赖）：
+  - `pub enum FilterPreset { None, BlackWhite, Sepia, Warm, Cool, Vivid }`，derive `Debug, Clone, Copy, PartialEq, Eq, Default`（`#[default] None`）
+  - `pub const ALL: [FilterPreset; 6]`（顺序：原图 → 黑白 → 怀旧 → 暖调 → 冷调 → 鲜艳）
+  - `pub fn id(&self) -> &'static str`：`"none" | "black_white" | "sepia" | "warm" | "cool" | "vivid"`
+  - `pub fn display_name(&self) -> &'static str`：「原图」「黑白」「怀旧」「暖调」「冷调」「鲜艳」
+  - `pub fn from_id(id: &str) -> Option<FilterPreset>`（接受小写 id；测试只用小写）
+  - `pub fn apply_filter(image: &RgbaImage, preset: FilterPreset) -> RgbaImage`：按 §2.15 公式逐像素计算，`None` 返回逐字节相同的副本；尺寸与 alpha 不变
+- **参数与会话**：`EditParams` 增加 `filter: FilterPreset`（默认 `None`）；`EditSession::set_filter(&mut self, preset: FilterPreset) -> Result<()>`（值相同直接 Ok 不记历史；通过既有 `record_change` 记录历史，因此可撤销/重做）；`render()` 在 WhiteBalance 之后调用 `apply_filter`；`params_json` 增加 `"filter": params.filter.id()`。
+- **MCP 工具**：`src/mcp/tools.rs` 增加 `TOOL_APPLY_FILTER = "apply_filter"` 与 `ApplyFilterParams { preset: String }`（schemars schema），`TOOL_NAMES` 扩为 8 个；`tool_definitions()` 增加定义（描述说明可用预设 id）；`execute_tool` 分发 `execute_apply_filter`：`parse_params` 失败沿用「参数解析失败：…」格式，`FilterPreset::from_id` 失败返回 `{"ok": false, "error": "应用滤镜失败：未知滤镜 {preset}"}`，未打开图片返回既有 NO_IMAGE 错误，成功返回 `{"ok": true, "before": …, "after": …}`。
+- **系统提示**：`SYSTEM_PROMPT` 工具说明补充 `apply_filter` 用途。
+- **界面**（`src/ui/filter_bar.rs` + `src/ui/adjust_bar.rs`）：`AdjustTab` 增加 `Filter` 变体；新增 `adjust-tab-filter` 页签按钮（文案「滤镜」）；新增 `filter_bar::render(preset: FilterPreset, palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement`，横向 6 个按钮 id `filter-<id>`，样式与宽度预算见 §4.10；`App` 新增 `pub(crate) fn set_filter(&mut self, preset: FilterPreset, cx: &mut Context<Self>)`：锁会话调 `session.set_filter(preset)`，成功后 `session.render()` 替换共享文档、`document_revision++`、`cx.notify()`，失败写 `status_message`。
+- **测试更新（由 lead 完成）**：既有测试对工具数量 7 的断言已改为与 `TOOL_NAMES.len()`/`EXPECTED_TOOLS.len()` 比较，并在 `EXPECTED_TOOLS` 加入 `apply_filter`；CC 不得修改既有测试文件。
+
+### 4.10 滤镜页签交互（v0.0.14）
+
+- 页签顺序：曝光、白平衡、滤镜；页签按钮 id：`adjust-tab-exposure`、`adjust-tab-white-balance`、`adjust-tab-filter`。
+- 滤镜内容：`div` 横向 `gap_1`，6 个预设按钮，id 分别为 `filter-none`、`filter-black_white`、`filter-sepia`、`filter-warm`、`filter-cool`、`filter-vivid`；文字用 `display_name()`。
+- 按钮样式：高度 28px、`px_2`、`rounded_md`、`border_1`、`text_sm`；未选中：边框 `palette.border`、背景 `palette.surface`、文字 `palette.text_muted`；选中：边框与文字 `palette.accent`、背景 `palette.panel`；未选中 hover：边框 `palette.accent`、文字 `palette.text`。
+- 宽度预算：最小窗口 1024px 时预览列约 644px，扣内边距 32px 为 612px；页签组 3 项约 120px + 间距 12px；6 个按钮每个约 46px（2 字文本 + `px_2` + 边框）合计约 296px；总计约 430px ≤ 612px。
+- 点击行为：点击预设按钮调用 `App::set_filter(preset, cx)`，立即渲染并刷新预览；重复点击当前预设不产生新历史记录。
+
 
 ## 五、技术决策记录
 
@@ -568,7 +595,7 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 上下文裁剪 | 每次请求前 `trim_history` 以 24,000 字符为预算保留最新后缀，切点对齐 User 消息边界 | 不孤立的 Tool / Assistant 消息，保证 OpenAI 兼容接口接受的消息序列合法 |
 | 取消回滚与裁剪兼容 | 取消时从历史末尾弹出到本轮 User 消息为止，而非按旧下标截断 | 裁剪可能丢掉旧消息使下标失效；按内容回滚更稳健 |
 | 技能加载方式 | 系统提示只列 id 与描述，正文由 `use_skill` 工具按需读取（参考 dbx skill_tools 的按需技能模式） | 技能正文不占系统提示常驻上下文；技能较多时仍可控 |
-| 技能工具注入条件 | 仅当控制器有技能时在工具列表追加 `use_skill`，默认仍为 7 个 MCP 工具 | 既有工具数量断言与 MCP 协议保持不变；无技能时零开销 |
+| 技能工具注入条件 | 仅当控制器有技能时在工具列表追加 `use_skill`，默认仍为基础 MCP 工具（v0.0.14 起 8 个） | 既有工具数量断言与 MCP 协议保持不变；无技能时零开销 |
 | 记忆存储 | 配置目录 `memory.json` 的 `notes` 文本，按行拆条注入系统提示 | 纯文本文件便于用户直接编辑，与 settings/sessions 同目录；无需额外依赖 |
 | 设置页记忆保存 | 随「保存 AI 设置」一并保存记忆文本，并立即 `set_memory` | 与现有保存交互一致，不新增独立按钮与分类 |
 | 撤销历史存放位置 | `EditHistory` 放在 `EditSession` 内，随参数 setter 自动记录 | AI/MCP 与手动修改共用同一历史，撤销覆盖全部来源；引擎层纯逻辑可单测 |
@@ -578,6 +605,10 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 撤销与 AI 忙碌 | `is_busy` 期间忽略撤销/重做 | 避免与后台生成中的 AI 修改交错，产生难以解释的状态 |
 | 输入框内快捷键 | 文本输入框自行处理撤销重做并阻止冒泡，全局动作不触发 | 不破坏用户输入体验 |
 | 撤销历史上限 | 50 条，超过丢弃最旧 | 参数快照很小，但避免无限增长 |
+| 滤镜作为渲染末段参数 | `filter: FilterPreset` 存于 `EditParams`，渲染时最后应用 | 统一撤销/保存/MCP 参数视图，滤镜可被 AI 与撤销覆盖 |
+| 滤镜实现位置 | 纯函数模块 `src/engine/filter.rs` 直接逐像素处理 `RgbaImage` | 无依赖、结果确定、便于单测，不改变尺寸 |
+| 滤镜 UI 复用调整栏页签 | 新增「滤镜」页签与 `filter_bar.rs` 按钮组 | 与曝光/白平衡控件同层，最小窗口宽度预算可控 |
+| MCP 工具扩展方式 | 新增独立 `apply_filter` 工具，工具数量断言改为动态比较 | 不破坏既有工具语义；测试不再因工具数量增长误报 |
 
 ---
 

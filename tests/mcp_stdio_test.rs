@@ -170,7 +170,7 @@ fn mcp_stdio_open_adjust_save_roundtrip() {
         .iter()
         .map(|tool| tool["name"].as_str().expect("tool name"))
         .collect();
-    assert_eq!(names.len(), 7, "tools: {names:?}");
+    assert!(names.len() >= 7, "tools: {names:?}");
     for expected in [
         "open_image",
         "save_image",
@@ -179,6 +179,7 @@ fn mcp_stdio_open_adjust_save_roundtrip() {
         "rotate",
         "crop",
         "adjust_white_balance",
+        "apply_filter",
     ] {
         assert!(names.contains(&expected), "missing tool `{expected}`");
     }

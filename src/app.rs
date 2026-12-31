@@ -16,7 +16,7 @@ use crate::chat_sessions::{
     self, ChatSessions, chat_messages_from_session, llm_history_from_session,
     session_messages_from_chat,
 };
-use crate::engine::{Crop, EditParams, EditSession, ImageDocument};
+use crate::engine::{Crop, EditParams, EditSession, FilterPreset, ImageDocument};
 use crate::llm::{
     ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models, load_memory,
     load_skills, memory,
@@ -1459,6 +1459,37 @@ impl App {
         }
     }
 
+    /// 把滤镜预设写入编辑会话并重渲染共享文档（重复点击当前预设不记历史）。
+    pub(crate) fn set_filter(&mut self, preset: FilterPreset, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if session.params().filter == preset {
+                return;
+            }
+            match session.set_filter(preset) {
+                Ok(()) => Ok(session.render()),
+                Err(error) => Err(format!("滤镜设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
     pub(crate) fn reset_white_balance(&mut self, cx: &mut Context<Self>) {
         self.wb_temperature_dragging = false;
         self.wb_tint_dragging = false;
@@ -1936,6 +1967,7 @@ impl Render for App {
                 self.adjust_tab,
                 params.temperature_k,
                 params.tint,
+                params.filter,
                 palette,
                 self.exposure_slider_bounds.clone(),
                 self.wb_temperature_slider_bounds.clone(),
