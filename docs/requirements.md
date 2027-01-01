@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.10 | 状态：MVP 定义 | 最后更新：2027-01-01
+> 版本：v0.2.11 | 状态：MVP 定义 | 最后更新：2027-01-01
 
 ## 一、产品定位
 
@@ -128,7 +128,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 **MCP 工具与 LLM 对接（v0.0.6）**
 
-- **工具清单（固定名称，MCP 服务与应用内对话共用）**：`open_image(path)`、`save_image(path)`、`get_image_state()`、`adjust_exposure(ev)`、`rotate(degrees)`、`crop(x, y, width, height)`、`adjust_white_balance(temperature_k, tint?)`，共 7 个（v0.0.14 起新增 `apply_filter(preset)`，v0.0.15 起新增 `adjust_levels(black_point, white_point, gamma)`，共 9 个；v0.0.16 起新增 `adjust_detail(sharpen_amount, denoise_strength)`，共 10 个；v0.0.17 起新增 `adjust_curve(shadows, midtones, highlights)`，共 11 个；v0.1.2 起新增 `get_image_preview()`；v0.1.4 起新增 `adjust_cutout(enabled, tolerance, feather)`；v0.1.5 起新增 `erase_region(x, y, width, height)`；v0.2.0 起新增 `adjust_tone_mapping(shadows, highlights)`；v0.2.1 起新增 `adjust_region(...)`；v0.2.2 起新增 `detect_faces()`；v0.2.3 起新增 `adjust_beauty(smooth, whiten, tone, blemish)`；v0.2.5 起新增 `adjust_face_shape(slim_face, big_eyes, slim_nose, chin)`，共 19 个）。
+- **工具清单（固定名称，MCP 服务与应用内对话共用）**：`open_image(path)`、`save_image(path)`、`get_image_state()`、`adjust_exposure(ev)`、`rotate(degrees)`、`crop(x, y, width, height)`、`adjust_white_balance(temperature_k, tint?)`，共 7 个（v0.0.14 起新增 `apply_filter(preset)`，v0.0.15 起新增 `adjust_levels(black_point, white_point, gamma)`，共 9 个；v0.0.16 起新增 `adjust_detail(sharpen_amount, denoise_strength)`，共 10 个；v0.0.17 起新增 `adjust_curve(shadows, midtones, highlights)`，共 11 个；v0.1.2 起新增 `get_image_preview()`；v0.1.4 起新增 `adjust_cutout(enabled, tolerance, feather)`；v0.1.5 起新增 `erase_region(x, y, width, height)`；v0.2.0 起新增 `adjust_tone_mapping(shadows, highlights)`；v0.2.1 起新增 `adjust_region(...)`；v0.2.2 起新增 `detect_faces()`；v0.2.3 起新增 `adjust_beauty(smooth, whiten, tone, blemish)`；v0.2.5 起新增 `adjust_face_shape(slim_face, big_eyes, slim_nose, chin)`；v0.2.10 起新增 `adjust_body(slim_body, slim_waist, slim_legs, long_legs)`，共 20 个；v0.2.11 起新增 `adjust_makeup(lipstick, blush, eyeshadow, contour, highlight)` 与 `adjust_background_blur(strength)`，共 22 个）。
 - **绝对参数语义**：`adjust_exposure(ev)` 把曝光设为 `ev`（范围 -5..5，非有限或越界返回失败且不改参数）；`rotate(degrees)` 把旋转设为给定角度（规范化到 [0°,360°)，角度变化时清空裁剪，与界面一致）；`crop(x,y,width,height)` 在**当前显示图像**（旋转后、已有裁剪之后）的像素坐标中裁剪并叠加到已有裁剪之上（与界面「确认裁剪」等价）；`adjust_white_balance(temperature_k, tint)` 设为给定色温/色调（2000–50000K、-1..1，`tint` 缺省为 0）。任一调整失败都不修改当前参数。
 - **结果 JSON**：成功为 `{"ok": true, ...}`；失败为 `{"ok": false, "error": "可读中文原因"}` 且 MCP 层标记 `isError: true`。
   - 调整类：`{"ok": true, "before": <params>, "after": <params>}`
@@ -981,6 +981,62 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - MCP：`TOOL_ADJUST_BODY = "adjust_body"`，`TOOL_NAMES` 20 项（追加末尾）；`AdjustBodyParams { slim_body, slim_waist, slim_legs, long_legs }` 全必填 f32；工具描述中文说明四个参数及 0–1 范围；`execute_adjust_body` 错误前缀「美体调整失败：」；`get_image_state`、`before`、`after` 的 `params` 增加 `"body": { "slim_body", "slim_waist", "slim_legs", "long_legs" }`。
 
 
+### 2.37 妆容与立体、背景虚化（v0.2.11）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-MAKEUP-01 | 妆容参数与校验 | 新增 `Makeup { lipstick, blush, eyeshadow, contour, highlight }`（五个参数范围 [0, 1]，默认全 0 即恒等，预设 0.55/0.35/0.30/0.25/0.30）并挂到 `EditParams.makeup`；提供 `is_identity`、`preset` 与 `validate_makeup`（中文错误文案）；非有限或越界拒绝且不改状态 | P0 |
+| F-MAKEUP-02 | 妆容叠加 | 基于人脸 5 个关键点与面部几何生成五类椭圆软蒙版（口红在嘴部、腮红在双颊、眼影在双眼上方、修容在脸侧、高光在额头/鼻梁/下巴），乘皮肤权重只在皮肤上叠色；恒等、无人脸或空列表返回 `image.clone()`；输出尺寸与 alpha 不变 | P0 |
+| F-MAKEUP-03 | 背景虚化 | 新增 `BackgroundBlur { strength }`（0..1，默认 0）与 `apply_background_blur(image, blur, mask)`：按人像分割软蒙版只虚化背景、人像区域保持逐字节不变；半径为 `0.02 × max(w, h) × strength` 四舍五入并封顶 24；alpha 不变 | P0 |
+| F-MAKEUP-04 | 会话、界面与工具接入 | `EditSession::set_makeup`/`set_background_blur`；渲染顺序 `beauty → makeup → face_shape → body → background_blur → cutout`；历史标签「妆容」「背景虚化」；人像分类新增「妆容」「虚化」页签；MCP 新增第 21、22 个工具 `adjust_makeup`、`adjust_background_blur`；草稿自动携带两字段 | P0 |
+
+**妆容参数与校验**
+
+- `pub struct Makeup { pub lipstick: f32, pub blush: f32, pub eyeshadow: f32, pub contour: f32, pub highlight: f32 }`（derive `Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize`，`#[serde(default)]`）。
+- `Makeup::is_identity(&self) -> bool`：五个参数均为 0.0。
+- `Makeup::preset() -> Self`：`lipstick: 0.55, blush: 0.35, eyeshadow: 0.30, contour: 0.25, highlight: 0.30`。
+- `pub fn validate_makeup(makeup: &Makeup) -> Result<(), String>`：任一参数非有限 →「妆容参数必须是有限数值」；越界 →「口红强度/腮红强度/眼影强度/修容强度/高光强度 {v} 超出允许范围 [0, 1]」。
+
+**妆容叠加（`apply_makeup(image, makeup, faces)`）**
+
+- 关键点：`e0 = landmarks[0]`（右眼）、`e1 = landmarks[1]`（左眼）、`nose = landmarks[2]`（鼻尖）、`m0 = landmarks[3]`、`m1 = landmarks[4]`（左右嘴角）；眼距 `d = |e1 − e0|`；嘴角宽 `mw = |m1 − m0|`；脸框 `w = face.width`、`h = face.height`。
+- 椭圆权重：`falloff(v) = (1 − v)²`（`v < 1`，否则 0），`v = ((px−cx)/rx)² + ((py−cy)/ry)²`。
+- 五类区域：
+  - 口红：中心为两嘴角中点 `(m0 + m1)/2`，`rx = 0.62·mw`、`ry = 0.36·mw`。
+  - 腮红：左右各一椭圆，中心 `(e0.x − 0.10d, e0.y + 0.90d)` 与 `(e1.x + 0.10d, e1.y + 0.90d)`，`rx = 0.42d`、`ry = 0.30d`。
+  - 眼影：左右眼各一椭圆，中心 `(e.x, e.y − 0.16d)`，`rx = 0.36d`、`ry = 0.20d`。
+  - 修容：左右脸侧各一椭圆，中心 `(face.x + 0.05w, y_cheek)` 与 `(face.x + 0.95w, y_cheek)`，`y_cheek = (nose.y + mouth_y)/2`（`mouth_y = (m0.y + m1.y)/2`），`rx = 0.12w`、`ry = 0.28h`。
+  - 高光：三个椭圆——额头 `(face.x + 0.5w, face.y + 0.20h)`（`rx = 0.18w`、`ry = 0.10h`）、鼻梁 `(nose.x, (e0.y + nose.y)/2)`（`rx = 0.06w`、`ry = 0.12h`）、下巴 `(face.x + 0.5w, face.y + 0.96h)`（`rx = 0.12w`、`ry = 0.06h`）。
+- 权重：同一特征多椭圆取最大权重；多张脸累加后钳制到 [0, 1]；再乘 `beauty::soft_skin_weight(r, g, b)`（非皮肤为 0，故背景/牙齿/灰色像素不被染）。
+- 叠色顺序与公式（`w` 为最终权重、`s` 为该参数强度）：
+  - 口红：向目标色 `[196, 44, 68]` 混合，系数 `0.65`；腮红：向 `[236, 140, 150]` 混合，系数 `0.45`；眼影：向 `[140, 100, 120]` 混合，系数 `0.45`；均为 `out = src + (target − src) · w · s · 系数`。
+  - 修容：压暗 `out = src · (1 − w · s · 0.30)`。
+  - 高光：提亮 `out = src + (255 − src) · w · s · 0.35`。
+- 逐通道四舍五入并钳制到 [0, 255]，alpha 保持源值；恒等、无人脸、空图像返回 `image.clone()`。
+- 公开纯函数 `pub fn apply_makeup(image: &RgbaImage, makeup: &Makeup, faces: &[Face]) -> RgbaImage`。
+
+**背景虚化参数与算法**
+
+- `pub struct BackgroundBlur { pub strength: f32 }`（derive `Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize`，`#[serde(default)]`）；`is_identity()`（`strength == 0.0`）。
+- `pub fn validate_background_blur(blur: &BackgroundBlur) -> Result<(), String>`：非有限 →「背景虚化参数必须是有限数值」；不在 [0, 1] →「虚化强度 {v} 超出允许范围 [0, 1]」。
+- 公开常量：`MAX_BLUR_STRENGTH: f32 = 1.0`、`MAX_BLUR_RADIUS: u32 = 24`、`BLUR_RADIUS_SCALE: f32 = 0.02`。
+- `pub fn blur_radius(width: u32, height: u32, strength: f32) -> u32`：`strength` 非有限或 ≤ 0、宽或高为 0 → 0；否则 `strength.clamp(0.0, 1.0) → ((width.max(height) as f32) * BLUR_RADIUS_SCALE * s).round() as u32` 并钳制到 `0..=MAX_BLUR_RADIUS`。例：100×100 强度 1 → 2；1000×1000 强度 1 → 20；1000×1000 强度 0.5 → 10；4000×4000 强度 1 → 24（封顶）；16×16 强度 1 → 0。
+- `pub fn apply_background_blur(image: &RgbaImage, blur: &BackgroundBlur, mask: &[f32]) -> RgbaImage`：恒等、蒙版长度不符、蒙版或图像为空、半径 0 → `image.clone()`；否则对整图 RGB 做可分离盒式模糊（先水平后垂直，窗口 `[x−r, x+r]` 越界按边缘截断，滑动窗口均值），再按软蒙版合成 `out = src · m + blurred · (1 − m)`（`m = mask[i].clamp(0.0, 1.0)`），四舍五入钳制；alpha 保持源值；人像（`m = 1`）逐字节不变。
+- `EditSession::render` 用 `portrait::person_mask(&rendered.pixels)` 计算蒙版；分割失败时跳过，不报错。
+
+**会话、界面与 MCP**
+
+- `EditParams` 追加 `pub makeup: Makeup` 与 `pub background_blur: BackgroundBlur`（`#[serde(default)]`，保持 `Copy`）；`restore_params` 校验 `validate_makeup` 与 `validate_background_blur`。
+- `EditSession::set_makeup(&mut self, makeup: Makeup) -> Result<(), String>`、`EditSession::set_background_blur(&mut self, blur: BackgroundBlur) -> Result<(), String>`：validate → 同值返回 `Ok(())` → `record_change` 后写入。
+- `render()` 顺序：… → detail → beauty → **makeup** → **face_shape** → body → **background_blur** → cutout；makeup 与 face_shape 共用一次 `detect_faces(&rendered.pixels)`（`!makeup.is_identity() || !face_shape.is_identity()` 时检测；`Ok` 且非空才依次应用 makeup、face_shape；失败或空列表跳过）。
+- `history::describe_change` 在「美体」之后、「抠图」之前追加：`if before.makeup != after.makeup { parts.push("妆容"); }`、`if before.background_blur != after.background_blur { parts.push("背景虚化"); }`。
+- 调整栏：`AdjustTab::Makeup`（页签 id `adjust-tab-makeup`、标签「妆容」）与 `AdjustTab::BackgroundBlur`（`adjust-tab-background-blur`、标签「虚化」）；`SidebarCategory::Portrait.tabs()` 顺序 `[Cutout, Beauty, Face, Body, Makeup, BackgroundBlur]`；`category_for_tab` 均归 `SidebarCategory::Portrait`。
+- 妆容页签（`src/ui/makeup_bar.rs`）：五行滑块 `ValueField::MakeupLipstick`（口红）/`MakeupBlush`（腮红）/`MakeupEyeshadow`（眼影）/`MakeupContour`（修容）/`MakeupHighlight`（高光），元素 id 由 `control_row` 生成（`makeup-lipstick`、`makeup-blush`、`makeup-eyeshadow`、`makeup-contour`、`makeup-highlight`）；最后一行 `makeup-preset`「一键妆容」（`App::apply_makeup_preset`）与 `makeup-reset`「重置」（`App::reset_makeup`）；值域 0–1、步进 0.05、两位小数；`App::set_makeup` 错误前缀「妆容设置失败：」；套用预设与重置状态提示「已套用一键妆容」「已重置妆容」。
+- 虚化页签（`src/ui/background_blur_bar.rs`）：一行滑块 `ValueField::BackgroundBlur`（虚化，id `background-blur`）；最后一行 `blur-reset`「重置」（`App::reset_background_blur`）；值域 0–1、步进 0.05；`App::set_background_blur` 错误前缀「背景虚化设置失败：」；重置状态提示「已重置背景虚化」。
+- `ValueField` 追加 6 个变体（`ALL` 末尾按上述顺序；`value_range` 均为 `(0.0, 1.0, 0.05)`）；`App::field_value`/`value_from_fraction`/`apply_field` 同步接入。
+- MCP：`TOOL_ADJUST_MAKEUP = "adjust_makeup"`、`TOOL_ADJUST_BACKGROUND_BLUR = "adjust_background_blur"`；`TOOL_NAMES` 22 项（追加末尾）；`AdjustMakeupParams { lipstick, blush, eyeshadow, contour, highlight }`（全必填 f32）、`AdjustBackgroundBlurParams { strength }`（必填 f32）；工具描述中文说明各参数与 0–1 范围；`execute_adjust_makeup` 错误前缀「妆容调整失败：」、`execute_adjust_background_blur` 错误前缀「背景虚化调整失败：」；`params`（`get_image_state`、`before`、`after`）增加 `"makeup": { lipstick, blush, eyeshadow, contour, highlight }` 与 `"background_blur": { strength }`。
+
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -1082,7 +1138,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.8 | 修复与完善（AI 面板位置、撤回图标、草稿与自动保存、文本框选区、美颜算法优化） | 已完成 |
 | v0.2.9 | 修复：脸型五官变形算法重写（有界、光滑、不折叠、特征隔离的位移场） | 已完成 |
 | v0.2.10 | 美体塑形（瘦身/瘦腰/瘦腿/长腿、美体页签、adjust_body 工具） | 已完成 |
-| v0.2.11 | 妆容与立体、背景虚化 | |
+| v0.2.11 | 妆容与立体、背景虚化（口红/腮红/眼影/修容/高光、妆容页签、背景虚化与虚化页签、adjust_makeup 与 adjust_background_blur 工具） | 已完成 |
 | v0.2.12 | 美颜配方与一键套用 | |
 | v0.3.0 | 批量操作与收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

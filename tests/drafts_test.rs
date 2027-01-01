@@ -6,8 +6,9 @@ use rustps::drafts::{
     Draft, DraftStore, draft_title, load_from, save_to,
 };
 use rustps::engine::{
-    BodyShape, Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion, FaceShape,
-    FilterPreset, ImageDocument, Levels, RegionLayer, RegionShape, SkinBeauty, ToneMapping,
+    BackgroundBlur, BodyShape, Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion,
+    FaceShape, FilterPreset, ImageDocument, Levels, Makeup, RegionLayer, RegionShape, SkinBeauty,
+    ToneMapping,
 };
 
 fn sample_draft(id: &str, updated_at: u64) -> Draft {
@@ -205,6 +206,14 @@ fn draft_params_serde_roundtrip() {
             slim_legs: 0.1,
             long_legs: 0.2,
         },
+        makeup: Makeup {
+            lipstick: 0.4,
+            blush: 0.3,
+            eyeshadow: 0.25,
+            contour: 0.2,
+            highlight: 0.15,
+        },
+        background_blur: BackgroundBlur { strength: 0.5 },
     };
     let json = serde_json::to_string(&params).expect("EditParams 应可序列化");
     let restored: EditParams = serde_json::from_str(&json).expect("EditParams 应可反序列化");

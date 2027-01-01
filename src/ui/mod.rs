@@ -3,6 +3,7 @@
 pub mod adjust_bar;
 pub mod ai_settings;
 pub mod app_icon;
+pub mod background_blur_bar;
 pub mod beauty_bar;
 pub mod body_bar;
 pub mod chat;
@@ -16,6 +17,7 @@ pub mod face_shape_bar;
 pub mod filter_bar;
 pub mod layout;
 pub mod levels_bar;
+pub mod makeup_bar;
 pub mod preview;
 pub mod region_bar;
 pub mod save;

@@ -69,6 +69,12 @@ pub fn describe_change(before: &EditParams, after: &EditParams) -> String {
     if before.body != after.body {
         parts.push("美体".to_string());
     }
+    if before.makeup != after.makeup {
+        parts.push("妆容".to_string());
+    }
+    if before.background_blur != after.background_blur {
+        parts.push("背景虚化".to_string());
+    }
     if before.cutout != after.cutout {
         if after.cutout.enabled {
             parts.push("抠图".to_string());

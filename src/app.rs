@@ -21,9 +21,9 @@ use crate::chat_sessions::{
 };
 use crate::drafts::{self, Draft, DraftStore};
 use crate::engine::{
-    BodyShape, Crop, Curve, Cutout, Detail, EditCheckpoint, EditParams, EditSession, EraseRegion,
-    FaceShape, FilterPreset, ImageDocument, Levels, MAX_REGION_LAYERS, RegionLayer, RegionShape,
-    SkinBeauty, ToneMapping,
+    BackgroundBlur, BodyShape, Crop, Curve, Cutout, Detail, EditCheckpoint, EditParams,
+    EditSession, EraseRegion, FaceShape, FilterPreset, ImageDocument, Levels, MAX_REGION_LAYERS,
+    Makeup, RegionLayer, RegionShape, SkinBeauty, ToneMapping,
 };
 use crate::llm::{
     ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models, load_memory,
@@ -44,8 +44,9 @@ use crate::ui::sidebar::{self, SidebarCategory};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
 use crate::ui::{
-    adjust_bar, beauty_bar, body_bar, curve_bar, cutout_bar, detail_bar, drafts_ui, face_shape_bar,
-    levels_bar, preview, region_bar, status_bar, title_bar, tone_bar, toolbar, white_balance_bar,
+    adjust_bar, background_blur_bar, beauty_bar, body_bar, curve_bar, cutout_bar, detail_bar,
+    drafts_ui, face_shape_bar, levels_bar, makeup_bar, preview, region_bar, status_bar, title_bar,
+    tone_bar, toolbar, white_balance_bar,
 };
 
 actions!(rustps, [OpenImage, SaveImage, Undo, Redo]);
@@ -2118,6 +2119,12 @@ impl App {
             ValueField::BodyWaist => params.body.slim_waist,
             ValueField::BodyLegs => params.body.slim_legs,
             ValueField::BodyLongLegs => params.body.long_legs,
+            ValueField::MakeupLipstick => params.makeup.lipstick,
+            ValueField::MakeupBlush => params.makeup.blush,
+            ValueField::MakeupEyeshadow => params.makeup.eyeshadow,
+            ValueField::MakeupContour => params.makeup.contour,
+            ValueField::MakeupHighlight => params.makeup.highlight,
+            ValueField::BackgroundBlur => params.background_blur.strength,
         }
     }
 
@@ -2154,6 +2161,12 @@ impl App {
             | ValueField::BodyWaist
             | ValueField::BodyLegs
             | ValueField::BodyLongLegs => body_bar::unit_from_fraction(fraction),
+            ValueField::MakeupLipstick
+            | ValueField::MakeupBlush
+            | ValueField::MakeupEyeshadow
+            | ValueField::MakeupContour
+            | ValueField::MakeupHighlight => makeup_bar::unit_from_fraction(fraction),
+            ValueField::BackgroundBlur => background_blur_bar::strength_from_fraction(fraction),
         }
     }
 
@@ -2346,6 +2359,48 @@ impl App {
                 BodyShape {
                     long_legs: value,
                     ..params.body
+                },
+                cx,
+            ),
+            ValueField::MakeupLipstick => self.set_makeup(
+                Makeup {
+                    lipstick: value,
+                    ..params.makeup
+                },
+                cx,
+            ),
+            ValueField::MakeupBlush => self.set_makeup(
+                Makeup {
+                    blush: value,
+                    ..params.makeup
+                },
+                cx,
+            ),
+            ValueField::MakeupEyeshadow => self.set_makeup(
+                Makeup {
+                    eyeshadow: value,
+                    ..params.makeup
+                },
+                cx,
+            ),
+            ValueField::MakeupContour => self.set_makeup(
+                Makeup {
+                    contour: value,
+                    ..params.makeup
+                },
+                cx,
+            ),
+            ValueField::MakeupHighlight => self.set_makeup(
+                Makeup {
+                    highlight: value,
+                    ..params.makeup
+                },
+                cx,
+            ),
+            ValueField::BackgroundBlur => self.set_background_blur(
+                BackgroundBlur {
+                    strength: value,
+                    ..params.background_blur
                 },
                 cx,
             ),
@@ -3117,6 +3172,179 @@ impl App {
             }
             Ok(None) => {
                 self.status_message = Some("已重置美体".to_string());
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 把妆容参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
+    pub(crate) fn set_makeup(&mut self, makeup: Makeup, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if session.params().makeup == makeup {
+                return;
+            }
+            match session.set_makeup(makeup) {
+                Ok(()) => Ok(session.render()),
+                Err(error) => Err(format!("妆容设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 重置妆容参数为默认值并刷新预览；无变化时也刷新界面。
+    pub(crate) fn reset_makeup(&mut self, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<Option<ImageDocument>, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let changed = session.params().makeup != Makeup::default();
+            match session.set_makeup(Makeup::default()) {
+                Ok(()) if changed => Ok(Some(session.render())),
+                Ok(()) => Ok(None),
+                Err(error) => Err(format!("妆容设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(Some(rendered)) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
+                self.status_message = Some("已重置妆容".to_string());
+                cx.notify();
+            }
+            Ok(None) => {
+                self.status_message = Some("已重置妆容".to_string());
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 套用一键妆容预设并刷新预览；无变化时也刷新界面。
+    pub(crate) fn apply_makeup_preset(&mut self, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<Option<ImageDocument>, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let preset = Makeup::preset();
+            let changed = session.params().makeup != preset;
+            match session.set_makeup(preset) {
+                Ok(()) if changed => Ok(Some(session.render())),
+                Ok(()) => Ok(None),
+                Err(error) => Err(format!("妆容设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(Some(rendered)) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
+                self.status_message = Some("已套用一键妆容".to_string());
+                cx.notify();
+            }
+            Ok(None) => {
+                self.status_message = Some("已套用一键妆容".to_string());
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 把背景虚化参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
+    pub(crate) fn set_background_blur(&mut self, blur: BackgroundBlur, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if session.params().background_blur == blur {
+                return;
+            }
+            match session.set_background_blur(blur) {
+                Ok(()) => Ok(session.render()),
+                Err(error) => Err(format!("背景虚化设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 重置背景虚化参数为默认值并刷新预览；无变化时也刷新界面。
+    pub(crate) fn reset_background_blur(&mut self, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<Option<ImageDocument>, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let changed = session.params().background_blur != BackgroundBlur::default();
+            match session.set_background_blur(BackgroundBlur::default()) {
+                Ok(()) if changed => Ok(Some(session.render())),
+                Ok(()) => Ok(None),
+                Err(error) => Err(format!("背景虚化设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(Some(rendered)) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
+                self.status_message = Some("已重置背景虚化".to_string());
+                cx.notify();
+            }
+            Ok(None) => {
+                self.status_message = Some("已重置背景虚化".to_string());
                 cx.notify();
             }
             Err(message) => {

@@ -5,6 +5,7 @@ use gpui::{AnyElement, ClickEvent, Context, IntoElement, div, px};
 
 use crate::app::App;
 use crate::engine::{EditParams, MAX_REGION_LAYERS};
+use crate::ui::background_blur_bar;
 use crate::ui::beauty_bar;
 use crate::ui::body_bar;
 use crate::ui::control_row::{ROW_GAP, RowContext, button_row, panel_button, slider_row};
@@ -14,6 +15,7 @@ use crate::ui::detail_bar;
 use crate::ui::face_shape_bar;
 use crate::ui::filter_bar;
 use crate::ui::levels_bar;
+use crate::ui::makeup_bar;
 use crate::ui::region_bar;
 use crate::ui::sidebar::SidebarCategory;
 use crate::ui::theme::Theme;
@@ -40,6 +42,8 @@ pub enum AdjustTab {
     Beauty,
     Face,
     Body,
+    Makeup,
+    BackgroundBlur,
 }
 
 /// 把 EV 映射到滑块位置比例（0.0..=1.0）。
@@ -119,6 +123,8 @@ fn tab_id(tab: AdjustTab) -> &'static str {
         AdjustTab::Beauty => "adjust-tab-beauty",
         AdjustTab::Face => "adjust-tab-face",
         AdjustTab::Body => "adjust-tab-body",
+        AdjustTab::Makeup => "adjust-tab-makeup",
+        AdjustTab::BackgroundBlur => "adjust-tab-background-blur",
     }
 }
 
@@ -136,6 +142,8 @@ fn tab_label(tab: AdjustTab) -> &'static str {
         AdjustTab::Beauty => "美颜",
         AdjustTab::Face => "脸型",
         AdjustTab::Body => "美体",
+        AdjustTab::Makeup => "妆容",
+        AdjustTab::BackgroundBlur => "虚化",
     }
 }
 
@@ -205,6 +213,10 @@ pub fn render_panel(
             face_shape_bar::render(params.face_shape, palette, row, cx).into_any_element()
         }
         AdjustTab::Body => body_bar::render(params.body, palette, row, cx).into_any_element(),
+        AdjustTab::Makeup => makeup_bar::render(params.makeup, palette, row, cx).into_any_element(),
+        AdjustTab::BackgroundBlur => {
+            background_blur_bar::render(params.background_blur, palette, row, cx).into_any_element()
+        }
     };
 
     div()

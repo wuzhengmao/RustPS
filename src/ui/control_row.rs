@@ -112,6 +112,12 @@ pub enum ValueField {
     BodyWaist,
     BodyLegs,
     BodyLongLegs,
+    MakeupLipstick,
+    MakeupBlush,
+    MakeupEyeshadow,
+    MakeupContour,
+    MakeupHighlight,
+    BackgroundBlur,
 }
 
 impl ValueField {
@@ -146,6 +152,12 @@ impl ValueField {
         ValueField::BodyWaist,
         ValueField::BodyLegs,
         ValueField::BodyLongLegs,
+        ValueField::MakeupLipstick,
+        ValueField::MakeupBlush,
+        ValueField::MakeupEyeshadow,
+        ValueField::MakeupContour,
+        ValueField::MakeupHighlight,
+        ValueField::BackgroundBlur,
     ];
 
     /// 元素 id 后缀（kebab-case），用于 `value-edit-{id}` 之类的定位。
@@ -180,6 +192,12 @@ impl ValueField {
             ValueField::BodyWaist => "body-waist",
             ValueField::BodyLegs => "body-legs",
             ValueField::BodyLongLegs => "body-long-legs",
+            ValueField::MakeupLipstick => "makeup-lipstick",
+            ValueField::MakeupBlush => "makeup-blush",
+            ValueField::MakeupEyeshadow => "makeup-eyeshadow",
+            ValueField::MakeupContour => "makeup-contour",
+            ValueField::MakeupHighlight => "makeup-highlight",
+            ValueField::BackgroundBlur => "background-blur",
         }
     }
 
@@ -223,6 +241,12 @@ impl ValueField {
             ValueField::BodyWaist => "瘦腰",
             ValueField::BodyLegs => "瘦腿",
             ValueField::BodyLongLegs => "长腿",
+            ValueField::MakeupLipstick => "口红",
+            ValueField::MakeupBlush => "腮红",
+            ValueField::MakeupEyeshadow => "眼影",
+            ValueField::MakeupContour => "修容",
+            ValueField::MakeupHighlight => "高光",
+            ValueField::BackgroundBlur => "虚化",
         }
     }
 }
@@ -256,6 +280,12 @@ pub fn value_range(field: ValueField) -> (f32, f32, f32) {
         | ValueField::BodyWaist
         | ValueField::BodyLegs
         | ValueField::BodyLongLegs => (0.0, 1.0, 0.05),
+        ValueField::MakeupLipstick
+        | ValueField::MakeupBlush
+        | ValueField::MakeupEyeshadow
+        | ValueField::MakeupContour
+        | ValueField::MakeupHighlight
+        | ValueField::BackgroundBlur => (0.0, 1.0, 0.05),
     }
 }
 

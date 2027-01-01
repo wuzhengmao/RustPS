@@ -110,7 +110,7 @@ fn rgb_from_ycbcr(y: f32, cb: f32, cr: f32) -> [u8; 3] {
 }
 
 /// 软皮肤权重：阈值区间外为 0；区间内贴近边界线性过渡到 0..1；再做半径 2 盒式羽化。
-fn soft_skin_weight(r: f32, g: f32, b: f32) -> f32 {
+pub(crate) fn soft_skin_weight(r: f32, g: f32, b: f32) -> f32 {
     let (y, cb, cr) = ycbcr(r, g, b);
     if y < SKIN_Y_MIN
         || cb < SKIN_CB_MIN

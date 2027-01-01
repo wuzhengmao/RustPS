@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.10 | 最后更新：2027-01-01
+> 版本：v0.2.11 | 最后更新：2027-01-01
 
 ## 一、总体架构
 
@@ -1120,6 +1120,47 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **测试契约**：既有测试由 lead 预改：`tests/mcp_tools_test.rs`（`EXPECTED_TOOLS: [&str; 20]` 追加 `adjust_body`）、`tests/mcp_preview_test.rs`（两处 19→20）、`tests/mcp_beauty_test.rs`（len 19→20；索引改 `len-1 == adjust_body`、`len-2 == adjust_face_shape`、`len-3 == adjust_beauty`、`len-4 == detect_faces`）、`tests/mcp_erase_test.rs`/`tests/mcp_face_test.rs`/`tests/mcp_face_shape_test.rs`/`tests/mcp_region_test.rs`/`tests/mcp_tone_test.rs`（`len()==19`→20）、`tests/ui_sidebar_test.rs`（Portrait tabs 加 Body、cases 加 `(AdjustTab::Body, SidebarCategory::Portrait)`、`cases.len()` 11→12）、`tests/drafts_test.rs`（完整 `EditParams` 字面量加 `body` 与 `BodyShape` 导入）。新增测试文件与函数名：`tests/body_engine_test.rs` 14 个（`body_default_is_identity`、`body_validate_rejects_non_finite`、`body_validate_rejects_out_of_range`、`body_mask_bounds_finds_person_extent`、`body_mask_bounds_returns_none_for_blank_mask`、`body_warp_displacement_is_zero_outside_support`、`body_warp_slim_body_narrows_torso`、`body_warp_slim_waist_is_local_to_waist`、`body_warp_slim_legs_narrows_legs`、`body_warp_long_legs_stretches_lower_body`、`body_warp_leaves_head_untouched`、`body_warp_displacement_is_bounded`、`body_warp_mapping_is_monotone`、`apply_body_shape_preserves_size_alpha_and_background`）；`tests/session_body_test.rs` 6 个（`session_set_body_validates_params`、`session_set_body_records_history`、`session_set_body_same_value_skips_history`、`session_body_undo_redo_restores_params`、`session_restore_params_rejects_invalid_body`、`describe_change_labels_body`）；`tests/mcp_body_test.rs` 5 个（`mcp_tools_list_contains_adjust_body`、`execute_adjust_body_returns_before_after`、`execute_adjust_body_rejects_invalid_params`、`execute_adjust_body_reads_state`、`execute_adjust_body_requires_open_image`）；`tests/ui_body_bar_test.rs` 4 个（`body_bar_fraction_and_value_roundtrip`、`body_bar_formats_unit_values`、`body_value_fields_defined`、`body_panel_height_matches_rows`）。验收基线 597 → **626 passed**。
 
 
+### 3.35 妆容引擎（v0.2.11）
+
+- **引擎模块**（新增 `src/engine/makeup.rs`，纯函数、无 GPUI 依赖；`src/engine/mod.rs` 注册 `pub mod makeup;` 并 `pub use makeup::{Makeup, apply_makeup, validate_makeup};`；常量从 `rustps::engine::makeup::*` 访问）：
+  - 公开常量：`MAX_MAKEUP: f32 = 1.0`、`PRESET_LIPSTICK: f32 = 0.55`、`PRESET_BLUSH: f32 = 0.35`、`PRESET_EYESHADOW: f32 = 0.30`、`PRESET_CONTOUR: f32 = 0.25`、`PRESET_HIGHLIGHT: f32 = 0.30`；颜色/系数常量：`LIPSTICK_COLOR: [u8; 3] = [196, 44, 68]`、`LIPSTICK_FACTOR: f32 = 0.65`、`BLUSH_COLOR: [u8; 3] = [236, 140, 150]`、`BLUSH_FACTOR: f32 = 0.45`、`EYESHADOW_COLOR: [u8; 3] = [140, 100, 120]`、`EYESHADOW_FACTOR: f32 = 0.45`、`CONTOUR_FACTOR: f32 = 0.30`、`HIGHLIGHT_FACTOR: f32 = 0.35`。
+  - 几何常量：`LIP_RX: f32 = 0.62`、`LIP_RY: f32 = 0.36`、`BLUSH_OFFSET_X: f32 = 0.10`、`BLUSH_OFFSET_Y: f32 = 0.90`、`BLUSH_RX: f32 = 0.42`、`BLUSH_RY: f32 = 0.30`、`EYESHADOW_OFFSET_Y: f32 = 0.16`、`EYESHADOW_RX: f32 = 0.36`、`EYESHADOW_RY: f32 = 0.20`、`CONTOUR_INNER_X: f32 = 0.05`、`CONTOUR_OUTER_X: f32 = 0.95`、`CONTOUR_RX: f32 = 0.12`、`CONTOUR_RY: f32 = 0.28`、`FOREHEAD_X: f32 = 0.50`、`FOREHEAD_Y: f32 = 0.20`、`FOREHEAD_RX: f32 = 0.18`、`FOREHEAD_RY: f32 = 0.10`、`NOSE_BRIDGE_RX: f32 = 0.06`、`NOSE_BRIDGE_RY: f32 = 0.12`、`CHIN_X: f32 = 0.50`、`CHIN_Y: f32 = 0.96`、`CHIN_RX: f32 = 0.12`、`CHIN_RY: f32 = 0.06`。
+  - `pub struct Makeup { pub lipstick: f32, pub blush: f32, pub eyeshadow: f32, pub contour: f32, pub highlight: f32 }`（derive `Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize`，`#[serde(default)]`）；`Makeup::is_identity(&self) -> bool`；`Makeup::preset() -> Self`；`validate_makeup(&Makeup) -> Result<(), String>`（错误文案见 §2.37）。
+  - 复用皮肤权重：把 `src/engine/beauty.rs` 的 `fn soft_skin_weight(r, g, b) -> f32` 改为 `pub(crate) fn soft_skin_weight(...)`（仅可见性改动，不改算法与常量）。
+  - 内部辅助：`fn falloff(v: f32) -> f32`、`fn ellipse_weight(px, py, cx, cy, rx, ry) -> f32`、`fn feature_weight(px, py, cx, cy, rx, ry)`（单椭圆）、`fn max_weight(...)`（多椭圆取最大）。
+  - `pub fn apply_makeup(image: &RgbaImage, makeup: &Makeup, faces: &[Face]) -> RgbaImage`：恒等或 `faces.is_empty()` 返回 `image.clone()`；对每个像素依次叠加口红→腮红→眼影→修容→高光（权重按多脸累加后钳制 [0,1]，再乘 `beauty::soft_skin_weight(r, g, b)`）；四舍五入并钳制 0..=255；alpha 保持源值。
+- **参数、会话与历史**（`src/engine/session.rs`、`src/engine/history.rs`）：
+  - `EditParams` 追加 `pub makeup: Makeup`、`pub background_blur: BackgroundBlur`（位于 `body` 之后，`#[serde(default)]`，保持 `Copy`）；`restore_params` 增加 `validate_makeup(&params.makeup)?; validate_background_blur(&params.background_blur)?;`。
+  - `EditSession::set_makeup`/`set_background_blur`：`validate_*` → 同值 `Ok(())` → 记录变更。
+  - `render()` 在 `apply_beauty` 之后：`if !makeup.is_identity() || !face_shape.is_identity() { if let Ok(faces) = detect_faces(&rendered.pixels) { if !faces.is_empty() { if !makeup.is_identity() { apply_makeup(...); } if !face_shape.is_identity() { apply_face_shape(...); } } } }`；在 body 之后、cutout 之前：`if !background_blur.is_identity() { if let Ok(mask) = person_mask(&rendered.pixels) { apply_background_blur(...); } }`。
+  - `describe_change`：在「美体」之后、抠图之前追加 `if before.makeup != after.makeup { parts.push("妆容"); }` 与 `if before.background_blur != after.background_blur { parts.push("背景虚化"); }`。
+- **测试契约**：见 §3.36 后的汇总（新增 8 个测试文件共 49 个；既有测试 lead 预改；基线 626 → **675 passed**）。
+
+### 3.36 背景虚化引擎（v0.2.11）
+
+- **引擎模块**（新增 `src/engine/background_blur.rs`，纯函数；`src/engine/mod.rs` 注册 `pub mod background_blur;` 并 `pub use background_blur::{BackgroundBlur, MAX_BLUR_RADIUS, MAX_BLUR_STRENGTH, apply_background_blur, blur_radius, validate_background_blur};`）：
+  - 公开常量：`MAX_BLUR_STRENGTH: f32 = 1.0`、`MAX_BLUR_RADIUS: u32 = 24`、`BLUR_RADIUS_SCALE: f32 = 0.02`。
+  - `pub struct BackgroundBlur { pub strength: f32 }`（derive `Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize`，`#[serde(default)]`）；`is_identity()`；`validate_background_blur`（错误文案「背景虚化参数必须是有限数值」「虚化强度 {v} 超出允许范围 [0, 1]」）。
+  - `pub fn blur_radius(width: u32, height: u32, strength: f32) -> u32`：非有限/≤0/宽高为 0 → 0；`((width.max(height) as f32) * BLUR_RADIUS_SCALE * strength.clamp(0.0, 1.0)).round() as u32` 再 `min(MAX_BLUR_RADIUS)`。
+  - `pub fn apply_background_blur(image: &RgbaImage, blur: &BackgroundBlur, mask: &[f32]) -> RgbaImage`：恒等、`mask.len() != w*h`、`mask.is_empty()`、宽高为 0、半径 0 → `image.clone()`；对 RGB 做可分离盒式模糊（先水平后垂直，滑动窗口均值，窗口 `[x−r, x+r]` 两端按图像边界截断；两遍都要处理 alpha 无关，只模糊 RGB），再逐像素 `out = src·m + blurred·(1−m)`（`m = mask[i].clamp(0.0, 1.0)`），四舍五入钳制；alpha 保持源值；人像（m=1）逐字节不变、纯背景（m=0）为模糊结果、尺寸不变。
+  - 内部辅助：`fn box_blur_rgb(image: &RgbaImage, radius: u32) -> RgbaImage`（可分离滑动窗口，O(w×h)）、`fn blend(a: f32, b: f32, m: f32) -> f32`。
+- **MCP**（`src/mcp/tools.rs`、`src/mcp/executor.rs`）：
+  - `pub const TOOL_ADJUST_MAKEUP: &str = "adjust_makeup";`、`pub const TOOL_ADJUST_BACKGROUND_BLUR: &str = "adjust_background_blur";`、`TOOL_NAMES: [&str; 22]`（追加末尾，顺序 `adjust_makeup` 后 `adjust_background_blur`）；`AdjustMakeupParams { lipstick, blush, eyeshadow, contour, highlight }`、`AdjustBackgroundBlurParams { strength }`（derive `Debug, Clone, Deserialize, JsonSchema`，全必填）；`tool_definitions()` 末尾追加两工具描述（含「妆容」「口红」「腮红」「眼影」「修容」「高光」与「背景虚化」「人像分割」「0–1」）。
+  - `execute_tool` 新增两分支；`execute_adjust_makeup`/`execute_adjust_background_blur` 参照 `execute_adjust_body`（`parse_params` → `NO_IMAGE_ERROR` → `set_makeup`/`set_background_blur`，错误前缀「妆容调整失败：」/「背景虚化调整失败：」→ `before_after`）；`params_json` 增加 `"makeup": { "lipstick", "blush", "eyeshadow", "contour", "highlight" }` 与 `"background_blur": { "strength" }`。
+- **界面**（`src/ui/control_row.rs`、新增 `src/ui/makeup_bar.rs`、`src/ui/background_blur_bar.rs`、`src/ui/adjust_bar.rs`、`src/ui/sidebar.rs`、`src/ui/mod.rs`、`src/app.rs`）：
+  - `ValueField` 追加 `MakeupLipstick`、`MakeupBlush`、`MakeupEyeshadow`、`MakeupContour`、`MakeupHighlight`、`BackgroundBlur`（`id()`：`makeup-lipstick`/`makeup-blush`/`makeup-eyeshadow`/`makeup-contour`/`makeup-highlight`/`background-blur`；`label()`：口红/腮红/眼影/修容/高光/虚化；`value_range()`：`(0.0, 1.0, 0.05)`；`ALL` 末尾按此顺序）。
+  - `src/ui/makeup_bar.rs`：`fraction_from_unit`、`unit_from_fraction`（步进 0.05）、`format_unit`（`{:.2}`）；`render(makeup: Makeup, palette, row, cx)` = 5 个 `slider_row` + `button_row()` 两个按钮：`panel_button("makeup-preset", "一键妆容", palette, cx, App::apply_makeup_preset)`、`panel_button("makeup-reset", "重置", palette, cx, App::reset_makeup)`。
+  - `src/ui/background_blur_bar.rs`：`fraction_from_strength`（`strength.clamp(0.0, 1.0)`）、`strength_from_fraction`（步进 0.05）、`format_strength`（`{:.2}`）；`render(blur: BackgroundBlur, palette, row, cx)` = 1 个 `slider_row`（`ValueField::BackgroundBlur`）+ `button_row().child(panel_button("blur-reset", "重置", palette, cx, App::reset_background_blur))`。
+  - `AdjustTab` 追加 `Makeup`、`BackgroundBlur`；`tab_id` → `"adjust-tab-makeup"`/`"adjust-tab-background-blur"`；`tab_label` → `"妆容"`/`"虚化"`；`render_panel` 对应分支 `makeup_bar::render(params.makeup, palette, row, cx)` 与 `background_blur_bar::render(params.background_blur, palette, row, cx)`；`PORTRAIT_TABS` 顺序 `[Cutout, Beauty, Face, Body, Makeup, BackgroundBlur]`；`category_for_tab` 两变体归 `SidebarCategory::Portrait`。
+  - `App`：import `Makeup`、`BackgroundBlur`、`makeup_bar`、`background_blur_bar`；`field_value` 6 分支（makeup 五字段、background_blur.strength）；`value_from_fraction`（makeup 用 `makeup_bar::unit_from_fraction`、BackgroundBlur 用 `background_blur_bar::strength_from_fraction`）；`apply_field` 6 分支调用 `set_makeup`/`set_background_blur`；新增 `set_makeup`（错误前缀「妆容设置失败：」）、`reset_makeup`（状态「已重置妆容」）、`apply_makeup_preset`（状态「已套用一键妆容」）、`set_background_blur`（错误前缀「背景虚化设置失败：」）、`reset_background_blur`（状态「已重置背景虚化」），均照 `set_body`/`reset_body` 模式（锁 session、同值 return/None、成功写 image + document_revision + autosave_draft + notify）。
+
+### 4.26 妆容与虚化页签交互（v0.2.11）
+
+- 人像分类页签顺序：抠图 → 美颜 → 脸型 → 美体 → 妆容 → 虚化（页签行沿用 `flex_wrap` 换行）。
+- 妆容页签单列布局：5 行参数 + 1 行按钮，依次口红（`slider-makeup-lipstick`/`value-makeup-lipstick`）、腮红（`slider-makeup-blush`/`value-makeup-blush`）、眼影（`slider-makeup-eyeshadow`/`value-makeup-eyeshadow`）、修容（`slider-makeup-contour`/`value-makeup-contour`）、高光（`slider-makeup-highlight`/`value-makeup-highlight`），最后一行 `makeup-preset`「一键妆容」与 `makeup-reset`「重置」；内容总高 `panel_height(5) = 5×32 + 4×8 = 192`，宽度 `row_total_width() == PANEL_INNER_WIDTH == 316`。
+- 虚化页签单列布局：1 行参数 + 1 行按钮：虚化（`slider-background-blur`/`value-background-blur`），`blur-reset`「重置」；内容总高 `panel_height(1) = 32`。
+- 滑块映射：0–1 线性，步进 0.05，数值文本 `0.00`；拖动/输入与既有 `ValueField` 共享入口（`on_field_slider_mouse_down` → `apply_field` → `App::set_makeup`/`App::set_background_blur`）；一键妆容套用 `Makeup::preset()` 并记一条历史；各重置归零并记一条历史。
+
 ### 4.24 草稿与面板位置交互（v0.2.8）
 
 - 主内容行（`flex_row`）：左栏（未收折）→ 预览画布（`flex_1`）→ AI 面板（未收折，380 宽）；切换收折只改变子元素有无，不改变顺序。
@@ -1298,6 +1339,12 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 美体位移场 | 水平特征：横向 falloff + 纵向 smoothstep 门控的向内收缩；长腿：以下摆为锚点的纵向拉伸 `−A·max(0, bottom−py)·g`，包围框外位移为 0 | 全字段有界且逐行逐列单调（不折叠）；脚部锚定不下垂，背景在支撑外不动，不溢出画布 |
 | 美体与脸型/抠图的渲染顺序 | beauty → face_shape → body → cutout | 身体变形不改头部区域；抠图在最终形态上判定背景；人脸检测仍只做一次 |
 | 美体参数上限 | 四个参数 [0,1]、步进 0.05；合成最大位移不超过人物包围框最大边长的 10% | 与既有美颜/脸型参数风格一致；测试以此作为有界性断言上限 |
+
+| 妆容定位 | 基于人脸 5 关键点的椭圆软蒙版（口红/腮红/眼影/修容/高光）+ 皮肤权重限制 | 复用既有 YuNet 关键点与 `soft_skin_weight`，无新增模型依赖；非皮肤（背景/牙齿/灰色）不被染，五官位置由关键点自适应 |
+| 妆容叠色 | 口红/腮红/眼影/高光为朝目标色线性混合，修容为亮度乘法压暗，按固定顺序叠加 | 目标色与系数固定可测；混合式保持皮肤纹理与明暗，不盖平画面 |
+| 背景虚化 | 人像分割软蒙版 + 可分离盒式模糊（滑窗 O(w×h)）+ 按蒙版合成 | 只虚化背景、人像逐字节不变；无需新模型；大图半径封顶 24 控制耗时 |
+| 背景虚化半径 | `0.02 × max(w,h) × strength` 四舍五入，封顶 24 | 与分辨率成比例（大图虚化足、小图轻）；强度 0 恒等；便于单测 |
+| 妆容/虚化渲染顺序 | beauty → makeup → face_shape → body → background_blur → cutout | 妆容在变形前按原始关键点着色；背景虚化在形态固定后按最终人像蒙版判定；抠图最后清理背景 |
 
 ## 六、开发约定
 

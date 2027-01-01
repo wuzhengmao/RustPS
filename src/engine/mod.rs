@@ -1,5 +1,6 @@
 //! Image editing engine: pure operations on an [`ImageDocument`].
 
+pub mod background_blur;
 pub mod beauty;
 pub mod body;
 pub mod crop;
@@ -14,12 +15,17 @@ pub mod filter;
 pub mod history;
 pub mod image;
 pub mod levels;
+pub mod makeup;
 pub mod portrait;
 pub mod region;
 pub mod session;
 pub mod tone;
 pub mod white_balance;
 
+pub use background_blur::{
+    BackgroundBlur, MAX_BLUR_RADIUS, MAX_BLUR_STRENGTH, apply_background_blur, blur_radius,
+    validate_background_blur,
+};
 pub use beauty::{SkinBeauty, apply_beauty, validate_beauty};
 pub use body::{
     BodyBounds, BodyShape, apply_body_shape, body_mask_bounds, body_warp_displacement,
@@ -43,6 +49,7 @@ pub use filter::{FilterPreset, apply_filter};
 pub use history::{DEFAULT_HISTORY_LIMIT, EditHistory, HistoryEntry, describe_change};
 pub use image::{ImageDocument, save_rgba};
 pub use levels::{Levels, apply_levels, validate_levels};
+pub use makeup::{Makeup, apply_makeup, validate_makeup};
 pub use portrait::{person_mask, person_mask_coverage, skin_mask, upsample_mask};
 pub use region::{
     MAX_REGION_FEATHER, MAX_REGION_LAYERS, REGION_EXPOSURE_MAX, REGION_EXPOSURE_MIN,

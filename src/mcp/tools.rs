@@ -49,9 +49,13 @@ pub const TOOL_ADJUST_BEAUTY: &str = "adjust_beauty";
 pub const TOOL_ADJUST_FACE_SHAPE: &str = "adjust_face_shape";
 /// 工具 `adjust_body` 的名称。
 pub const TOOL_ADJUST_BODY: &str = "adjust_body";
+/// 工具 `adjust_makeup` 的名称。
+pub const TOOL_ADJUST_MAKEUP: &str = "adjust_makeup";
+/// 工具 `adjust_background_blur` 的名称。
+pub const TOOL_ADJUST_BACKGROUND_BLUR: &str = "adjust_background_blur";
 
-/// 固定的 20 个工具名称（顺序与需求文档工具表一致）。
-pub const TOOL_NAMES: [&str; 20] = [
+/// 固定的 22 个工具名称（顺序与需求文档工具表一致）。
+pub const TOOL_NAMES: [&str; 22] = [
     TOOL_OPEN_IMAGE,
     TOOL_SAVE_IMAGE,
     TOOL_GET_IMAGE_STATE,
@@ -72,6 +76,8 @@ pub const TOOL_NAMES: [&str; 20] = [
     TOOL_ADJUST_BEAUTY,
     TOOL_ADJUST_FACE_SHAPE,
     TOOL_ADJUST_BODY,
+    TOOL_ADJUST_MAKEUP,
+    TOOL_ADJUST_BACKGROUND_BLUR,
 ];
 
 /// Parameters for the `adjust_exposure` tool.
@@ -245,6 +251,28 @@ pub struct AdjustBodyParams {
     pub long_legs: f32,
 }
 
+/// Parameters for the `adjust_makeup` tool.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AdjustMakeupParams {
+    /// 口红强度，范围 0 到 1。
+    pub lipstick: f32,
+    /// 腮红强度，范围 0 到 1。
+    pub blush: f32,
+    /// 眼影强度，范围 0 到 1。
+    pub eyeshadow: f32,
+    /// 修容强度，范围 0 到 1。
+    pub contour: f32,
+    /// 高光强度，范围 0 到 1。
+    pub highlight: f32,
+}
+
+/// Parameters for the `adjust_background_blur` tool.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct AdjustBackgroundBlurParams {
+    /// 虚化强度，范围 0 到 1。
+    pub strength: f32,
+}
+
 fn default_region_enabled() -> bool {
     true
 }
@@ -330,7 +358,7 @@ fn empty_object_schema() -> Value {
     })
 }
 
-/// 工具注册表：20 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
+/// 工具注册表：22 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
 pub fn tool_definitions() -> &'static [ToolDefinition] {
     static DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
     DEFINITIONS.get_or_init(|| {
@@ -434,6 +462,16 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
                 name: TOOL_ADJUST_BODY,
                 description: "设置美体塑形：瘦身（0–1）、瘦腰（0–1）、瘦腿（0–1）与长腿（0–1），四个参数均为必填的绝对参数；基于人像分割蒙版定位身体轮廓，实现躯干/腰/腿收窄与纵向拉长。",
                 parameters: schema_for::<AdjustBodyParams>(),
+            },
+            ToolDefinition {
+                name: TOOL_ADJUST_MAKEUP,
+                description: "设置妆容与立体（仅作用于皮肤像素）：口红（0–1）、腮红（0–1）、眼影（0–1）、修容（0–1）与高光（0–1），五个参数均为必填的绝对参数；基于人脸 5 个关键点定位嘴部、双颊、双眼上方、脸侧与 T 区。",
+                parameters: schema_for::<AdjustMakeupParams>(),
+            },
+            ToolDefinition {
+                name: TOOL_ADJUST_BACKGROUND_BLUR,
+                description: "设置背景虚化：虚化强度（0–1，必填的绝对参数），基于人像分割软蒙版只模糊背景、保持人像清晰。",
+                parameters: schema_for::<AdjustBackgroundBlurParams>(),
             },
         ]
     })

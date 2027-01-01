@@ -4,6 +4,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use super::ImageOperation;
+use super::background_blur::{BackgroundBlur, apply_background_blur, validate_background_blur};
 use super::beauty::{SkinBeauty, apply_beauty, validate_beauty};
 use super::body::{BodyShape, apply_body_shape, validate_body_shape};
 use super::crop::{Crop, Rotation, normalize_rotation, rotated_dimensions, validate_crop};
@@ -18,6 +19,7 @@ use super::filter::{FilterPreset, apply_filter};
 use super::history::{EditHistory, HistoryEntry};
 use super::image::ImageDocument;
 use super::levels::{Levels, apply_levels, validate_levels};
+use super::makeup::{Makeup, apply_makeup, validate_makeup};
 use super::region::{MAX_REGION_LAYERS, RegionLayer, apply_region_layers, validate_region_layer};
 use super::tone::{ToneMapping, apply_tone_mapping, validate_tone};
 use super::white_balance::{WhiteBalance, validate_white_balance};
@@ -58,6 +60,10 @@ pub struct EditParams {
     pub face_shape: FaceShape,
     /// 美体塑形参数，默认全 0（恒等）。
     pub body: BodyShape,
+    /// 妆容参数，默认全 0（恒等）。
+    pub makeup: Makeup,
+    /// 背景虚化参数，默认 0（恒等）。
+    pub background_blur: BackgroundBlur,
 }
 
 impl Default for EditParams {
@@ -79,6 +85,8 @@ impl Default for EditParams {
             beauty: SkinBeauty::default(),
             face_shape: FaceShape::default(),
             body: BodyShape::default(),
+            makeup: Makeup::default(),
+            background_blur: BackgroundBlur::default(),
         }
     }
 }
@@ -178,6 +186,8 @@ impl EditSession {
         validate_beauty(&params.beauty)?;
         validate_face_shape(&params.face_shape)?;
         validate_body_shape(&params.body)?;
+        validate_makeup(&params.makeup)?;
+        validate_background_blur(&params.background_blur)?;
         if let Some(erase) = params.erase {
             validate_erase_region(erase, width, height)?;
         }
@@ -515,6 +525,30 @@ impl EditSession {
         Ok(())
     }
 
+    /// 设置妆容参数：先校验，非法时返回错误且不改状态不记历史；值相同不记历史。
+    pub fn set_makeup(&mut self, makeup: Makeup) -> std::result::Result<(), String> {
+        validate_makeup(&makeup)?;
+        if self.params.makeup == makeup {
+            return Ok(());
+        }
+        let before = self.params;
+        self.params.makeup = makeup;
+        self.record_change(before);
+        Ok(())
+    }
+
+    /// 设置背景虚化参数：先校验，非法时返回错误且不改状态不记历史；值相同不记历史。
+    pub fn set_background_blur(&mut self, blur: BackgroundBlur) -> std::result::Result<(), String> {
+        validate_background_blur(&blur)?;
+        if self.params.background_blur == blur {
+            return Ok(());
+        }
+        let before = self.params;
+        self.params.background_blur = blur;
+        self.record_change(before);
+        Ok(())
+    }
+
     /// 清空全部区域图层；全默认时不记历史。
     pub fn clear_regions(&mut self) {
         if self.params.regions == [RegionLayer::default(); MAX_REGION_LAYERS] {
@@ -564,12 +598,18 @@ impl EditSession {
         if !self.params.beauty.is_identity() {
             rendered.pixels = apply_beauty(&rendered.pixels, &self.params.beauty);
         }
-        if !self.params.face_shape.is_identity() {
-            // 人脸检测失败或未检测到人脸时跳过变形，不报错。
+        if !self.params.makeup.is_identity() || !self.params.face_shape.is_identity() {
+            // 人脸检测失败或未检测到人脸时跳过妆容与变形，不报错。
             if let Ok(faces) = detect_faces(&rendered.pixels) {
                 if !faces.is_empty() {
-                    rendered.pixels =
-                        apply_face_shape(&rendered.pixels, &self.params.face_shape, &faces);
+                    if !self.params.makeup.is_identity() {
+                        rendered.pixels =
+                            apply_makeup(&rendered.pixels, &self.params.makeup, &faces);
+                    }
+                    if !self.params.face_shape.is_identity() {
+                        rendered.pixels =
+                            apply_face_shape(&rendered.pixels, &self.params.face_shape, &faces);
+                    }
                 }
             }
         }
@@ -577,6 +617,13 @@ impl EditSession {
             // 人像分割失败时跳过塑形，不报错。
             if let Ok(mask) = crate::engine::portrait::person_mask(&rendered.pixels) {
                 rendered.pixels = apply_body_shape(&rendered.pixels, &self.params.body, &mask);
+            }
+        }
+        if !self.params.background_blur.is_identity() {
+            // 人像分割失败时跳过虚化，不报错。
+            if let Ok(mask) = crate::engine::portrait::person_mask(&rendered.pixels) {
+                rendered.pixels =
+                    apply_background_blur(&rendered.pixels, &self.params.background_blur, &mask);
             }
         }
         if !self.params.cutout.is_identity() {

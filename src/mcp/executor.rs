@@ -10,17 +10,19 @@ use serde_json::{Value, json};
 
 use crate::engine::crop::rotated_dimensions;
 use crate::engine::{
-    BodyShape, Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion, FaceShape,
-    FilterPreset, ImageDocument, Levels, RegionLayer, RegionShape, SkinBeauty, ToneMapping,
+    BackgroundBlur, BodyShape, Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion,
+    FaceShape, FilterPreset, ImageDocument, Levels, Makeup, RegionLayer, RegionShape, SkinBeauty,
+    ToneMapping,
 };
 use crate::llm::vision::{PREVIEW_MEDIA_TYPE, preview_base64};
 use crate::mcp::tools::{
-    AdjustBeautyParams, AdjustBodyParams, AdjustCurveParams, AdjustCutoutParams,
-    AdjustDetailParams, AdjustFaceShapeParams, AdjustLevelsParams, AdjustRegionParams,
-    AdjustToneMappingParams, ApplyFilterParams, CropParams, EraseRegionParams, ExposureParams,
-    OpenImageParams, RotateParams, SaveImageParams, TOOL_ADJUST_BEAUTY, TOOL_ADJUST_BODY,
-    TOOL_ADJUST_CURVE, TOOL_ADJUST_CUTOUT, TOOL_ADJUST_DETAIL, TOOL_ADJUST_EXPOSURE,
-    TOOL_ADJUST_FACE_SHAPE, TOOL_ADJUST_LEVELS, TOOL_ADJUST_REGION, TOOL_ADJUST_TONE_MAPPING,
+    AdjustBackgroundBlurParams, AdjustBeautyParams, AdjustBodyParams, AdjustCurveParams,
+    AdjustCutoutParams, AdjustDetailParams, AdjustFaceShapeParams, AdjustLevelsParams,
+    AdjustMakeupParams, AdjustRegionParams, AdjustToneMappingParams, ApplyFilterParams, CropParams,
+    EraseRegionParams, ExposureParams, OpenImageParams, RotateParams, SaveImageParams,
+    TOOL_ADJUST_BACKGROUND_BLUR, TOOL_ADJUST_BEAUTY, TOOL_ADJUST_BODY, TOOL_ADJUST_CURVE,
+    TOOL_ADJUST_CUTOUT, TOOL_ADJUST_DETAIL, TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_FACE_SHAPE,
+    TOOL_ADJUST_LEVELS, TOOL_ADJUST_MAKEUP, TOOL_ADJUST_REGION, TOOL_ADJUST_TONE_MAPPING,
     TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER, TOOL_CROP, TOOL_DETECT_FACES, TOOL_ERASE_REGION,
     TOOL_GET_IMAGE_PREVIEW, TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
     WhiteBalanceParams,
@@ -123,6 +125,16 @@ fn params_json(params: EditParams) -> Value {
             "slim_legs": params.body.slim_legs,
             "long_legs": params.body.long_legs,
         },
+        "makeup": {
+            "lipstick": params.makeup.lipstick,
+            "blush": params.makeup.blush,
+            "eyeshadow": params.makeup.eyeshadow,
+            "contour": params.makeup.contour,
+            "highlight": params.makeup.highlight,
+        },
+        "background_blur": {
+            "strength": params.background_blur.strength,
+        },
     })
 }
 
@@ -179,6 +191,8 @@ pub fn execute_tool(session: &SharedSession, name: &str, arguments: &Value) -> V
         TOOL_ADJUST_BEAUTY => execute_adjust_beauty(session, arguments),
         TOOL_ADJUST_FACE_SHAPE => execute_adjust_face_shape(session, arguments),
         TOOL_ADJUST_BODY => execute_adjust_body(session, arguments),
+        TOOL_ADJUST_MAKEUP => execute_adjust_makeup(session, arguments),
+        TOOL_ADJUST_BACKGROUND_BLUR => execute_adjust_background_blur(session, arguments),
         TOOL_GET_IMAGE_PREVIEW => execute_get_image_preview(session),
         other => error_result(format!("未知工具：{other}")),
     }
@@ -659,6 +673,51 @@ fn execute_adjust_body(session: &SharedSession, arguments: &Value) -> Value {
     let before = params_json(edit_session.params());
     if let Err(error) = edit_session.set_body(body) {
         return error_result(format!("美体调整失败：{error}"));
+    }
+    let after = params_json(edit_session.params());
+    before_after(before, after)
+}
+
+fn execute_adjust_makeup(session: &SharedSession, arguments: &Value) -> Value {
+    let params: AdjustMakeupParams = match parse_params(TOOL_ADJUST_MAKEUP, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let makeup = Makeup {
+        lipstick: params.lipstick,
+        blush: params.blush,
+        eyeshadow: params.eyeshadow,
+        contour: params.contour,
+        highlight: params.highlight,
+    };
+    let before = params_json(edit_session.params());
+    if let Err(error) = edit_session.set_makeup(makeup) {
+        return error_result(format!("妆容调整失败：{error}"));
+    }
+    let after = params_json(edit_session.params());
+    before_after(before, after)
+}
+
+fn execute_adjust_background_blur(session: &SharedSession, arguments: &Value) -> Value {
+    let params: AdjustBackgroundBlurParams =
+        match parse_params(TOOL_ADJUST_BACKGROUND_BLUR, arguments) {
+            Ok(params) => params,
+            Err(error) => return error,
+        };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let blur = BackgroundBlur {
+        strength: params.strength,
+    };
+    let before = params_json(edit_session.params());
+    if let Err(error) = edit_session.set_background_blur(blur) {
+        return error_result(format!("背景虚化调整失败：{error}"));
     }
     let after = params_json(edit_session.params());
     before_after(before, after)

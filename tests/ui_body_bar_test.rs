@@ -41,14 +41,18 @@ fn body_value_fields_defined() {
         assert_eq!(value_range(field), (0.0, 1.0, 0.05), "{field:?}");
         assert!(ValueField::ALL.contains(&field), "{field:?} 应包含在 ALL 中");
     }
-    let tail = &ValueField::ALL[ValueField::ALL.len() - 4..];
+    let start = ValueField::ALL
+        .iter()
+        .position(|field| *field == ValueField::BodySlim)
+        .expect("BodySlim 应在 ALL 中");
+    let slice = &ValueField::ALL[start..start + 4];
     let expected = [
         ValueField::BodySlim,
         ValueField::BodyWaist,
         ValueField::BodyLegs,
         ValueField::BodyLongLegs,
     ];
-    assert_eq!(tail, expected);
+    assert_eq!(slice, expected);
 }
 
 #[test]
