@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.11 | 最后更新：2027-01-01
+> 版本：v0.2.12 | 最后更新：2027-01-01
 
 ## 一、总体架构
 
@@ -1154,6 +1154,26 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
   - `AdjustTab` 追加 `Makeup`、`BackgroundBlur`；`tab_id` → `"adjust-tab-makeup"`/`"adjust-tab-background-blur"`；`tab_label` → `"妆容"`/`"虚化"`；`render_panel` 对应分支 `makeup_bar::render(params.makeup, palette, row, cx)` 与 `background_blur_bar::render(params.background_blur, palette, row, cx)`；`PORTRAIT_TABS` 顺序 `[Cutout, Beauty, Face, Body, Makeup, BackgroundBlur]`；`category_for_tab` 两变体归 `SidebarCategory::Portrait`。
   - `App`：import `Makeup`、`BackgroundBlur`、`makeup_bar`、`background_blur_bar`；`field_value` 6 分支（makeup 五字段、background_blur.strength）；`value_from_fraction`（makeup 用 `makeup_bar::unit_from_fraction`、BackgroundBlur 用 `background_blur_bar::strength_from_fraction`）；`apply_field` 6 分支调用 `set_makeup`/`set_background_blur`；新增 `set_makeup`（错误前缀「妆容设置失败：」）、`reset_makeup`（状态「已重置妆容」）、`apply_makeup_preset`（状态「已套用一键妆容」）、`set_background_blur`（错误前缀「背景虚化设置失败：」）、`reset_background_blur`（状态「已重置背景虚化」），均照 `set_body`/`reset_body` 模式（锁 session、同值 return/None、成功写 image + document_revision + autosave_draft + notify）。
 
+### 3.37 美颜配方引擎（v0.2.12）
+
+- **引擎模块**（新增 `src/engine/recipe.rs`，纯数据与校验；`src/engine/mod.rs` 注册 `pub mod recipe;` 并 `pub use recipe::{Recipe, RecipeId};`）：
+  - `#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum RecipeId { Natural, Refined, Sweet, Contour, Studio }`；`RecipeId::ALL: &'static [RecipeId]`（顺序 Natural、Refined、Sweet、Contour、Studio）；`id()`（natural/refined/sweet/contour/studio）、`label()`（自然/精致/甜美/立体/影棚）、`from_id(&str) -> Option<RecipeId>`、`recipe(self) -> Recipe`。
+  - `#[derive(Debug, Clone, Copy, PartialEq, Default)] pub struct Recipe { pub beauty: SkinBeauty, pub face_shape: FaceShape, pub body: BodyShape, pub makeup: Makeup, pub background_blur: BackgroundBlur }`；`is_identity()`（五项均为默认/恒等）；`validate(&self) -> Result<(), String>` 依次调用 `validate_beauty`、`validate_face_shape`、`validate_body_shape`、`validate_makeup`、`validate_background_blur`，首个错误原样返回。
+  - 内置配方数值见 §2.38 表（全部 0.05 步进、落在 [0, 1]）。
+- **会话**（`src/engine/session.rs`）：`pub fn apply_recipe(&mut self, recipe: &Recipe) -> Result<(), String>`：`recipe.validate()?`；五项与当前 `params` 对应字段相同 → `Ok(())` 不记历史；否则记 `before = self.params`，写入 `beauty`/`face_shape`/`body`/`makeup`/`background_blur`，`record_change(before)`，`Ok(())`。只改五项人像参数，其余字段不动；历史标签复用 `describe_change`（美颜 → 脸型 → 美体 → 妆容 → 背景虚化 的固定顺序）。
+- **MCP**（`src/mcp/tools.rs`、`src/mcp/executor.rs`）：`TOOL_APPLY_RECIPE = "apply_recipe"`；`TOOL_NAMES: [&str; 23]`（`apply_recipe` 末位）；`ApplyRecipeParams { recipe: String }`（全必填、JsonSchema 中文文档注释）；`tool_definitions()` 末尾追加描述（含「配方」「美颜、脸型、美体、妆容与背景虚化」「natural/refined/sweet/contour/studio」）；`execute_tool` 新增 `TOOL_APPLY_RECIPE => execute_apply_recipe` 分支；`execute_apply_recipe` 参照 `execute_adjust_body`：`parse_params` → `NO_IMAGE_ERROR` → `RecipeId::from_id`（失败 `error_result("未知配方：{recipe}（可选 natural、refined、sweet、contour、studio）")`）→ `before = params_json(...)` → `apply_recipe`（失败 `error_result("配方应用失败：{error}")`）→ `after = params_json(...)` → `before_after(before, after)` 结果再插入 `"recipe": { "id": id.id(), "label": id.label() }`。
+- **界面**（`src/ui/recipe_bar.rs`、`src/ui/adjust_bar.rs`、`src/ui/sidebar.rs`、`src/ui/mod.rs`、`src/app.rs`）：
+  - `src/ui/recipe_bar.rs`：公开 `recipe_button_id(recipe: RecipeId) -> String`（`format!("recipe-{}", recipe.id())`）、`RECIPE_RESET_ID: &str = "recipe-reset"`、`RECIPE_BUTTON_WIDTH: f32 = PANEL_INNER_WIDTH`、`RECIPE_PANEL_ROWS: usize = RecipeId::ALL.len() + 1`、`recipe_panel_height() -> f32`（`panel_height(RECIPE_PANEL_ROWS)`）；`render(palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement + use<>` = `div().flex().flex_col().flex_shrink_0().w_full().gap(px(ROW_GAP))` + 5 个 `button_row().child(panel_button_selectable(recipe_button_id(id), id.label(), false, Some(RECIPE_BUTTON_WIDTH), palette, cx, move |this, cx| this.apply_recipe(id, cx)))` + 末尾 `button_row().child(panel_button(RECIPE_RESET_ID, "重置人像", palette, cx, App::reset_portrait))`。
+  - `AdjustTab` 追加 `Recipe`；`tab_id` → `"adjust-tab-recipe"`；`tab_label` → `"配方"`；`render_panel` 分支 `AdjustTab::Recipe => recipe_bar::render(palette, cx).into_any_element()`；`PORTRAIT_TABS` 追加 `AdjustTab::Recipe`（末尾）；`category_for_tab` 归 `SidebarCategory::Portrait`；`ui/mod.rs` 注册 `pub mod recipe_bar;`。
+  - `App`：import `Recipe`、`RecipeId`；新增 `apply_recipe(&mut self, recipe: RecipeId, cx: &mut Context<Self>)`（锁 session、无会话返回；调用 `session.apply_recipe(&recipe.recipe())`；成功且有变化 → 写 image、`document_revision`、`autosave_draft()`；成功状态「已套用配方：{label}」；Err 「配方设置失败：{error}」）与 `reset_portrait(&mut self, cx: &mut Context<Self>)`（套用 `Recipe::default()`；成功状态「已重置人像」；Err 「配方设置失败：{error}」）。
+- **测试契约**：新增 `tests/recipe_test.rs` 8 个：`recipe_ids_and_labels_match_design`、`recipe_builtin_values_within_range`、`recipe_apply_sets_all_portrait_params`、`recipe_apply_records_single_history_entry`、`recipe_apply_same_recipe_skips_history`、`recipe_undo_redo_restores_params`、`recipe_apply_rejects_invalid_recipe_params`、`recipe_default_is_identity`；`tests/mcp_recipe_test.rs` 5 个：`mcp_tools_list_contains_apply_recipe`、`execute_apply_recipe_returns_before_after`、`execute_apply_recipe_rejects_unknown_recipe`、`execute_apply_recipe_reads_state`、`execute_apply_recipe_requires_open_image`；`tests/ui_recipe_bar_test.rs` 4 个：`recipe_button_ids_follow_recipe_ids`、`recipe_reset_button_id_matches_design`、`recipe_panel_height_matches_rows`、`recipe_button_width_fills_panel_row`。
+
+### 4.27 配方页签交互（v0.2.12）
+
+- 人像分类页签顺序：抠图 → 美颜 → 脸型 → 美体 → 妆容 → 虚化 → 配方（页签行沿用 `flex_wrap` 换行）。
+- 配方页签单列布局：5 行配方按钮 + 1 行「重置人像」，依次自然（`recipe-natural`）、精致（`recipe-refined`）、甜美（`recipe-sweet`）、立体（`recipe-contour`）、影棚（`recipe-studio`）、重置（`recipe-reset`）；按钮全宽 316（`RECIPE_BUTTON_WIDTH`）、高 28（`BUTTON_HEIGHT`）；内容总高 `panel_height(6) = 6×32 + 5×8 = 232`，宽度 `row_total_width() == PANEL_INNER_WIDTH == 316`。
+- 点击配方按钮：一次性套用该配方五项人像参数并刷新预览，状态栏显示「已套用配方：{名称}」；「重置人像」把五项恢复默认并显示「已重置人像」。
+
 ### 4.26 妆容与虚化页签交互（v0.2.11）
 
 - 人像分类页签顺序：抠图 → 美颜 → 脸型 → 美体 → 妆容 → 虚化（页签行沿用 `flex_wrap` 换行）。
@@ -1345,6 +1365,12 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 背景虚化 | 人像分割软蒙版 + 可分离盒式模糊（滑窗 O(w×h)）+ 按蒙版合成 | 只虚化背景、人像逐字节不变；无需新模型；大图半径封顶 24 控制耗时 |
 | 背景虚化半径 | `0.02 × max(w,h) × strength` 四舍五入，封顶 24 | 与分辨率成比例（大图虚化足、小图轻）；强度 0 恒等；便于单测 |
 | 妆容/虚化渲染顺序 | beauty → makeup → face_shape → body → background_blur → cutout | 妆容在变形前按原始关键点着色；背景虚化在形态固定后按最终人像蒙版判定；抠图最后清理背景 |
+
+| 配方内置 | 5 个内置配方（自然/精致/甜美/立体/影棚）覆盖五项人像参数，取值为 0.05 步进的绝对参数 | 一键出片需要可预期的固定组合；不做自定义配方编辑与持久化，避免新增配方管理界面与文件格式 |
+| 配方套用原子性 | `EditSession::apply_recipe` 一次写入五项人像参数并记一条历史 | 一次点击可一次撤销；复用历史与 `describe_change` 标签，不引入新状态 |
+| 配方页签 | 人像分类末尾新增「配方」页签，5 个全宽按钮 + 「重置人像」 | 与既有单列控件一致，不使用数值输入；重置一次覆盖全部人像功能 |
+| 配方 MCP 工具 | 新增第 23 个工具 `apply_recipe(recipe)`，参数为配方标识字符串 | 对话中一句话即可套用整套人像配置，字符串标识便于模型选择 |
+
 
 ## 六、开发约定
 

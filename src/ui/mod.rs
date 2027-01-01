@@ -19,6 +19,7 @@ pub mod layout;
 pub mod levels_bar;
 pub mod makeup_bar;
 pub mod preview;
+pub mod recipe_bar;
 pub mod region_bar;
 pub mod save;
 pub mod settings;

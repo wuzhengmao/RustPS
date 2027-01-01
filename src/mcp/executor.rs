@@ -11,21 +11,21 @@ use serde_json::{Value, json};
 use crate::engine::crop::rotated_dimensions;
 use crate::engine::{
     BackgroundBlur, BodyShape, Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion,
-    FaceShape, FilterPreset, ImageDocument, Levels, Makeup, RegionLayer, RegionShape, SkinBeauty,
-    ToneMapping,
+    FaceShape, FilterPreset, ImageDocument, Levels, Makeup, RecipeId, RegionLayer, RegionShape,
+    SkinBeauty, ToneMapping,
 };
 use crate::llm::vision::{PREVIEW_MEDIA_TYPE, preview_base64};
 use crate::mcp::tools::{
     AdjustBackgroundBlurParams, AdjustBeautyParams, AdjustBodyParams, AdjustCurveParams,
     AdjustCutoutParams, AdjustDetailParams, AdjustFaceShapeParams, AdjustLevelsParams,
-    AdjustMakeupParams, AdjustRegionParams, AdjustToneMappingParams, ApplyFilterParams, CropParams,
-    EraseRegionParams, ExposureParams, OpenImageParams, RotateParams, SaveImageParams,
-    TOOL_ADJUST_BACKGROUND_BLUR, TOOL_ADJUST_BEAUTY, TOOL_ADJUST_BODY, TOOL_ADJUST_CURVE,
-    TOOL_ADJUST_CUTOUT, TOOL_ADJUST_DETAIL, TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_FACE_SHAPE,
-    TOOL_ADJUST_LEVELS, TOOL_ADJUST_MAKEUP, TOOL_ADJUST_REGION, TOOL_ADJUST_TONE_MAPPING,
-    TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER, TOOL_CROP, TOOL_DETECT_FACES, TOOL_ERASE_REGION,
-    TOOL_GET_IMAGE_PREVIEW, TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
-    WhiteBalanceParams,
+    AdjustMakeupParams, AdjustRegionParams, AdjustToneMappingParams, ApplyFilterParams,
+    ApplyRecipeParams, CropParams, EraseRegionParams, ExposureParams, OpenImageParams,
+    RotateParams, SaveImageParams, TOOL_ADJUST_BACKGROUND_BLUR, TOOL_ADJUST_BEAUTY,
+    TOOL_ADJUST_BODY, TOOL_ADJUST_CURVE, TOOL_ADJUST_CUTOUT, TOOL_ADJUST_DETAIL,
+    TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_FACE_SHAPE, TOOL_ADJUST_LEVELS, TOOL_ADJUST_MAKEUP,
+    TOOL_ADJUST_REGION, TOOL_ADJUST_TONE_MAPPING, TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER,
+    TOOL_APPLY_RECIPE, TOOL_CROP, TOOL_DETECT_FACES, TOOL_ERASE_REGION, TOOL_GET_IMAGE_PREVIEW,
+    TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE, WhiteBalanceParams,
 };
 
 /// MCP 服务与对话控制器共享的非破坏性编辑会话句柄。
@@ -193,6 +193,7 @@ pub fn execute_tool(session: &SharedSession, name: &str, arguments: &Value) -> V
         TOOL_ADJUST_BODY => execute_adjust_body(session, arguments),
         TOOL_ADJUST_MAKEUP => execute_adjust_makeup(session, arguments),
         TOOL_ADJUST_BACKGROUND_BLUR => execute_adjust_background_blur(session, arguments),
+        TOOL_APPLY_RECIPE => execute_apply_recipe(session, arguments),
         TOOL_GET_IMAGE_PREVIEW => execute_get_image_preview(session),
         other => error_result(format!("未知工具：{other}")),
     }
@@ -721,6 +722,36 @@ fn execute_adjust_background_blur(session: &SharedSession, arguments: &Value) ->
     }
     let after = params_json(edit_session.params());
     before_after(before, after)
+}
+
+fn execute_apply_recipe(session: &SharedSession, arguments: &Value) -> Value {
+    let params: ApplyRecipeParams = match parse_params(TOOL_APPLY_RECIPE, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let Some(id) = RecipeId::from_id(&params.recipe) else {
+        return error_result(format!(
+            "未知配方：{}（可选 natural、refined、sweet、contour、studio）",
+            params.recipe
+        ));
+    };
+    let before = params_json(edit_session.params());
+    if let Err(error) = edit_session.apply_recipe(&id.recipe()) {
+        return error_result(format!("配方应用失败：{error}"));
+    }
+    let after = params_json(edit_session.params());
+    let mut result = before_after(before, after);
+    if let Some(object) = result.as_object_mut() {
+        object.insert(
+            "recipe".to_string(),
+            json!({ "id": id.id(), "label": id.label() }),
+        );
+    }
+    result
 }
 
 fn execute_get_image_preview(session: &SharedSession) -> Value {

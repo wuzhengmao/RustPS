@@ -23,7 +23,7 @@ use crate::drafts::{self, Draft, DraftStore};
 use crate::engine::{
     BackgroundBlur, BodyShape, Crop, Curve, Cutout, Detail, EditCheckpoint, EditParams,
     EditSession, EraseRegion, FaceShape, FilterPreset, ImageDocument, Levels, MAX_REGION_LAYERS,
-    Makeup, RegionLayer, RegionShape, SkinBeauty, ToneMapping,
+    Makeup, Recipe, RecipeId, RegionLayer, RegionShape, SkinBeauty, ToneMapping,
 };
 use crate::llm::{
     ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models, load_memory,
@@ -3345,6 +3345,91 @@ impl App {
             }
             Ok(None) => {
                 self.status_message = Some("已重置背景虚化".to_string());
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 套用内置美颜配方并刷新预览；参数确有变化才重渲染，成功始终提示配方名称。
+    pub(crate) fn apply_recipe(&mut self, recipe: RecipeId, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<Option<ImageDocument>, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let preset = recipe.recipe();
+            let current = session.params();
+            let changed = current.beauty != preset.beauty
+                || current.face_shape != preset.face_shape
+                || current.body != preset.body
+                || current.makeup != preset.makeup
+                || current.background_blur != preset.background_blur;
+            match session.apply_recipe(&preset) {
+                Ok(()) if changed => Ok(Some(session.render())),
+                Ok(()) => Ok(None),
+                Err(error) => Err(format!("配方设置失败：{error}")),
+            }
+        };
+        let message = format!("已套用配方：{}", recipe.label());
+        match outcome {
+            Ok(Some(rendered)) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
+                self.status_message = Some(message);
+                cx.notify();
+            }
+            Ok(None) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 把五项人像参数恢复默认并刷新预览；无变化时也刷新界面。
+    pub(crate) fn reset_portrait(&mut self, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<Option<ImageDocument>, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let preset = Recipe::default();
+            let current = session.params();
+            let changed = current.beauty != preset.beauty
+                || current.face_shape != preset.face_shape
+                || current.body != preset.body
+                || current.makeup != preset.makeup
+                || current.background_blur != preset.background_blur;
+            match session.apply_recipe(&preset) {
+                Ok(()) if changed => Ok(Some(session.render())),
+                Ok(()) => Ok(None),
+                Err(error) => Err(format!("配方设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(Some(rendered)) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
+                self.status_message = Some("已重置人像".to_string());
+                cx.notify();
+            }
+            Ok(None) => {
+                self.status_message = Some("已重置人像".to_string());
                 cx.notify();
             }
             Err(message) => {

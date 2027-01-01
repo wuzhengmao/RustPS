@@ -17,6 +17,7 @@ pub mod image;
 pub mod levels;
 pub mod makeup;
 pub mod portrait;
+pub mod recipe;
 pub mod region;
 pub mod session;
 pub mod tone;
@@ -51,6 +52,7 @@ pub use image::{ImageDocument, save_rgba};
 pub use levels::{Levels, apply_levels, validate_levels};
 pub use makeup::{Makeup, apply_makeup, validate_makeup};
 pub use portrait::{person_mask, person_mask_coverage, skin_mask, upsample_mask};
+pub use recipe::{Recipe, RecipeId};
 pub use region::{
     MAX_REGION_FEATHER, MAX_REGION_LAYERS, REGION_EXPOSURE_MAX, REGION_EXPOSURE_MIN,
     REGION_TEMPERATURE_MAX_K, REGION_TEMPERATURE_MIN_K, REGION_TEMPERATURE_NEUTRAL_K,

@@ -87,9 +87,10 @@ fn state_params(session: &SharedSession) -> Value {
 fn mcp_tools_list_contains_adjust_makeup() {
     assert_eq!(TOOL_ADJUST_MAKEUP, "adjust_makeup");
     assert!(TOOL_NAMES.contains(&"adjust_makeup"));
-    assert_eq!(TOOL_NAMES.len(), 22);
-    assert_eq!(TOOL_NAMES[TOOL_NAMES.len() - 2], "adjust_makeup");
-    assert_eq!(TOOL_NAMES[TOOL_NAMES.len() - 1], "adjust_background_blur");
+    assert_eq!(TOOL_NAMES.len(), 23);
+    assert_eq!(TOOL_NAMES[TOOL_NAMES.len() - 1], "apply_recipe");
+    assert_eq!(TOOL_NAMES[TOOL_NAMES.len() - 3], "adjust_makeup");
+    assert_eq!(TOOL_NAMES[TOOL_NAMES.len() - 2], "adjust_background_blur");
     assert_eq!(tool_definitions().len(), TOOL_NAMES.len());
     assert_eq!(llm_tools().len(), TOOL_NAMES.len());
 

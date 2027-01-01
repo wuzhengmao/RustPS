@@ -16,6 +16,7 @@ use crate::ui::face_shape_bar;
 use crate::ui::filter_bar;
 use crate::ui::levels_bar;
 use crate::ui::makeup_bar;
+use crate::ui::recipe_bar;
 use crate::ui::region_bar;
 use crate::ui::sidebar::SidebarCategory;
 use crate::ui::theme::Theme;
@@ -44,6 +45,7 @@ pub enum AdjustTab {
     Body,
     Makeup,
     BackgroundBlur,
+    Recipe,
 }
 
 /// 把 EV 映射到滑块位置比例（0.0..=1.0）。
@@ -125,6 +127,7 @@ fn tab_id(tab: AdjustTab) -> &'static str {
         AdjustTab::Body => "adjust-tab-body",
         AdjustTab::Makeup => "adjust-tab-makeup",
         AdjustTab::BackgroundBlur => "adjust-tab-background-blur",
+        AdjustTab::Recipe => "adjust-tab-recipe",
     }
 }
 
@@ -144,6 +147,7 @@ fn tab_label(tab: AdjustTab) -> &'static str {
         AdjustTab::Body => "美体",
         AdjustTab::Makeup => "妆容",
         AdjustTab::BackgroundBlur => "虚化",
+        AdjustTab::Recipe => "配方",
     }
 }
 
@@ -217,6 +221,7 @@ pub fn render_panel(
         AdjustTab::BackgroundBlur => {
             background_blur_bar::render(params.background_blur, palette, row, cx).into_any_element()
         }
+        AdjustTab::Recipe => recipe_bar::render(palette, cx).into_any_element(),
     };
 
     div()

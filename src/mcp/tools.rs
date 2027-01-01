@@ -53,9 +53,11 @@ pub const TOOL_ADJUST_BODY: &str = "adjust_body";
 pub const TOOL_ADJUST_MAKEUP: &str = "adjust_makeup";
 /// 工具 `adjust_background_blur` 的名称。
 pub const TOOL_ADJUST_BACKGROUND_BLUR: &str = "adjust_background_blur";
+/// 工具 `apply_recipe` 的名称。
+pub const TOOL_APPLY_RECIPE: &str = "apply_recipe";
 
-/// 固定的 22 个工具名称（顺序与需求文档工具表一致）。
-pub const TOOL_NAMES: [&str; 22] = [
+/// 固定的 23 个工具名称（顺序与需求文档工具表一致）。
+pub const TOOL_NAMES: [&str; 23] = [
     TOOL_OPEN_IMAGE,
     TOOL_SAVE_IMAGE,
     TOOL_GET_IMAGE_STATE,
@@ -78,6 +80,7 @@ pub const TOOL_NAMES: [&str; 22] = [
     TOOL_ADJUST_BODY,
     TOOL_ADJUST_MAKEUP,
     TOOL_ADJUST_BACKGROUND_BLUR,
+    TOOL_APPLY_RECIPE,
 ];
 
 /// Parameters for the `adjust_exposure` tool.
@@ -273,6 +276,13 @@ pub struct AdjustBackgroundBlurParams {
     pub strength: f32,
 }
 
+/// Parameters for the `apply_recipe` tool.
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct ApplyRecipeParams {
+    /// 配方标识：natural（自然）、refined（精致）、sweet（甜美）、contour（立体）、studio（影棚）。
+    pub recipe: String,
+}
+
 fn default_region_enabled() -> bool {
     true
 }
@@ -358,7 +368,7 @@ fn empty_object_schema() -> Value {
     })
 }
 
-/// 工具注册表：22 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
+/// 工具注册表：23 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
 pub fn tool_definitions() -> &'static [ToolDefinition] {
     static DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
     DEFINITIONS.get_or_init(|| {
@@ -472,6 +482,11 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
                 name: TOOL_ADJUST_BACKGROUND_BLUR,
                 description: "设置背景虚化：虚化强度（0–1，必填的绝对参数），基于人像分割软蒙版只模糊背景、保持人像清晰。",
                 parameters: schema_for::<AdjustBackgroundBlurParams>(),
+            },
+            ToolDefinition {
+                name: TOOL_APPLY_RECIPE,
+                description: "一键套用内置美颜配方：一次性设置美颜、脸型、美体、妆容与背景虚化五项人像参数并记一条历史；配方标识可选 natural（自然）、refined（精致）、sweet（甜美）、contour（立体）、studio（影棚）。",
+                parameters: schema_for::<ApplyRecipeParams>(),
             },
         ]
     })

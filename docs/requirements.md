@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.11 | 状态：MVP 定义 | 最后更新：2027-01-01
+> 版本：v0.2.12 | 状态：MVP 定义 | 最后更新：2027-01-01
 
 ## 一、产品定位
 
@@ -1037,6 +1037,51 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - MCP：`TOOL_ADJUST_MAKEUP = "adjust_makeup"`、`TOOL_ADJUST_BACKGROUND_BLUR = "adjust_background_blur"`；`TOOL_NAMES` 22 项（追加末尾）；`AdjustMakeupParams { lipstick, blush, eyeshadow, contour, highlight }`（全必填 f32）、`AdjustBackgroundBlurParams { strength }`（必填 f32）；工具描述中文说明各参数与 0–1 范围；`execute_adjust_makeup` 错误前缀「妆容调整失败：」、`execute_adjust_background_blur` 错误前缀「背景虚化调整失败：」；`params`（`get_image_state`、`before`、`after`）增加 `"makeup": { lipstick, blush, eyeshadow, contour, highlight }` 与 `"background_blur": { strength }`。
 
 
+### 2.38 美颜配方与一键套用（v0.2.12）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-RECIPE-01 | 配方模型 | 新增 `RecipeId`（5 个内置配方：自然/精致/甜美/立体/影棚）与 `Recipe { beauty, face_shape, body, makeup, background_blur }`；每个配方给出一组人像参数的绝对取值（全部落在 [0, 1]、步进 0.05）；提供 `id`/`label`/`from_id`/`recipe`/`is_identity`/`validate` | P0 |
+| F-RECIPE-02 | 一键套用 | `EditSession::apply_recipe(&Recipe)` 校验后一次性写入五项人像参数（美颜、脸型、美体、妆容、背景虚化）并记一条历史（标签由 `describe_change` 生成）；相同配方重复套用不记历史；其余参数（曝光、裁剪、旋转、色调、色阶、曲线、滤镜、区域、细节、抠图、擦除）不受影响 | P0 |
+| F-RECIPE-03 | 配方页签与重置 | 人像分类新增「配方」页签：5 个全宽配方按钮（`recipe-natural`/`recipe-refined`/`recipe-sweet`/`recipe-contour`/`recipe-studio`）+「重置人像」按钮（`recipe-reset`，把五项人像参数恢复默认）；状态提示「已套用配方：{名称}」「已重置人像」；错误前缀「配方设置失败：」 | P0 |
+| F-RECIPE-04 | 配方 MCP 工具 | 新增第 23 个工具 `apply_recipe`（参数 `recipe` 为配方标识字符串：natural/refined/sweet/contour/studio）；成功返回 `recipe: { id, label }` 与 `before`/`after` 参数快照；未知配方返回「未知配方：{recipe}（可选 natural、refined、sweet、contour、studio）」 | P0 |
+
+**配方模型（`src/engine/recipe.rs`）**
+
+- `#[derive(Debug, Clone, Copy, PartialEq, Eq)] pub enum RecipeId { Natural, Refined, Sweet, Contour, Studio }`。
+- `RecipeId::ALL: &'static [RecipeId]`，顺序 `[Natural, Refined, Sweet, Contour, Studio]`。
+- `id(self) -> &'static str`：`natural` / `refined` / `sweet` / `contour` / `studio`；`label(self) -> &'static str`：`自然` / `精致` / `甜美` / `立体` / `影棚`；`from_id(id: &str) -> Option<RecipeId>`（未知返回 `None`）；`recipe(self) -> Recipe`。
+- `#[derive(Debug, Clone, Copy, PartialEq, Default)] pub struct Recipe { pub beauty: SkinBeauty, pub face_shape: FaceShape, pub body: BodyShape, pub makeup: Makeup, pub background_blur: BackgroundBlur }`；`Recipe::is_identity(&self) -> bool`（五项均为默认/恒等）；`Recipe::validate(&self) -> Result<(), String>` 依次调用 `validate_beauty`、`validate_face_shape`、`validate_body_shape`、`validate_makeup`、`validate_background_blur`，首个错误原样返回。
+- 内置配方参数（均为绝对参数，字段顺序同各自结构体）：
+
+| 标识 | 名称 | 美颜（磨皮/美白/肤色/祛斑） | 脸型（瘦脸/大眼/瘦鼻/下巴） | 美体（瘦身/瘦腰/瘦腿/长腿） | 妆容（口红/腮红/眼影/修容/高光） | 虚化 |
+|---|---|---|---|---|---|---|
+| natural | 自然 | 0.30 / 0.15 / 0.05 / 0.20 | 0.20 / 0.15 / 0.10 / 0.00 | 0.15 / 0.15 / 0.10 / 0.05 | 0.20 / 0.15 / 0.10 / 0.10 / 0.10 | 0.15 |
+| refined | 精致 | 0.50 / 0.30 / 0.10 / 0.40 | 0.35 / 0.30 / 0.20 / 0.10 | 0.25 / 0.30 / 0.20 / 0.15 | 0.40 / 0.30 / 0.25 / 0.25 / 0.25 | 0.35 |
+| sweet | 甜美 | 0.45 / 0.40 / 0.20 / 0.30 | 0.25 / 0.35 / 0.15 / 0.05 | 0.20 / 0.25 / 0.15 / 0.10 | 0.55 / 0.50 / 0.20 / 0.05 / 0.20 | 0.40 |
+| contour | 立体 | 0.30 / 0.15 / 0.00 / 0.15 | 0.40 / 0.10 / 0.30 / 0.10 | 0.25 / 0.20 / 0.15 / 0.10 | 0.25 / 0.20 / 0.30 / 0.50 / 0.45 | 0.25 |
+| studio | 影棚 | 0.60 / 0.35 / 0.05 / 0.50 | 0.30 / 0.20 / 0.15 / 0.00 | 0.20 / 0.25 / 0.20 / 0.10 | 0.35 / 0.25 / 0.35 / 0.40 / 0.35 | 0.60 |
+
+**会话一键套用**
+
+- `EditSession::apply_recipe(&mut self, recipe: &Recipe) -> Result<(), String>`：先 `recipe.validate()`（失败返回 `Err` 且不改任何状态）；若五项参数与当前 `self.params` 对应字段完全一致则返回 `Ok(())` 且不记历史；否则 `before = self.params`，写入 `beauty`/`face_shape`/`body`/`makeup`/`background_blur` 五项后 `record_change(before)`，返回 `Ok(())`。
+- 只改上述五项人像参数；其余字段保持原值。渲染顺序不变（… → beauty → makeup → face_shape → body → background_blur → cutout）；历史标签由 `describe_change` 生成（变化项按固定顺序「美颜、脸型、美体、妆容、背景虚化」组合）；撤销/重做、草稿自动保存、对话撤回检查点自动覆盖。
+
+**界面**
+
+- 人像分类页签顺序：抠图 → 美颜 → 脸型 → 美体 → 妆容 → 虚化 → 配方；`AdjustTab::Recipe`（页签 id `adjust-tab-recipe`、标签「配方」），`category_for_tab` 归 `SidebarCategory::Portrait`。
+- `src/ui/recipe_bar.rs` 公开：`recipe_button_id(recipe: RecipeId) -> String`（`recipe-{id}`）；`RECIPE_RESET_ID = "recipe-reset"`；`RECIPE_BUTTON_WIDTH = PANEL_INNER_WIDTH`（316）；`RECIPE_PANEL_ROWS = RecipeId::ALL.len() + 1`（6）；`recipe_panel_height() -> f32`（`panel_height(RECIPE_PANEL_ROWS)` = 232）；`render(palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement + use<>`。
+- `render` 结构：单列（`flex flex_col flex_shrink_0 w_full gap(ROW_GAP)`），依次 5 行 `button_row().child(panel_button_selectable(recipe_button_id(id), id.label(), false, Some(RECIPE_BUTTON_WIDTH), palette, cx, move |this, cx| this.apply_recipe(id, cx)))`，最后一行 `button_row().child(panel_button(RECIPE_RESET_ID, "重置人像", palette, cx, App::reset_portrait))`。
+- `App::apply_recipe(&mut self, recipe: RecipeId, cx: &mut Context<Self>)`：无会话直接返回；`session.apply_recipe(&recipe.recipe())`；`Ok(())` 且参数确有变化才重渲染并写回 image + `document_revision` + `autosave_draft()`；无论是否有变化都显示状态「已套用配方：{label}」；`Err(error)` 显示「配方设置失败：{error}」。
+- `App::reset_portrait(&mut self, cx: &mut Context<Self>)`：套用 `Recipe::default()`；成功显示「已重置人像」，失败显示「配方设置失败：{error}」。
+- `adjust_bar::render_panel` 的 `AdjustTab::Recipe` 分支调用 `recipe_bar::render(palette, cx)`（不使用 `params`、`row`）。
+
+**MCP**
+
+- `pub const TOOL_APPLY_RECIPE: &str = "apply_recipe";`；`TOOL_NAMES: [&str; 23]`，`apply_recipe` 排末位。
+- `#[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct ApplyRecipeParams { pub recipe: String }`（必填，文档注释：配方标识：natural（自然）、refined（精致）、sweet（甜美）、contour（立体）、studio（影棚））；`tool_definitions()` 末尾追加该工具，描述含「配方」「美颜、脸型、美体、妆容与背景虚化」「natural/refined/sweet/contour/studio」。
+- `execute_apply_recipe`：`parse_params::<ApplyRecipeParams>` → 无会话返回 `NO_IMAGE_ERROR` → `RecipeId::from_id(&params.recipe)` 失败返回 `error_result(format!("未知配方：{}（可选 natural、refined、sweet、contour、studio）", params.recipe))` → `before = params_json(...)` → `edit_session.apply_recipe(&id.recipe())` 失败返回 `error_result(format!("配方应用失败：{error}"))` → `after = params_json(...)` → 返回 `{"ok": true, "recipe": {"id": ..., "label": ...}, "before": ..., "after": ...}`。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -1139,6 +1184,6 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.9 | 修复：脸型五官变形算法重写（有界、光滑、不折叠、特征隔离的位移场） | 已完成 |
 | v0.2.10 | 美体塑形（瘦身/瘦腰/瘦腿/长腿、美体页签、adjust_body 工具） | 已完成 |
 | v0.2.11 | 妆容与立体、背景虚化（口红/腮红/眼影/修容/高光、妆容页签、背景虚化与虚化页签、adjust_makeup 与 adjust_background_blur 工具） | 已完成 |
-| v0.2.12 | 美颜配方与一键套用 | |
+| v0.2.12 | 美颜配方与一键套用（5 个内置配方一键设置美颜/脸型/美体/妆容/背景虚化、配方页签与重置人像、apply_recipe 工具） | 已完成 |
 | v0.3.0 | 批量操作与收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

@@ -20,6 +20,7 @@ use super::history::{EditHistory, HistoryEntry};
 use super::image::ImageDocument;
 use super::levels::{Levels, apply_levels, validate_levels};
 use super::makeup::{Makeup, apply_makeup, validate_makeup};
+use super::recipe::Recipe;
 use super::region::{MAX_REGION_LAYERS, RegionLayer, apply_region_layers, validate_region_layer};
 use super::tone::{ToneMapping, apply_tone_mapping, validate_tone};
 use super::white_balance::{WhiteBalance, validate_white_balance};
@@ -545,6 +546,27 @@ impl EditSession {
         }
         let before = self.params;
         self.params.background_blur = blur;
+        self.record_change(before);
+        Ok(())
+    }
+
+    /// 一次性套用配方的五项人像参数：先校验，非法时不改状态且不记历史；五项与当前一致时不记历史。
+    pub fn apply_recipe(&mut self, recipe: &Recipe) -> std::result::Result<(), String> {
+        recipe.validate()?;
+        let unchanged = self.params.beauty == recipe.beauty
+            && self.params.face_shape == recipe.face_shape
+            && self.params.body == recipe.body
+            && self.params.makeup == recipe.makeup
+            && self.params.background_blur == recipe.background_blur;
+        if unchanged {
+            return Ok(());
+        }
+        let before = self.params;
+        self.params.beauty = recipe.beauty;
+        self.params.face_shape = recipe.face_shape;
+        self.params.body = recipe.body;
+        self.params.makeup = recipe.makeup;
+        self.params.background_blur = recipe.background_blur;
         self.record_change(before);
         Ok(())
     }

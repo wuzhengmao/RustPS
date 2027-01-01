@@ -2,7 +2,7 @@
 
 AI 自然语言修图软件 —— 用户在对话框里描述修图需求，AI 通过 MCP 协议操控修图引擎，用户在预览窗口里所见即所得。
 
-当前版本 `0.2.11`：手动调整（曝光 / 白平衡 / 滤镜 / 色阶 / 曲线 / 细节 / 影调 / 抠图 / 区域蒙版图层 / 肤质美颜 / 脸型五官 / 美体塑形 / 妆容与立体 / 背景虚化）、裁剪旋转、擦除修复、人脸检测与人像蒙版（本机 ONNX 推理）、显式保存与撤销重做、左侧分类栏与可收折面板、AI 对话（流式输出与思考过程、模型档案、视觉缩略图、摘要式上下文压缩、技能与记忆、逐轮撤回）、修图草稿自动保存与恢复、MCP 工具（22 个）、输入框剪贴板与鼠标操作（含可见选区与拖选）、应用图标与悬浮提示均已实现。
+当前版本 `0.2.12`：手动调整（曝光 / 白平衡 / 滤镜 / 色阶 / 曲线 / 细节 / 影调 / 抠图 / 区域蒙版图层 / 肤质美颜 / 脸型五官 / 美体塑形 / 妆容与立体 / 背景虚化）、裁剪旋转、擦除修复、人脸检测与人像蒙版（本机 ONNX 推理）、显式保存与撤销重做、左侧分类栏与可收折面板、AI 对话（流式输出与思考过程、模型档案、视觉缩略图、摘要式上下文压缩、技能与记忆、逐轮撤回）、修图草稿自动保存与恢复、MCP 工具（23 个）、输入框剪贴板与鼠标操作（含可见选区与拖选）、应用图标与悬浮提示均已实现。
 
 ## 功能概览
 
@@ -22,6 +22,7 @@ AI 自然语言修图软件 —— 用户在对话框里描述修图需求，AI 
   - 美体（瘦身 / 瘦腰 / 瘦腿 / 长腿 0–1；基于人像分割蒙版的包围框与有界光滑位移场，头部不受影响）
   - 妆容（口红 / 腮红 / 眼影 / 修容 / 高光 0–1；基于人脸 5 关键点的椭圆软蒙版，只在皮肤像素上叠色；一键「一键妆容」与重置）
   - 虚化（虚化强度 0–1；基于人像分割软蒙版，只模糊背景、人像保持清晰）
+  - 配方（5 个内置配方：自然 / 精致 / 甜美 / 立体 / 影棚，一键套用美颜、脸型、美体、妆容与背景虚化五项人像参数；「重置人像」一次恢复默认）
 - **裁剪与旋转**（预览区上方工具条）：90° 旋转按钮、角度滑块（任意角度）、裁剪模式选区拖拽、比例锁定、确认/取消。
 - **擦除修复**：工具条「修复」按钮进入擦除模式，画布拖选矩形区域后按周围像素分层扩散填充。
 - **区域选区**：工具条「区域」按钮进入选区模式，画布拖选矩形区域后写入「区域」页签当前选中的图层（形状、羽化、启停与反选在页签中调整）。
@@ -38,7 +39,7 @@ AI 自然语言修图软件 —— 用户在对话框里描述修图需求，AI 
 - **上下文管理**：历史超出预算时用模型摘要替换较早轮次（保留最近轮次与工具调用对），失败时回退到裁剪；工具结果超长时截断为头尾摘要。
 - **技能与记忆**：`<配置目录>/skills/<id>/SKILL.md` 技能目录，按需通过 `use_skill` 工具加载正文；长期记忆（每行一条）注入系统提示。详见 [docs/skills.md](docs/skills.md)。
 - **应用图标**：`assets/icon.svg` / `icon.png` / `icon.ico`（由 `tools/gen_icon.py` 仅用标准库生成），标题栏显示 18px 图标，主窗口与 Windows 可执行文件均嵌入图标。
-- **MCP 工具**（22 个，`rustps --mcp` stdio 模式）：`open_image`、`save_image`、`get_image_state`、`adjust_exposure`、`rotate`、`crop`、`adjust_white_balance`、`apply_filter`、`adjust_levels`、`adjust_detail`、`adjust_curve`、`adjust_cutout`、`erase_region`、`get_image_preview`、`adjust_tone_mapping`、`adjust_region`、`detect_faces`、`adjust_beauty`、`adjust_face_shape`、`adjust_body`、`adjust_makeup`、`adjust_background_blur`。也可注册到 DeepSeek Harness：见 [docs/dsh-mcp.md](docs/dsh-mcp.md) 与 [docs/dsh/rustps-mcp.patch.yml](docs/dsh/rustps-mcp.patch.yml)。
+- **MCP 工具**（23 个，`rustps --mcp` stdio 模式）：`open_image`、`save_image`、`get_image_state`、`adjust_exposure`、`rotate`、`crop`、`adjust_white_balance`、`apply_filter`、`adjust_levels`、`adjust_detail`、`adjust_curve`、`adjust_cutout`、`erase_region`、`get_image_preview`、`adjust_tone_mapping`、`adjust_region`、`detect_faces`、`adjust_beauty`、`adjust_face_shape`、`adjust_body`、`adjust_makeup`、`adjust_background_blur`、`apply_recipe`。也可注册到 DeepSeek Harness：见 [docs/dsh-mcp.md](docs/dsh-mcp.md) 与 [docs/dsh/rustps-mcp.patch.yml](docs/dsh/rustps-mcp.patch.yml)。
 
 ## 技术栈
 
@@ -82,6 +83,7 @@ src/
 │   ├── body.rs        # 美体塑形（人像包围框定位、瘦身/瘦腰/瘦腿/长腿位移场）
 │   ├── makeup.rs      # 妆容与立体（5 关键点椭圆软蒙版：口红/腮红/眼影/修容/高光）
 │   ├── background_blur.rs # 背景虚化（可分离盒式模糊 + 人像软蒙版合成）
+│   ├── recipe.rs      # 美颜配方（5 个内置配方组合五项人像参数）
 │   └── history.rs     # 撤销/重做历史与条目标签
 ├── llm/               # LLM 客户端、对话控制器与上下文/技能/记忆
 │   ├── client.rs      # OpenAI 兼容客户端（chat/completions、SSE 流式、模型列表）
@@ -91,7 +93,7 @@ src/
 │   ├── skills.rs      # 技能目录与 use_skill 工具
 │   └── memory.rs      # 长期记忆
 ├── mcp/
-│   ├── server.rs      # rmcp Server：注册 22 个工具
+│   ├── server.rs      # rmcp Server：注册 23 个工具
 │   ├── executor.rs    # 工具执行（共享/独立编辑会话）
 │   └── tools.rs       # 工具参数、schema 与 LLM tools 定义（唯一来源）
 └── ui/                # GPUI 界面组件
@@ -112,7 +114,7 @@ src/
     ├── app_icon.rs    # 应用图标内嵌与渲染
     ├── white_balance_bar.rs / filter_bar.rs / levels_bar.rs / curve_bar.rs / detail_bar.rs
     ├── cutout_bar.rs / tone_bar.rs / region_bar.rs / beauty_bar.rs / face_shape_bar.rs / body_bar.rs
-    ├── makeup_bar.rs / background_blur_bar.rs
+    ├── makeup_bar.rs / background_blur_bar.rs / recipe_bar.rs
     ├── crop_tool.rs   # 裁剪选区数学与遮罩
     ├── preview.rs     # 预览画布
     ├── status_bar.rs  # 状态栏
@@ -126,14 +128,14 @@ docs/
 ├── assets/            # 应用图标（icon.svg / icon.png / icon.ico / app.rc）与 models/（内嵌 ONNX 模型与许可说明）
 ├── build.rs           # Windows 图标资源嵌入（windres）
 ├── tools/gen_icon.py  # 图标生成脚本（仅标准库）
-├── tests/             # 675 个离线测试（unit 风格集成测试，不访问外网）
+├── tests/             # 692 个离线测试（unit 风格集成测试，不访问外网）
 ```
 
 ## 构建与运行
 
 ```sh
 cargo check                # 编译检查
-cargo test                 # 运行 675 个离线测试（Linux 用 LIBRARY_PATH 指向 xkbcommon-x11 shim 见下）
+cargo test                 # 运行 692 个离线测试（Linux 用 LIBRARY_PATH 指向 xkbcommon-x11 shim 见下）
 cargo run                  # 启动 GUI
 cargo run -- --mcp         # 以 stdio MCP server 模式运行（供 AI 客户端连接）
 RUSTPS_DSH_E2E=1 cargo test --test dsh_mcp_e2e   # 需要本机有 dsh 的 DSH 注册端到端测试
@@ -192,7 +194,7 @@ GPUI 的 D3D11 渲染器在 Windows release 构建时需要用微软的着色器
 
 ## 测试
 
-- `cargo test`：675 个离线测试（覆盖引擎算法、会话与撤销、MCP 工具与 stdio 往返、LLM 客户端/控制器/流式、对话状态、模型档案、会话与草稿存储、上下文预算、技能与记忆、人脸检测/人像蒙版推理、各调整栏与界面状态逻辑）。
+- `cargo test`：692 个离线测试（覆盖引擎算法、会话与撤销、MCP 工具与 stdio 往返、LLM 客户端/控制器/流式、对话状态、模型档案、会话与草稿存储、上下文预算、技能与记忆、人脸检测/人像蒙版推理、各调整栏与界面状态逻辑）。
 - `RUSTPS_DSH_E2E=1 cargo test --test dsh_mcp_e2e`：真实启动 `dsh --profile headless` 并通过 `--patch` 注册 `rustps --mcp`，由离线假 OpenAI 兼容 SSE 服务驱动完成 打开 → 曝光 → 保存 的端到端流程（默认不设置该环境变量时跳过）。
 - 全部测试不访问外网、不调用真实 LLM；HTTP 相关测试使用 `127.0.0.1` 上的假服务。
 
@@ -237,6 +239,6 @@ GPUI 的 D3D11 渲染器在 Windows release 构建时需要用微软的着色器
 | v0.2.9 | 修复：脸型五官变形算法重写（有界、光滑、不折叠、特征隔离的位移场） | 已完成 |
 | v0.2.10 | 美体塑形（瘦身 / 瘦腰 / 瘦腿 / 长腿、美体页签、`adjust_body` 工具） | 已完成 |
 | v0.2.11 | 妆容与立体（口红 / 腮红 / 眼影 / 修容 / 高光）、背景虚化（妆容与虚化页签、`adjust_makeup` 与 `adjust_background_blur` 工具） | 已完成 |
-| v0.2.12 | 美颜配方与一键套用 | |
+| v0.2.12 | 美颜配方与一键套用（5 个内置配方、配方页签与重置人像、`apply_recipe` 工具） | 已完成 |
 | v0.3.0 | 批量操作与收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

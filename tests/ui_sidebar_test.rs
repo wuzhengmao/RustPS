@@ -53,7 +53,8 @@ fn sidebar_category_tabs_map_to_adjust_tabs() {
             AdjustTab::Face,
             AdjustTab::Body,
             AdjustTab::Makeup,
-            AdjustTab::BackgroundBlur
+            AdjustTab::BackgroundBlur,
+            AdjustTab::Recipe,
         ]
     );
     assert!(SidebarCategory::Region.tabs().is_empty());
@@ -86,9 +87,10 @@ fn sidebar_category_for_tab_maps_every_tab() {
         (AdjustTab::Body, SidebarCategory::Portrait),
         (AdjustTab::Makeup, SidebarCategory::Portrait),
         (AdjustTab::BackgroundBlur, SidebarCategory::Portrait),
+        (AdjustTab::Recipe, SidebarCategory::Portrait),
         (AdjustTab::Region, SidebarCategory::Region),
     ];
-    assert_eq!(cases.len(), 14);
+    assert_eq!(cases.len(), 15);
     for (tab, expected) in cases {
         assert_eq!(category_for_tab(tab), expected, "tab {tab:?}");
     }
