@@ -8,6 +8,33 @@ use super::face::Face;
 /// 瘦脸/大眼/瘦鼻参数的上限（范围 0..=1）。
 pub const MAX_FACE_SHAPE: f32 = 1.0;
 
+/// 大眼椭圆支撑的横向半径（相对眼距）。
+pub const EYE_RADIUS_X: f32 = 0.28;
+/// 大眼椭圆支撑的纵向半径（相对眼距）。
+pub const EYE_RADIUS_Y: f32 = 0.24;
+/// 大眼最大放大系数。
+pub const EYE_AMOUNT: f32 = 0.22;
+/// 瘦鼻椭圆支撑半径（相对眼距）。
+pub const NOSE_RADIUS: f32 = 0.30;
+/// 瘦鼻最大收缩系数。
+pub const NOSE_AMOUNT: f32 = 0.40;
+/// 瘦脸支撑中心相对脸框左右边界的横向外移量（相对脸宽）。
+pub const SLIM_OFFSET: f32 = 0.10;
+/// 瘦脸椭圆支撑的横向半径（相对脸宽）。
+pub const SLIM_RADIUS_X: f32 = 0.40;
+/// 瘦脸椭圆支撑的纵向半径比例（乘鼻尖到下巴线的距离）。
+pub const SLIM_RADIUS_Y: f32 = 0.60;
+/// 瘦脸最大内收系数（相对脸宽）。
+pub const SLIM_AMOUNT: f32 = 0.05;
+/// 下巴纵向峰值位置（相对脸框顶部，占脸高比例）。
+pub const CHIN_PEAK: f32 = 0.92;
+/// 下巴纵向支撑末端（相对脸框顶部，占脸高比例）。
+pub const CHIN_END: f32 = 1.15;
+/// 下巴最大纵向伸缩系数（相对脸高）。
+pub const CHIN_AMOUNT: f32 = 0.06;
+/// 下巴横向门半宽（相对脸宽）。
+pub const CHIN_HALF_WIDTH: f32 = 0.42;
+
 /// 脸型五官参数（绝对参数，不累加）。
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -25,10 +52,7 @@ pub struct FaceShape {
 impl FaceShape {
     /// 四个参数均为 0 时为恒等操作。
     pub fn is_identity(&self) -> bool {
-        self.slim_face == 0.0
-            && self.big_eyes == 0.0
-            && self.slim_nose == 0.0
-            && self.chin == 0.0
+        self.slim_face == 0.0 && self.big_eyes == 0.0 && self.slim_nose == 0.0 && self.chin == 0.0
     }
 }
 
@@ -56,83 +80,111 @@ pub fn validate_face_shape(shape: &FaceShape) -> Result<(), String> {
     Ok(())
 }
 
-/// 衰减函数：`(1 − (d/r)²)²`，`d < r` 时生效，否则 0。
-fn falloff(distance: f32, radius: f32) -> f32 {
-    if radius <= 0.0 || distance >= radius {
-        return 0.0;
+/// 衰减函数：`(1 − v)²`（`v < 1`），否则 0，其中 `v` 为归一化半径平方。
+fn falloff(v: f32) -> f32 {
+    if v < 1.0 {
+        let remaining = 1.0 - v;
+        remaining * remaining
+    } else {
+        0.0
     }
-    let ratio = distance / radius;
-    let value = 1.0 - ratio * ratio;
-    value * value
 }
 
-/// 把单张脸的四个控制项位移累加到像素 `(px, py)` 的位移场 `(dx, dy)`。
-fn accumulate_face_displacement(
-    px: f32,
-    py: f32,
-    shape: &FaceShape,
-    face: &Face,
-    dx: &mut f32,
-    dy: &mut f32,
-) {
+/// 平滑阶梯函数：`t²(3 − 2t)`，`t` 钳制到 0..=1。
+fn smoothstep(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// 把单张脸的四个特征位移累加到像素 `(px, py)` 的位移场 `out`。
+fn face_displacement(px: f32, py: f32, shape: &FaceShape, face: &Face, out: &mut [f32; 2]) {
     let w = face.width;
     let h = face.height;
     if w <= 0.0 || h <= 0.0 {
         return;
     }
 
-    // 瘦脸：左右脸颊控制点分别向人脸中心定向位移。
-    if shape.slim_face != 0.0 {
-        let radius = 0.40 * w;
-        let amount = 0.10 * w * shape.slim_face;
-        let left_x = face.x + 0.05 * w;
-        let cheek_y = face.y + 0.60 * h;
-        let left_dist = ((px - left_x).powi(2) + (py - cheek_y).powi(2)).sqrt();
-        *dx += amount * falloff(left_dist, radius);
-        let right_x = face.x + 0.95 * w;
-        let right_dist = ((px - right_x).powi(2) + (py - cheek_y).powi(2)).sqrt();
-        *dx -= amount * falloff(right_dist, radius);
-    }
+    let e0 = face.landmarks[0];
+    let e1 = face.landmarks[1];
+    let nose = face.landmarks[2];
+    let mouth0 = face.landmarks[3];
+    let mouth1 = face.landmarks[4];
+    let eye_dx = e1[0] - e0[0];
+    let eye_dy = e1[1] - e0[1];
+    let eye_distance = (eye_dx * eye_dx + eye_dy * eye_dy).sqrt();
 
-    // 大眼：双眼关键点径向向外放大。
-    if shape.big_eyes != 0.0 {
-        let radius = 0.16 * w;
-        for eye in [face.landmarks[0], face.landmarks[1]] {
-            let ox = px - eye[0];
-            let oy = py - eye[1];
-            let dist = (ox * ox + oy * oy).sqrt();
-            let factor = 0.30 * shape.big_eyes * falloff(dist, radius);
-            *dx += ox * factor;
-            *dy += oy * factor;
+    if eye_distance > 1e-3 {
+        // 大眼：左右眼各一个椭圆支撑，径向放大。
+        if shape.big_eyes != 0.0 {
+            let rx = EYE_RADIUS_X * eye_distance;
+            let ry = EYE_RADIUS_Y * eye_distance;
+            let amount = EYE_AMOUNT * shape.big_eyes;
+            for eye in [e0, e1] {
+                let ox = px - eye[0];
+                let oy = py - eye[1];
+                let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+                let weight = amount * falloff(v);
+                out[0] += ox * weight;
+                out[1] += oy * weight;
+            }
+        }
+
+        // 瘦鼻：绕鼻尖竖轴水平收缩，中线连续无接缝。
+        if shape.slim_nose != 0.0 {
+            let radius = NOSE_RADIUS * eye_distance;
+            let ox = px - nose[0];
+            let oy = py - nose[1];
+            let v = (ox / radius).powi(2) + (oy / radius).powi(2);
+            out[0] += -ox * NOSE_AMOUNT * shape.slim_nose * falloff(v);
         }
     }
 
-    // 瘦鼻：鼻尖关键点处水平向内挤压。
-    if shape.slim_nose != 0.0 {
-        let radius = 0.12 * w;
-        let nose = face.landmarks[2];
-        let dist = ((px - nose[0]).powi(2) + (py - nose[1]).powi(2)).sqrt();
-        let direction = if nose[0] > px {
-            1.0
-        } else if nose[0] < px {
-            -1.0
-        } else {
-            0.0
-        };
-        *dx += direction * 0.07 * w * shape.slim_nose * falloff(dist, radius);
+    // 瘦脸：左右脸颊外侧各一个椭圆支撑，向人脸中心内收。
+    if shape.slim_face != 0.0 {
+        let y_bottom = face.y + CHIN_PEAK * h;
+        let y_mid = (nose[1] + y_bottom) * 0.5;
+        let rx = SLIM_RADIUS_X * w;
+        let ry = SLIM_RADIUS_Y * (y_bottom - nose[1]);
+        let amount = SLIM_AMOUNT * w * shape.slim_face;
+        let left_x = face.x - SLIM_OFFSET * w;
+        let ox = px - left_x;
+        let oy = py - y_mid;
+        let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+        out[0] += amount * falloff(v);
+        let right_x = face.x + (1.0 + SLIM_OFFSET) * w;
+        let ox = px - right_x;
+        let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+        out[0] -= amount * falloff(v);
     }
 
-    // 下巴：控制点处纵向拉伸/缩短。
+    // 下巴：横向门 × 纵向门，仅在下巴线下方纵向拉伸/缩短。
     if shape.chin != 0.0 {
-        let radius = 0.25 * h;
-        let control_x = face.x + 0.5 * w;
-        let control_y = face.y + 0.95 * h;
-        let dist = ((px - control_x).powi(2) + (py - control_y).powi(2)).sqrt();
-        *dy += shape.chin * 0.08 * h * falloff(dist, radius);
+        let center_x = face.x + 0.5 * w;
+        let horizontal = falloff(((px - center_x) / (CHIN_HALF_WIDTH * w)).powi(2));
+        let y_mouth = mouth0[1].max(mouth1[1]);
+        let y_peak = face.y + CHIN_PEAK * h;
+        let y_end = face.y + CHIN_END * h;
+        let vertical = if py <= y_mouth || py >= y_end {
+            0.0
+        } else if py <= y_peak {
+            smoothstep((py - y_mouth) / (y_peak - y_mouth))
+        } else {
+            1.0 - smoothstep((py - y_peak) / (y_end - y_peak))
+        };
+        out[1] += shape.chin * CHIN_AMOUNT * h * vertical * horizontal;
     }
 }
 
-/// 对图像应用脸型五官变形：累加所有脸的位移场后做整图 RGBA 双线性重采样。
+/// 计算像素 `(px, py)` 处的脸型变形位移 `[dx, dy]`，按顺序累加所有脸。
+pub fn face_warp_displacement(px: f32, py: f32, shape: &FaceShape, faces: &[Face]) -> [f32; 2] {
+    let mut out = [0.0_f32; 2];
+    for face in faces {
+        face_displacement(px, py, shape, face, &mut out);
+    }
+    out
+}
+
+/// 对图像应用脸型五官变形：逐像素累加所有脸的位移场后做整图 RGBA 双线性重采样。
 pub fn apply_face_shape(image: &RgbaImage, shape: &FaceShape, faces: &[Face]) -> RgbaImage {
     if shape.is_identity() || faces.is_empty() {
         return image.clone();
@@ -150,11 +202,7 @@ pub fn apply_face_shape(image: &RgbaImage, shape: &FaceShape, faces: &[Face]) ->
         for x in 0..width {
             let px = x as f32;
             let py = y as f32;
-            let mut dx = 0.0_f32;
-            let mut dy = 0.0_f32;
-            for face in faces {
-                accumulate_face_displacement(px, py, shape, face, &mut dx, &mut dy);
-            }
+            let [dx, dy] = face_warp_displacement(px, py, shape, faces);
             let sx = (px - dx).clamp(0.0, max_x);
             let sy = (py - dy).clamp(0.0, max_y);
             let x0 = sx.floor() as u32;
@@ -169,10 +217,10 @@ pub fn apply_face_shape(image: &RgbaImage, shape: &FaceShape, faces: &[Face]) ->
             let i11 = y1 as usize * stride + x1 as usize * 4;
             let out_index = y as usize * stride + x as usize * 4;
             for channel in 0..4 {
-                let top = f32::from(src[i00 + channel]) * (1.0 - fx)
-                    + f32::from(src[i10 + channel]) * fx;
-                let bottom = f32::from(src[i01 + channel]) * (1.0 - fx)
-                    + f32::from(src[i11 + channel]) * fx;
+                let top =
+                    f32::from(src[i00 + channel]) * (1.0 - fx) + f32::from(src[i10 + channel]) * fx;
+                let bottom =
+                    f32::from(src[i01 + channel]) * (1.0 - fx) + f32::from(src[i11 + channel]) * fx;
                 let value = top * (1.0 - fy) + bottom * fy;
                 out[out_index + channel] = value.round().clamp(0.0, 255.0) as u8;
             }

@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.8 | 最后更新：2026-12-31
+> 版本：v0.2.9 | 最后更新：2027-01-01
 
 ## 一、总体架构
 
@@ -1088,6 +1088,14 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
   - 边界：`width == 0 || height == 0` 直接返回；单像素图不越界访问；`is_identity()` 原样返回原图克隆。
 - **测试契约**：新增 `tests/drafts_test.rs`（10 个：draft_store_upsert_and_get / draft_store_remove / draft_store_sorted_by_updated_desc / draft_next_id_increments / draft_store_save_and_load_roundtrip / draft_store_load_corrupt_returns_default / draft_title_uses_file_stem / draft_params_serde_roundtrip / session_restore_params_applies_and_clears_history / session_restore_params_rejects_invalid）、`tests/ui_drafts_test.rs`（4 个：draft_item_ids_format / draft_summary_formats_message_count / drafts_panel_constants_match_design / layout_body_columns_place_chat_after_preview）；`tests/beauty_engine_test.rs` 8 个与 `tests/session_beauty_test.rs` 已由 lead 预改为性质断言。
 
+### 3.33 脸型变形算法（v0.2.9）
+
+- 重写 `src/engine/face_shape.rs` 的位移场（`FaceShape`/`validate_face_shape`/`apply_face_shape` 签名不变），新增公开纯函数 `pub fn face_warp_displacement(px: f32, py: f32, shape: &FaceShape, faces: &[Face]) -> [f32; 2]` 并在 `src/engine/mod.rs` 导出；`apply_face_shape` 改为逐像素调用该函数做逆映射双线性采样（四通道、钳制、四舍五入回 u8 不变）。
+- 公开常量：`EYE_RADIUS_X: f32 = 0.28`、`EYE_RADIUS_Y: f32 = 0.24`、`EYE_AMOUNT: f32 = 0.22`、`NOSE_RADIUS: f32 = 0.30`、`NOSE_AMOUNT: f32 = 0.40`、`SLIM_OFFSET: f32 = 0.10`、`SLIM_RADIUS_X: f32 = 0.40`、`SLIM_RADIUS_Y: f32 = 0.60`、`SLIM_AMOUNT: f32 = 0.05`、`CHIN_PEAK: f32 = 0.92`、`CHIN_END: f32 = 1.15`、`CHIN_AMOUNT: f32 = 0.06`、`CHIN_HALF_WIDTH: f32 = 0.42`（含义见 §2.35）。
+- 内部辅助：`fn falloff(v: f32) -> f32`、`fn smoothstep(t: f32) -> f32`、`fn face_displacement(px: f32, py: f32, shape: &FaceShape, face: &Face, out: &mut [f32; 2])`（单脸四特征累加）；眼距 `d <= 1e-3` 时跳过大眼与瘦鼻；脸框 `w <= 0 || h <= 0` 时跳过该脸。
+- 单调性约束（由测试验证）：极端组合 `slim_face = big_eyes = slim_nose = 1`、`chin = ±1` 下，对样例脸按 0.5 步长扫描行/列，`x − D.x` 与 `y − D.y` 严格递增（相邻采样点间隔 > 0.05），且 `|D| ≤ 0.08 · max(w, h)`。
+- 测试契约：`tests/face_shape_engine_test.rs` 的瘦脸阈值由 lead 预改为 `> 0.4`、瘦鼻阈值预改为 `> 0.08`（其余断言不变）；新增 `tests/face_warp_quality_test.rs` 9 个：`face_warp_displacement_is_zero_outside_support`、`face_warp_identity_shape_returns_zero_displacement`、`face_warp_slim_face_leaves_eyes_and_mouth_untouched`、`face_warp_slim_nose_has_no_seam_across_axis`、`face_warp_chin_leaves_mouth_line_untouched`、`face_warp_displacement_is_bounded`、`face_warp_mapping_is_monotone_horizontally`、`face_warp_mapping_is_monotone_vertically`、`face_warp_big_eyes_protects_brow_and_nose_bridge`。
+
 ### 4.24 草稿与面板位置交互（v0.2.8）
 
 - 主内容行（`flex_row`）：左栏（未收折）→ 预览画布（`flex_1`）→ AI 面板（未收折，380 宽）；切换收折只改变子元素有无，不改变顺序。
@@ -1250,6 +1258,10 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 文本框选区高亮 | 显式调用 `ShapedLine::paint_background`（gpui 的 `paint` 不绘制 `TextRun.background_color`） | 选区状态本就正确（Ctrl+C 可用），仅缺背景绘制；零依赖、几行修复 |
 | 拖选越界 | 拖拽期间用 `window.on_mouse_event` 监听移动/松开，行内索引仅按 x 计算并两端钳制 | 元素级 `on_mouse_move` 只在指针位于元素上时触发；窗口级监听是 gpui 官方示例的惯用做法 |
 | 美颜算法 | YCbCr 软皮肤蒙版 + 双边保边平滑 + 亮度/色度分离（美白改 Y、肤色改 Cb/Cr、祛斑仅限小幅暗斑） | 替代硬二值蒙版与盒式均值，保住五官与边界，避免把五官当斑点提亮导致「变形」 |
+| 脸型变形位移场 | 椭圆/带状有界支撑 + 关键点间距定标 + 单调（不折叠）位移场 | 旧实现的径向气泡覆盖五官、瘦鼻中线符号跳变、下巴整块平移导致「一调就扭曲」；支撑随脸大小自适应并保证逆映射严格单调 |
+| 瘦鼻收缩 | 绕鼻轴水平线性收缩 `−(px − n.x)·A·falloff` | 在 `px = n.x` 处连续，无中缝 |
+| 大眼放大 | 椭圆支撑（rx 0.28d、ry 0.24d）、最大约 1.28 倍 | 只覆盖眼裂，不再波及眉毛和鼻梁 |
+| 下巴伸缩 | 嘴线以下、下巴线为峰值的纵向场 + 横向门 | 嘴部不动，只有下颌被拉长/收短 |
 
 ## 六、开发约定
 

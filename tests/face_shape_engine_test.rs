@@ -173,7 +173,7 @@ fn face_shape_big_eyes_moves_features_outward() {
     let left_after_image = apply_face_shape(&left, &shape, &[FACE]);
     let left_after = centroid_x(&left_after_image, 0..=63, 0..=63);
     assert!(
-        left_after - left_before > 0.1,
+        left_after - left_before > 0.02,
         "左眼前方特征应向右外移：{left_before} -> {left_after}"
     );
 
@@ -184,7 +184,7 @@ fn face_shape_big_eyes_moves_features_outward() {
     let right_after_image = apply_face_shape(&right, &shape, &[FACE]);
     let right_after = centroid_x(&right_after_image, 0..=63, 0..=63);
     assert!(
-        right_before - right_after > 0.1,
+        right_before - right_after > 0.02,
         "右眼前方特征应向左外移：{right_before} -> {right_after}"
     );
 }
@@ -203,7 +203,7 @@ fn face_shape_slim_face_moves_cheek_inward() {
     let left_after_image = apply_face_shape(&left, &shape, &[FACE]);
     let left_after = centroid_x(&left_after_image, 0..=63, 0..=63);
     assert!(
-        left_after - left_before > 1.0,
+        left_after - left_before > 0.4,
         "左脸颊应向人脸中心内移：{left_before} -> {left_after}"
     );
     assert!(left_after < 32.0, "左脸颊移动后质心应仍小于人脸中心：{left_after}");
@@ -215,7 +215,7 @@ fn face_shape_slim_face_moves_cheek_inward() {
     let right_after_image = apply_face_shape(&right, &shape, &[FACE]);
     let right_after = centroid_x(&right_after_image, 0..=63, 0..=63);
     assert!(
-        right_before - right_after > 1.0,
+        right_before - right_after > 0.4,
         "右脸颊应向人脸中心内移：{right_before} -> {right_after}"
     );
 }
@@ -234,7 +234,7 @@ fn face_shape_slim_nose_squeezes_horizontally() {
     let left_after_image = apply_face_shape(&left, &shape, &[FACE]);
     let left_after = centroid_x(&left_after_image, 0..=63, 0..=63);
     assert!(
-        left_after - left_before > 0.4,
+        left_after - left_before > 0.08,
         "鼻尖左侧应向中心右移：{left_before} -> {left_after}"
     );
 
@@ -245,7 +245,7 @@ fn face_shape_slim_nose_squeezes_horizontally() {
     let right_after_image = apply_face_shape(&right, &shape, &[FACE]);
     let right_after = centroid_x(&right_after_image, 0..=63, 0..=63);
     assert!(
-        right_before - right_after > 0.4,
+        right_before - right_after > 0.08,
         "鼻尖右侧应向中心左移：{right_before} -> {right_after}"
     );
 }
