@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.15 | 状态：MVP 定义 | 最后更新：2027-01-01
+> 版本：v0.2.16 | 状态：MVP 定义 | 最后更新：2027-01-02
 
 ## 一、产品定位
 
@@ -1262,6 +1262,64 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - 既有测试仅一处阈值调整：`tests/face_shape_engine_test.rs::face_shape_chin_moves_bottom_center_vertically` 中下巴负值（收短）的渲染质心上移阈值由 `> 1.0` 放宽为 `> 0.5`（新门函数幅度 0.04h 且逆映射压缩，实测上移约 0.82 像素；正值仍要求 > 1.0）；其余既有测试零改动；测试基线 722 → 733。
 
 
+### 2.42 面部轮廓精修（v0.2.16）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-CONTOUR-01 | 颧骨 | 脸型新增「颧骨」绝对参数（-1..1，正值内收、负值外扩），两侧颧骨区域横向位移 | P0 |
+| F-CONTOUR-02 | 人中 | 新增「人中」绝对参数（-1..1，正值缩短、负值拉长），嘴部区域纵向位移 | P0 |
+| F-CONTOUR-03 | 下颌线 | 新增「下颌线」绝对参数（-1..1，正值收紧、负值外扩），下颌两侧区域横向位移 | P0 |
+| F-CONTOUR-04 | 眉形 | 新增「眉形」绝对参数（-1..1，正值抬高、负值压低），眉眼上方区域纵向位移 | P0 |
+| F-CONTOUR-05 | 界面与 MCP | 脸型页签新增 4 行滑块；`adjust_face_shape` 工具扩展为 8 个必填字段；旧草稿/旧参数缺省为 0 | P0 |
+| F-CONTOUR-06 | 规划 | 在需求文档附「人像精修扩展规划」，列出后续阶段计划逐步实现 | P1 |
+
+**引擎（`src/engine/face_shape.rs`）**
+
+- `FaceShape` 新增 4 个公开字段：`cheekbones`（颧骨）、`philtrum`（人中）、`jawline`（下颌线）、`brows`（眉形），均为 `f32`，允许范围 `[-1, 1]`，默认 `0.0`；结构继续带 `#[serde(default)]`，`is_identity()` 覆盖全部 8 个字段。
+- 新增公开常量（除注明外为相对量）：
+  - 颧骨：`CHEEKBONE_OFFSET = 0.09`（脸宽）、`CHEEKBONE_CENTER_Y = 0.42`（脸高）、`CHEEKBONE_RADIUS_X = 0.28`（脸宽）、`CHEEKBONE_RADIUS_Y = 0.12`（脸高）、`CHEEKBONE_AMOUNT = 0.045`（脸宽）。
+  - 人中：`PHILTRUM_RADIUS_X = 0.28`（脸宽）、`PHILTRUM_RADIUS_Y = 0.14`（脸高）、`PHILTRUM_AMOUNT = 0.02`（脸高）。
+  - 下颌线：`JAWLINE_OFFSET = 0.06`（脸宽）、`JAWLINE_CENTER_Y = 0.72`（脸高）、`JAWLINE_RADIUS_X = 0.26`（脸宽）、`JAWLINE_RADIUS_Y = 0.14`（脸高）、`JAWLINE_AMOUNT = 0.04`（脸宽）。
+  - 眉形：`BROW_OFFSET = 0.28`（眼距）、`BROW_RADIUS_X = 0.30`（眼距）、`BROW_RADIUS_Y = 0.30`（眼距）、`BROW_AMOUNT = 0.05`（眼距）。
+- 位移规则（在原有 4 项位移之外按脸累加，均以原始像素坐标求值，共用 `falloff(v) = (1 - v)^2`）：
+  - 颧骨：左右椭圆中心分别为 `(face.x - CHEEKBONE_OFFSET·w, face.y + CHEEKBONE_CENTER_Y·h)` 与 `(face.x + (1 + CHEEKBONE_OFFSET)·w, 同一 y)`，半径 `rx = CHEEKBONE_RADIUS_X·w`、`ry = CHEEKBONE_RADIUS_Y·h`，`amount = CHEEKBONE_AMOUNT·w·cheekbones`；`out.x += amount·falloff(v_left) - amount·falloff(v_right)`（正值左右向内收）。
+  - 下颌线：左右椭圆中心分别为 `(face.x - JAWLINE_OFFSET·w, face.y + JAWLINE_CENTER_Y·h)` 与 `(face.x + (1 + JAWLINE_OFFSET)·w, 同一 y)`，半径 `rx = JAWLINE_RADIUS_X·w`、`ry = JAWLINE_RADIUS_Y·h`，`amount = JAWLINE_AMOUNT·w·jawline`；`out.x += amount·falloff(v_left) - amount·falloff(v_right)`。
+  - 人中：中心取嘴两关键点中点 `(mouth_x, mouth_y)`（`landmarks[3]` 与 `landmarks[4]` 的平均），半径 `rx = PHILTRUM_RADIUS_X·w`、`ry = PHILTRUM_RADIUS_Y·h`；`out.y += -philtrum·PHILTRUM_AMOUNT·h·falloff(v)`（正值上移、缩短人中）。
+  - 眉形：对每只眼睛取中心 `(eye.x, eye.y - BROW_OFFSET·d)`（`d` 为两眼距离），半径 `rx = BROW_RADIUS_X·d`、`ry = BROW_RADIUS_Y·d`；`out.y += -brows·BROW_AMOUNT·d·falloff(v)`（正值上移、抬高眉形）。
+- 校验（`validate_face_shape`）：非有限值仍返回「脸型参数必须是有限数值」；新增字段越界时分别返回：
+  - 「颧骨强度 {value} 超出允许范围 [-1, 1]」
+  - 「人中强度 {value} 超出允许范围 [-1, 1]」
+  - 「下颌线强度 {value} 超出允许范围 [-1, 1]」
+  - 「眉形强度 {value} 超出允许范围 [-1, 1]」
+- 不变量：与原 4 项相同的位移上界（8% 最大边）、横/纵逆映射单调（源步长 > 0.05）、恒等/无脸/零尺寸原样返回、alpha 保持；新字段为 0 时旧参数得到的结果不变。
+- 公开 API：`face_warp_displacement`、`apply_face_shape`、`validate_face_shape` 签名不变，仅字段与常量增加；`src/engine/mod.rs` 既有导出保持可用。
+
+**会话与历史**
+
+- `EditSession::set_face_shape` 校验全部 8 项；值完全相同时不记历史；历史标签仍为「脸型」。
+- 草稿、配方、批量参数经 serde 序列化：缺少新字段的旧数据按默认 0 处理；5 个内置配方的新字段保持 0。
+
+**界面（`src/ui/face_shape_bar.rs`、`src/ui/control_row.rs`、`src/app.rs`）**
+
+- `face_shape_bar` 新增公开纯函数：
+  - `pub fn fraction_from_signed(value: f32) -> f32`：`(value.clamp(-1.0, 1.0) + 1.0) / 2.0`
+  - `pub fn signed_from_fraction(fraction: f32) -> f32`：`((fraction.clamp(0.0, 1.0) * 2.0 - 1.0) / 0.05).round() * 0.05`
+  - `pub fn format_signed(value: f32) -> String`：绝对值 < 0.005 时 "0.00"，否则 `{value:+.2}`
+  - 既有 `fraction_from_chin`/`chin_from_fraction`/`format_chin` 保留且行为不变。
+- `ValueField` 新增 `FaceCheekbones`、`FacePhiltrum`、`FaceJawline`、`FaceBrows`，顺序排在 `FaceChin` 之后、`BodySlim` 之前；id 分别为 `face-cheekbones`、`face-philtrum`、`face-jawline`、`face-brows`；label 为「颧骨」「人中」「下颌线」「眉形」；`value_range` 均为 `(-1.0, 1.0, 0.05)`。
+- 脸型页签从上到下依次渲染 8 行滑块：瘦脸、大眼、瘦鼻、下巴、颧骨、人中、下颌线、眉形，末尾「重置」按钮（`face-reset`）不变；新 4 行使用有符号格式（带正负号）。
+- `App::field_value`、`App::value_from_fraction`、`App::apply_field` 同步映射新字段，`apply_field` 仍走 `App::set_face_shape`（`FaceShape { <字段>: value, ..params.face_shape }`）。
+
+**MCP（`src/mcp/tools.rs`、`src/mcp/executor.rs`）**
+
+- `AdjustFaceShapeParams` 新增 `cheekbones`、`philtrum`、`jawline`、`brows: f32`，全部必填（不加 `#[serde(default)]`）；`params_json` 的 `face_shape` 对象与 `execute_adjust_face_shape` 构造同步输出/写入 8 个字段。
+- `adjust_face_shape` 工具描述补充四参数的方向说明：颧骨（-1–1，正值内收、负值外扩）、人中（-1–1，正值缩短、负值拉长）、下颌线（-1–1，正值收紧、负值外扩）、眉形（-1–1，正值抬高、负值压低）。
+- 工具数量保持 23；错误前缀「脸型调整失败：」不变；缺字段仍报「参数解析失败」。
+
+**参数序列化**
+
+- `get_image_state` 与 `adjust_face_shape` 的 `before`/`after` 中 `face_shape` 对象包含全部 8 个键（新键默认 0.0）。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -1368,5 +1426,19 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.13 | 预览体验打磨（状态栏中文化、缩放控件与快捷键、原图对比、拖放打开图片） | 已完成 |
 | v0.2.14 | 批量处理（目录批量套用编辑参数或配方、批量对话框、进度与取消） | 已完成 |
 | v0.2.15 | 人像修复（口红定位拟合、美白软蒙版与自适应羽化、大眼/瘦鼻力度、下巴变形缓和） | 已完成 |
+| v0.2.16 | 面部轮廓精修（颧骨、人中、下颌线、眉形；脸型页签扩展与 adjust_face_shape 八字段） | 已完成 |
 | v0.3.0 | 收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |
+
+### 人像精修扩展规划（v0.2.16 起逐步实现）
+
+| 版本 | 主题 | 计划内容 |
+|---|---|---|
+| v0.2.16 | 面部轮廓精修 | 颧骨、人中、下颌线、眉形（本版） |
+| v0.2.17 | 眼部精修 | 眼距、眼型开合（纵向放大/缩小）、眼尾上扬/下垂、眼睑下至 |
+| v0.2.18 | 鼻唇精修 | 鼻翼收窄/加宽、鼻梁拉长/缩短、嘴角上扬/下垂、唇厚增减 |
+| v0.2.19 | 发际线与额头 | 额头高度、发际线高低、太阳穴收放、颅顶高度（前额/头顶区域位移） |
+| v0.2.20 | 颈肩体态 | 颈部粗细、肩宽收放、直角肩（斜方肌压低）、手臂粗细（基于人像蒙版） |
+| v0.2.21 | 妆容增强 | 卧蚕、双眼皮、眉毛加深/野生眉、鼻影、发际线阴影、美瞳 |
+| v0.2.22 | 皮肤细节 | 黑眼圈、法令纹、颈纹淡化、肤色均匀、油光控制 |
+| v0.2.23 | 智能与预设 | 脸型/五官推荐（按人脸比例自动给建议值）、更多一键风格与自定义配方保存 |

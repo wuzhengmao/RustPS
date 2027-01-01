@@ -199,6 +199,10 @@ fn draft_params_serde_roundtrip() {
             big_eyes: 0.2,
             slim_nose: 0.1,
             chin: -0.2,
+            cheekbones: 0.15,
+            philtrum: -0.1,
+            jawline: 0.25,
+            brows: -0.05,
         },
         body: BodyShape {
             slim_body: 0.25,

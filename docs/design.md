@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.15 | 最后更新：2027-01-01
+> 版本：v0.2.16 | 最后更新：2027-01-02
 
 ## 一、总体架构
 
@@ -1282,6 +1282,39 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **不变量**：`face_warp_displacement` 仍按全部脸累加；位移上界（8% 最大边）、横/纵逆映射单调（源步长 > 0.05）、特征隔离、`apply_*` 的恒等/零尺寸/无脸原样返回、alpha 保持全部不变。
 - **测试契约**：新增 `tests/makeup_lip_fit_test.rs` 3 个、`tests/beauty_mask_repair_test.rs` 4 个、`tests/face_shape_repair_test.rs` 4 个；既有测试仅将 `tests/face_shape_engine_test.rs::face_shape_chin_moves_bottom_center_vertically` 的负向质心上移阈值由 `> 1.0` 放宽为 `> 0.5`（新公式下实测约 0.82，正值仍 > 1.0）；测试基线 722 → 733。
 
+### 3.41 面部轮廓精修（v0.2.16）
+
+- **引擎（`src/engine/face_shape.rs`）**：`FaceShape` 新增 `cheekbones`、`philtrum`、`jawline`、`brows` 四个 `f32` 字段（范围 `[-1, 1]`，默认 0，`#[serde(default)]`），常量与位移规则按需求 §2.42；`falloff(v) = (1 - v)^2` 在 `v >= 1` 时为 0。四个新位移在 `face_displacement` 中与其他参数一样按脸累加、以原始坐标求值（不迭代），顺序不影响结果。
+- **数值约定**（`w` 脸宽、`h` 脸高、`d` 两眼距离）：
+  - 颧骨：`CHEEKBONE_OFFSET=0.09`、`CHEEKBONE_CENTER_Y=0.42`、`CHEEKBONE_RADIUS_X=0.28`、`CHEEKBONE_RADIUS_Y=0.12`、`CHEEKBONE_AMOUNT=0.045`；左右中心横坐标 `face.x - OFFSET·w` 与 `face.x + (1 + OFFSET)·w`，纵坐标 `face.y + CENTER_Y·h`。
+  - 人中：`PHILTRUM_RADIUS_X=0.28`、`PHILTRUM_RADIUS_Y=0.14`、`PHILTRUM_AMOUNT=0.02`；中心为嘴角两点中点。
+  - 下颌线：`JAWLINE_OFFSET=0.06`、`JAWLINE_CENTER_Y=0.72`、`JAWLINE_RADIUS_X=0.26`、`JAWLINE_RADIUS_Y=0.14`、`JAWLINE_AMOUNT=0.04`；布局同颧骨。
+  - 眉形：`BROW_OFFSET=0.28`、`BROW_RADIUS_X=0.30`、`BROW_RADIUS_Y=0.30`、`BROW_AMOUNT=0.05`；每眼中心 `(eye.x, eye.y - BROW_OFFSET·d)`。
+- **质量不变量**（测试基准 `FACE x=16,y=8,w=32,h=40`，眼 `(24,20)/(40,20)`，鼻 `(32,26)`，嘴 `(26,38)/(38,38)`）：
+  - 颧骨 `+1`：`(16, 24.8)` 位移 `(+1.1578, 0)`，`(48, 24.8)` 位移 `(-1.1578, 0)`；`-1` 反向。下颌线 `+1`：`(16, 36.8)` `(+1.1473, 0)`，`(48, 36.8)` `(-1.1473, 0)`。
+  - 人中 `+1`：`(32, 38)` 位移 `(0, -0.8)`；`-1` `(0, +0.8)`；嘴角 `(26, 38)` `(0, -0.243)`。眉形 `+1`：`(24, 15.52)`、`(40, 15.52)` 均 `(0, -0.8)`；`-1` `(0, +0.8)`；眼中心 `(24, 20)` 有约 `(0, -0.013)` 的非零小位移（不要断言眼中心为 0）。
+  - 颧骨/下颌线不影响眼、鼻、嘴角、下巴；人中不影响眼、鼻、下巴；眉形不影响鼻、嘴、下巴。四角 `(0,0)/(63,63)/(0,63)/(63,5)` 位移为 0。
+  - 四项新参数同时取 `+1` 或 `-1` 时 64×64 网格最大位移 `1.4345`，小于 `0.08·max(w,h)=3.2`；逆映射水平/垂直最小步长（0.5 网格）约 `0.372`，大于 `0.05`。
+- **校验**：新字段越界文案「颧骨强度 / 人中强度 / 下颌线强度 / 眉形强度 {value} 超出允许范围 [-1, 1]」；非有限值先被「脸型参数必须是有限数值」拦截。
+- **MCP**：`AdjustFaceShapeParams` 8 个必填字段（原 4 个 + `cheekbones`、`philtrum`、`jawline`、`brows`）；`params_json` 与 `execute_adjust_face_shape` 使用同一 8 字段；工具描述补充方向说明；工具数仍 23；`TOOL_NAMES` 顺序不变。
+- **MCP schema 取值范围**：8 个字段都加 `#[schemars(range(...))]`，让模型从 JSON Schema 直接读到区间——`slim_face`/`big_eyes`/`slim_nose` 为 `minimum 0.0, maximum 1.0`，`chin`/`cheekbones`/`philtrum`/`jawline`/`brows` 为 `minimum -1.0, maximum 1.0`（下巴是有符号参数，与其余三个无符号参数不同）。范围只是提示，最终仍由 `validate_face_shape` 拦截越界并返回中文错误。
+- **兼容性**：旧草稿与旧配方 JSON 缺新字段时按 serde default 0 恢复；`Recipe` 内置 5 配方的新字段均 0；批量处理套用当前参数/配方时自动带上新字段。
+- **测试契约**：新增 `tests/face_contour_test.rs` 8 个、`tests/mcp_face_contour_test.rs` 3 个、`tests/ui_face_contour_test.rs` 3 个；既有测试仅在 FaceShape 完整字面量处补新字段（语义不变，另把 `tests/face_warp_quality_test.rs` 中三处全 1.0 字面量补上四个新字段、`tests/mcp_face_shape_test.rs` 的 JSON 与字段循环扩到 8 字段）；测试基线 733 → 747。
+
+### 4.30 脸型页签扩展（v0.2.16）
+
+- **页签内容**：脸型页签在原有 4 行（瘦脸、大眼、瘦鼻、下巴）之后依次追加 4 行：
+  1. 颧骨（`face-cheekbones`，-1..1，步进 0.05，正值内收、负值外扩）
+  2. 人中（`face-philtrum`，-1..1，步进 0.05，正值缩短、负值拉长）
+  3. 下颌线（`face-jawline`，-1..1，步进 0.05，正值收紧、负值外扩）
+  4. 眉形（`face-brows`，-1..1，步进 0.05，正值抬高、负值压低）
+  末尾「重置」按钮（`face-reset`，`App::reset_face_shape`）不变，一次重置全部 8 项。面板在既有 `adjust-panel-scroll` 内滚动。
+- **数值映射**：`face_shape_bar` 新增 `fraction_from_signed`、`signed_from_fraction`、`format_signed`（与既有 chin 换算一致）；滑块位置用有符号刻度，数值输入框显示带正负号两位小数（如 `+0.50`、`-0.25`，接近 0 显示 `0.00`）。`ValueField::value_range` 对新 4 项返回 `(-1.0, 1.0, 0.05)`。
+- **枚举与映射**：`ValueField` 新增 `FaceCheekbones`、`FacePhiltrum`、`FaceJawline`、`FaceBrows`，插在 `FaceChin` 之后、`BodySlim` 之前；`id()`/`label()`/`ALL` 顺序相应更新；`App::field_value`、`App::value_from_fraction`、`App::apply_field` 同步映射到 `params.face_shape` 对应字段并走 `set_face_shape`（校验失败状态「脸型设置失败：…」不变）。
+- **实时预览与历史**：拖动滑块经既有 `apply_field` 实时渲染；连续拖动合并为一条历史；历史标签仍为「脸型」；草稿自动保存与撤销/重做自动覆盖。
+- **MCP 与对话**：`adjust_face_shape` 支持 8 字段（详见需求 §2.42）；缺少任一字段报「参数解析失败」；越界报对应中文错误；工具数量不变。
+
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -1474,6 +1507,9 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 美白蒙版 | 肤色阈值外扩 10 像素线性过渡 + Cr−Cb 间隙约束 + 短边自适应羽化（短边/112，2–24 px，二维前缀和实现 O(w×h)） | 硬阈值在阴影/去饱和皮肤成块为 0 导致美白斑驳；间隙约束排除中性灰；自适应羽化平滑边界；前缀和使 1773×2364 美白从约 34 秒回到约 1 秒 |
 | 五官力度 | 大眼半径 0.28/0.24→0.34/0.30、幅度 0.22→0.45；瘦鼻半径 0.30→0.34、幅度 0.40→0.50 | 原参数在真实人脸上变化过弱；增强后仍满足特征隔离与 8% 位移上限 |
 | 下巴变形 | 纵向门 0.85h 起、1.00h 峰、1.50h 止，幅度 0.04h、半宽 0.55w | 旧门从嘴线起步且幅度挤在 0.15h 内，拉伸达 2.1 倍并带动嘴唇；新门在嘴线下方、斜率限在 0.55–1.45 |
+
+| 面部轮廓参数 | 脸型新增颧骨/人中/下颌线/眉形四个 -1..1 字段（默认 0），与既有 4 项共用位移场 | 同属液化工序，可一次撤销、一个工具和页签；默认 0 保持旧行为，旧草稿与配方兼容 |
+| 轮廓位移场 | 颧骨/下颌线左右成对椭圆横向位移；人中/眉形椭圆纵向位移，全部叠加进既有位移场 | 沿用有界光滑 falloff，特征隔离且便于单测验证；不引入新的形变模型 |
 
 ## 六、开发约定
 

@@ -77,6 +77,10 @@ fn describe_change_labels_face_shape() {
         big_eyes: 0.3,
         slim_nose: 0.2,
         chin: -0.25,
+        cheekbones: 0.4,
+        philtrum: -0.3,
+        jawline: 0.2,
+        brows: 0.1,
     };
     let before = EditParams::default();
     let after = EditParams {

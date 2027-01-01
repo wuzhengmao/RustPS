@@ -37,6 +37,44 @@ pub const CHIN_AMOUNT: f32 = 0.04;
 /// 下巴横向门半宽（相对脸宽）。
 pub const CHIN_HALF_WIDTH: f32 = 0.55;
 
+/// 颧骨椭圆中心相对脸框左右边界的横向外移量（相对脸宽）。
+pub const CHEEKBONE_OFFSET: f32 = 0.09;
+/// 颧骨椭圆中心相对脸框顶部的纵向位置（相对脸高）。
+pub const CHEEKBONE_CENTER_Y: f32 = 0.42;
+/// 颧骨椭圆支撑的横向半径（相对脸宽）。
+pub const CHEEKBONE_RADIUS_X: f32 = 0.28;
+/// 颧骨椭圆支撑的纵向半径（相对脸高）。
+pub const CHEEKBONE_RADIUS_Y: f32 = 0.12;
+/// 颧骨最大横向内收系数（相对脸宽）。
+pub const CHEEKBONE_AMOUNT: f32 = 0.045;
+
+/// 人中椭圆支撑的横向半径（相对脸宽）。
+pub const PHILTRUM_RADIUS_X: f32 = 0.28;
+/// 人中椭圆支撑的纵向半径（相对脸高）。
+pub const PHILTRUM_RADIUS_Y: f32 = 0.14;
+/// 人中最大纵向伸缩系数（相对脸高）。
+pub const PHILTRUM_AMOUNT: f32 = 0.02;
+
+/// 下颌线椭圆中心相对脸框左右边界的横向外移量（相对脸宽）。
+pub const JAWLINE_OFFSET: f32 = 0.06;
+/// 下颌线椭圆中心相对脸框顶部的纵向位置（相对脸高）。
+pub const JAWLINE_CENTER_Y: f32 = 0.72;
+/// 下颌线椭圆支撑的横向半径（相对脸宽）。
+pub const JAWLINE_RADIUS_X: f32 = 0.26;
+/// 下颌线椭圆支撑的纵向半径（相对脸高）。
+pub const JAWLINE_RADIUS_Y: f32 = 0.14;
+/// 下颌线最大横向收紧系数（相对脸宽）。
+pub const JAWLINE_AMOUNT: f32 = 0.04;
+
+/// 眉形椭圆中心相对眼中心的向上偏移（相对眼距）。
+pub const BROW_OFFSET: f32 = 0.28;
+/// 眉形椭圆支撑的横向半径（相对眼距）。
+pub const BROW_RADIUS_X: f32 = 0.30;
+/// 眉形椭圆支撑的纵向半径（相对眼距）。
+pub const BROW_RADIUS_Y: f32 = 0.30;
+/// 眉形最大纵向抬升系数（相对眼距）。
+pub const BROW_AMOUNT: f32 = 0.05;
+
 /// 脸型五官参数（绝对参数，不累加）。
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -49,12 +87,27 @@ pub struct FaceShape {
     pub slim_nose: f32,
     /// 下巴，范围 -1.0..=1.0，默认 0.0（正值拉长、负值缩短）。
     pub chin: f32,
+    /// 颧骨，范围 -1.0..=1.0，默认 0.0（正值内收、负值外扩）。
+    pub cheekbones: f32,
+    /// 人中，范围 -1.0..=1.0，默认 0.0（正值缩短、负值拉长）。
+    pub philtrum: f32,
+    /// 下颌线，范围 -1.0..=1.0，默认 0.0（正值收紧、负值外扩）。
+    pub jawline: f32,
+    /// 眉形，范围 -1.0..=1.0，默认 0.0（正值抬高、负值压低）。
+    pub brows: f32,
 }
 
 impl FaceShape {
-    /// 四个参数均为 0 时为恒等操作。
+    /// 八个参数均为 0 时为恒等操作。
     pub fn is_identity(&self) -> bool {
-        self.slim_face == 0.0 && self.big_eyes == 0.0 && self.slim_nose == 0.0 && self.chin == 0.0
+        self.slim_face == 0.0
+            && self.big_eyes == 0.0
+            && self.slim_nose == 0.0
+            && self.chin == 0.0
+            && self.cheekbones == 0.0
+            && self.philtrum == 0.0
+            && self.jawline == 0.0
+            && self.brows == 0.0
     }
 }
 
@@ -64,6 +117,10 @@ pub fn validate_face_shape(shape: &FaceShape) -> Result<(), String> {
         || !shape.big_eyes.is_finite()
         || !shape.slim_nose.is_finite()
         || !shape.chin.is_finite()
+        || !shape.cheekbones.is_finite()
+        || !shape.philtrum.is_finite()
+        || !shape.jawline.is_finite()
+        || !shape.brows.is_finite()
     {
         return Err("脸型参数必须是有限数值".to_string());
     }
@@ -76,8 +133,16 @@ pub fn validate_face_shape(shape: &FaceShape) -> Result<(), String> {
             return Err(format!("{name} {value} 超出允许范围 [0, 1]"));
         }
     }
-    if !(-1.0..=1.0).contains(&shape.chin) {
-        return Err(format!("下巴 {} 超出允许范围 [-1, 1]", shape.chin));
+    for (name, value) in [
+        ("下巴", shape.chin),
+        ("颧骨强度", shape.cheekbones),
+        ("人中强度", shape.philtrum),
+        ("下颌线强度", shape.jawline),
+        ("眉形强度", shape.brows),
+    ] {
+        if !(-1.0..=1.0).contains(&value) {
+            return Err(format!("{name} {value} 超出允许范围 [-1, 1]"));
+        }
     }
     Ok(())
 }
@@ -98,7 +163,7 @@ fn smoothstep(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// 把单张脸的四个特征位移累加到像素 `(px, py)` 的位移场 `out`。
+/// 把单张脸的八个特征位移累加到像素 `(px, py)` 的位移场 `out`。
 fn face_displacement(px: f32, py: f32, shape: &FaceShape, face: &Face, out: &mut [f32; 2]) {
     let w = face.width;
     let h = face.height;
@@ -137,6 +202,19 @@ fn face_displacement(px: f32, py: f32, shape: &FaceShape, face: &Face, out: &mut
             let v = (ox / radius).powi(2) + (oy / radius).powi(2);
             out[0] += -ox * NOSE_AMOUNT * shape.slim_nose * falloff(v);
         }
+
+        // 眉形：每眼上方各一个椭圆支撑，纵向抬升/压低。
+        if shape.brows != 0.0 {
+            let rx = BROW_RADIUS_X * eye_distance;
+            let ry = BROW_RADIUS_Y * eye_distance;
+            let amount = shape.brows * BROW_AMOUNT * eye_distance;
+            for eye in [e0, e1] {
+                let ox = px - eye[0];
+                let oy = py - (eye[1] - BROW_OFFSET * eye_distance);
+                let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+                out[1] += -amount * falloff(v);
+            }
+        }
     }
 
     // 瘦脸：左右脸颊外侧各一个椭圆支撑，向人脸中心内收。
@@ -172,6 +250,54 @@ fn face_displacement(px: f32, py: f32, shape: &FaceShape, face: &Face, out: &mut
             1.0 - smoothstep((py - y_peak) / (y_end - y_peak))
         };
         out[1] += shape.chin * CHIN_AMOUNT * h * vertical * horizontal;
+    }
+
+    // 颧骨：左右脸侧各一个椭圆支撑，正值向脸中心内收。
+    if shape.cheekbones != 0.0 {
+        let rx = CHEEKBONE_RADIUS_X * w;
+        let ry = CHEEKBONE_RADIUS_Y * h;
+        let amount = CHEEKBONE_AMOUNT * w * shape.cheekbones;
+        let y_center = face.y + CHEEKBONE_CENTER_Y * h;
+        let left_x = face.x - CHEEKBONE_OFFSET * w;
+        let ox = px - left_x;
+        let oy = py - y_center;
+        let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+        out[0] += amount * falloff(v);
+        let right_x = face.x + (1.0 + CHEEKBONE_OFFSET) * w;
+        let ox = px - right_x;
+        let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+        out[0] -= amount * falloff(v);
+    }
+
+    // 人中：围绕嘴角中点纵向伸缩，正值上移缩短。
+    if shape.philtrum != 0.0 {
+        let left_mouth = face.landmarks[3];
+        let right_mouth = face.landmarks[4];
+        let center_x = (left_mouth[0] + right_mouth[0]) * 0.5;
+        let center_y = (left_mouth[1] + right_mouth[1]) * 0.5;
+        let rx = PHILTRUM_RADIUS_X * w;
+        let ry = PHILTRUM_RADIUS_Y * h;
+        let ox = px - center_x;
+        let oy = py - center_y;
+        let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+        out[1] += -shape.philtrum * PHILTRUM_AMOUNT * h * falloff(v);
+    }
+
+    // 下颌线：左右下颌各一个椭圆支撑，正值向脸中心收紧。
+    if shape.jawline != 0.0 {
+        let rx = JAWLINE_RADIUS_X * w;
+        let ry = JAWLINE_RADIUS_Y * h;
+        let amount = JAWLINE_AMOUNT * w * shape.jawline;
+        let y_center = face.y + JAWLINE_CENTER_Y * h;
+        let left_x = face.x - JAWLINE_OFFSET * w;
+        let ox = px - left_x;
+        let oy = py - y_center;
+        let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+        out[0] += amount * falloff(v);
+        let right_x = face.x + (1.0 + JAWLINE_OFFSET) * w;
+        let ox = px - right_x;
+        let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+        out[0] -= amount * falloff(v);
     }
 }
 

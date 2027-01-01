@@ -232,13 +232,29 @@ pub struct AdjustBeautyParams {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct AdjustFaceShapeParams {
     /// 瘦脸强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
     pub slim_face: f32,
     /// 大眼强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
     pub big_eyes: f32,
     /// 瘦鼻强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
     pub slim_nose: f32,
     /// 下巴，范围 -1 到 1，0 为不变，正值拉长、负值缩短。
+    #[schemars(range(min = -1.0, max = 1.0))]
     pub chin: f32,
+    /// 颧骨，范围 -1 到 1，0 为不变，正值内收、负值外扩。
+    #[schemars(range(min = -1.0, max = 1.0))]
+    pub cheekbones: f32,
+    /// 人中，范围 -1 到 1，0 为不变，正值缩短、负值拉长。
+    #[schemars(range(min = -1.0, max = 1.0))]
+    pub philtrum: f32,
+    /// 下颌线，范围 -1 到 1，0 为不变，正值收紧、负值外扩。
+    #[schemars(range(min = -1.0, max = 1.0))]
+    pub jawline: f32,
+    /// 眉形，范围 -1 到 1，0 为不变，正值抬高、负值压低。
+    #[schemars(range(min = -1.0, max = 1.0))]
+    pub brows: f32,
 }
 
 /// Parameters for the `adjust_body` tool.
@@ -465,7 +481,7 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
             },
             ToolDefinition {
                 name: TOOL_ADJUST_FACE_SHAPE,
-                description: "设置脸型五官液化变形：瘦脸（0–1）、大眼（0–1）、瘦鼻（0–1）与下巴（-1–1，0 不变，正值拉长、负值缩短），四个参数均为必填的绝对参数；基于人脸关键点变形。",
+                description: "设置脸型五官液化变形：瘦脸（0–1）、大眼（0–1）、瘦鼻（0–1）与下巴（-1–1，0 不变，正值拉长、负值缩短），以及面部轮廓：颧骨（-1–1，正值内收）、人中（-1–1，正值缩短）、下颌线（-1–1，正值收紧）、眉形（-1–1，正值抬高），八个参数均为必填的绝对参数；基于人脸关键点变形。",
                 parameters: schema_for::<AdjustFaceShapeParams>(),
             },
             ToolDefinition {

@@ -108,6 +108,10 @@ pub enum ValueField {
     FaceEyes,
     FaceNose,
     FaceChin,
+    FaceCheekbones,
+    FacePhiltrum,
+    FaceJawline,
+    FaceBrows,
     BodySlim,
     BodyWaist,
     BodyLegs,
@@ -148,6 +152,10 @@ impl ValueField {
         ValueField::FaceEyes,
         ValueField::FaceNose,
         ValueField::FaceChin,
+        ValueField::FaceCheekbones,
+        ValueField::FacePhiltrum,
+        ValueField::FaceJawline,
+        ValueField::FaceBrows,
         ValueField::BodySlim,
         ValueField::BodyWaist,
         ValueField::BodyLegs,
@@ -188,6 +196,10 @@ impl ValueField {
             ValueField::FaceEyes => "face-eyes",
             ValueField::FaceNose => "face-nose",
             ValueField::FaceChin => "face-chin",
+            ValueField::FaceCheekbones => "face-cheekbones",
+            ValueField::FacePhiltrum => "face-philtrum",
+            ValueField::FaceJawline => "face-jawline",
+            ValueField::FaceBrows => "face-brows",
             ValueField::BodySlim => "body-slim",
             ValueField::BodyWaist => "body-waist",
             ValueField::BodyLegs => "body-legs",
@@ -237,6 +249,10 @@ impl ValueField {
             ValueField::FaceEyes => "大眼",
             ValueField::FaceNose => "瘦鼻",
             ValueField::FaceChin => "下巴",
+            ValueField::FaceCheekbones => "颧骨",
+            ValueField::FacePhiltrum => "人中",
+            ValueField::FaceJawline => "下颌线",
+            ValueField::FaceBrows => "眉形",
             ValueField::BodySlim => "瘦身",
             ValueField::BodyWaist => "瘦腰",
             ValueField::BodyLegs => "瘦腿",
@@ -275,7 +291,11 @@ pub fn value_range(field: ValueField) -> (f32, f32, f32) {
         | ValueField::BeautyTone
         | ValueField::BeautyBlemish => (0.0, 1.0, 0.05),
         ValueField::FaceSlim | ValueField::FaceEyes | ValueField::FaceNose => (0.0, 1.0, 0.05),
-        ValueField::FaceChin => (-1.0, 1.0, 0.05),
+        ValueField::FaceChin
+        | ValueField::FaceCheekbones
+        | ValueField::FacePhiltrum
+        | ValueField::FaceJawline
+        | ValueField::FaceBrows => (-1.0, 1.0, 0.05),
         ValueField::BodySlim
         | ValueField::BodyWaist
         | ValueField::BodyLegs

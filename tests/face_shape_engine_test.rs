@@ -81,6 +81,10 @@ fn face_shape_default_is_identity() {
             big_eyes: 0.0,
             slim_nose: 0.0,
             chin: 0.0,
+            cheekbones: 0.0,
+            philtrum: 0.0,
+            jawline: 0.0,
+            brows: 0.0,
         }
     );
 
@@ -153,6 +157,10 @@ fn face_shape_no_faces_returns_clone() {
         big_eyes: 1.0,
         slim_nose: 1.0,
         chin: 1.0,
+        cheekbones: 1.0,
+        philtrum: 1.0,
+        jawline: -1.0,
+        brows: 1.0,
     };
     let output = apply_face_shape(&image, &shape, &[]);
     assert_eq!(output.dimensions(), image.dimensions());

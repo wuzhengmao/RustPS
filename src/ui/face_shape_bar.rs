@@ -1,4 +1,4 @@
-//! 类别面板脸型页签：瘦脸/大眼/瘦鼻/下巴各一行滑块，重置独占一行。
+//! 类别面板脸型页签：瘦脸/大眼/瘦鼻/下巴与四项轮廓滑块各一行，重置独占一行。
 
 use gpui::prelude::*;
 use gpui::{IntoElement, div, px};
@@ -31,6 +31,19 @@ pub fn chin_from_fraction(fraction: f32) -> f32 {
     (raw * 20.0).round() / 20.0
 }
 
+/// 把有符号参数值映射到滑块位置比例（-1..=1 → 0..=1）。
+pub fn fraction_from_signed(value: f32) -> f32 {
+    if value.is_nan() {
+        return 0.5;
+    }
+    ((value.clamp(-1.0, 1.0) + 1.0) / 2.0).clamp(0.0, 1.0)
+}
+
+/// 把滑块位置比例映射回有符号参数值（步进 0.05）。
+pub fn signed_from_fraction(fraction: f32) -> f32 {
+    ((fraction.clamp(0.0, 1.0) * 2.0 - 1.0) / 0.05).round() * 0.05
+}
+
 /// 格式化瘦脸/大眼/瘦鼻数值文本：无符号两位小数（`0.00`）。
 pub fn format_unit(value: f32) -> String {
     format!("{value:.2}")
@@ -45,7 +58,16 @@ pub fn format_chin(value: f32) -> String {
     }
 }
 
-/// 渲染脸型页签：四行参数 + 一行按钮。
+/// 格式化有符号轮廓数值文本：`0.00` / `+0.50` / `-0.25`。
+pub fn format_signed(value: f32) -> String {
+    if value.abs() < 0.005 {
+        "0.00".to_string()
+    } else {
+        format!("{value:+.2}")
+    }
+}
+
+/// 渲染脸型页签：八行参数 + 一行按钮。
 pub fn render(
     shape: FaceShape,
     palette: &'static Theme,
@@ -86,6 +108,38 @@ pub fn render(
             ValueField::FaceChin,
             fraction_from_chin(shape.chin),
             format_chin(shape.chin),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::FaceCheekbones,
+            fraction_from_signed(shape.cheekbones),
+            format_signed(shape.cheekbones),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::FacePhiltrum,
+            fraction_from_signed(shape.philtrum),
+            format_signed(shape.philtrum),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::FaceJawline,
+            fraction_from_signed(shape.jawline),
+            format_signed(shape.jawline),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::FaceBrows,
+            fraction_from_signed(shape.brows),
+            format_signed(shape.brows),
             row,
             palette,
             cx,

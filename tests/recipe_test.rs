@@ -101,6 +101,10 @@ fn recipe_apply_sets_all_portrait_params() {
             big_eyes: 0.30,
             slim_nose: 0.20,
             chin: 0.10,
+            cheekbones: 0.0,
+            philtrum: 0.0,
+            jawline: 0.0,
+            brows: 0.0,
         }
     );
     assert_eq!(

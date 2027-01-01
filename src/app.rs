@@ -2513,6 +2513,10 @@ impl App {
             ValueField::FaceEyes => params.face_shape.big_eyes,
             ValueField::FaceNose => params.face_shape.slim_nose,
             ValueField::FaceChin => params.face_shape.chin,
+            ValueField::FaceCheekbones => params.face_shape.cheekbones,
+            ValueField::FacePhiltrum => params.face_shape.philtrum,
+            ValueField::FaceJawline => params.face_shape.jawline,
+            ValueField::FaceBrows => params.face_shape.brows,
             ValueField::BodySlim => params.body.slim_body,
             ValueField::BodyWaist => params.body.slim_waist,
             ValueField::BodyLegs => params.body.slim_legs,
@@ -2555,6 +2559,10 @@ impl App {
                 face_shape_bar::unit_from_fraction(fraction)
             }
             ValueField::FaceChin => face_shape_bar::chin_from_fraction(fraction),
+            ValueField::FaceCheekbones
+            | ValueField::FacePhiltrum
+            | ValueField::FaceJawline
+            | ValueField::FaceBrows => face_shape_bar::signed_from_fraction(fraction),
             ValueField::BodySlim
             | ValueField::BodyWaist
             | ValueField::BodyLegs
@@ -2728,6 +2736,34 @@ impl App {
             ValueField::FaceChin => self.set_face_shape(
                 FaceShape {
                     chin: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::FaceCheekbones => self.set_face_shape(
+                FaceShape {
+                    cheekbones: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::FacePhiltrum => self.set_face_shape(
+                FaceShape {
+                    philtrum: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::FaceJawline => self.set_face_shape(
+                FaceShape {
+                    jawline: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::FaceBrows => self.set_face_shape(
+                FaceShape {
+                    brows: value,
                     ..params.face_shape
                 },
                 cx,

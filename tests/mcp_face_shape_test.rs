@@ -100,7 +100,16 @@ fn mcp_tools_list_contains_adjust_face_shape() {
     let required = definition.parameters["required"]
         .as_array()
         .unwrap_or_else(|| panic!("schema required missing: {}", definition.parameters));
-    for field in ["slim_face", "big_eyes", "slim_nose", "chin"] {
+    for field in [
+        "slim_face",
+        "big_eyes",
+        "slim_nose",
+        "chin",
+        "cheekbones",
+        "philtrum",
+        "jawline",
+        "brows",
+    ] {
         assert!(
             properties.contains_key(field),
             "schema 缺少字段 {field}: {}",
@@ -120,22 +129,48 @@ fn execute_adjust_face_shape_returns_before_after() {
     let result = execute_tool(
         &session,
         "adjust_face_shape",
-        &json!({"slim_face": 0.4, "big_eyes": 0.3, "slim_nose": 0.2, "chin": -0.25}),
+        &json!({
+            "slim_face": 0.4,
+            "big_eyes": 0.3,
+            "slim_nose": 0.2,
+            "chin": -0.25,
+            "cheekbones": 0.35,
+            "philtrum": -0.45,
+            "jawline": 0.55,
+            "brows": 0.15,
+        }),
     );
     assert_ok(&result);
-    for field in ["slim_face", "big_eyes", "slim_nose", "chin"] {
+    for field in [
+        "slim_face",
+        "big_eyes",
+        "slim_nose",
+        "chin",
+        "cheekbones",
+        "philtrum",
+        "jawline",
+        "brows",
+    ] {
         assert_close(&result["before"]["face_shape"][field], 0.0);
     }
     assert_close(&result["after"]["face_shape"]["slim_face"], 0.4);
     assert_close(&result["after"]["face_shape"]["big_eyes"], 0.3);
     assert_close(&result["after"]["face_shape"]["slim_nose"], 0.2);
     assert_close(&result["after"]["face_shape"]["chin"], -0.25);
+    assert_close(&result["after"]["face_shape"]["cheekbones"], 0.35);
+    assert_close(&result["after"]["face_shape"]["philtrum"], -0.45);
+    assert_close(&result["after"]["face_shape"]["jawline"], 0.55);
+    assert_close(&result["after"]["face_shape"]["brows"], 0.15);
 
     let state = state_params(&session);
     assert_close(&state["face_shape"]["slim_face"], 0.4);
     assert_close(&state["face_shape"]["big_eyes"], 0.3);
     assert_close(&state["face_shape"]["slim_nose"], 0.2);
     assert_close(&state["face_shape"]["chin"], -0.25);
+    assert_close(&state["face_shape"]["cheekbones"], 0.35);
+    assert_close(&state["face_shape"]["philtrum"], -0.45);
+    assert_close(&state["face_shape"]["jawline"], 0.55);
+    assert_close(&state["face_shape"]["brows"], 0.15);
 }
 
 #[test]
@@ -146,7 +181,16 @@ fn execute_adjust_face_shape_rejects_out_of_range() {
     let result = execute_tool(
         &session,
         "adjust_face_shape",
-        &json!({"slim_face": 1.5, "big_eyes": 0.0, "slim_nose": 0.0, "chin": 0.0}),
+        &json!({
+            "slim_face": 1.5,
+            "big_eyes": 0.0,
+            "slim_nose": 0.0,
+            "chin": 0.0,
+            "cheekbones": 0.0,
+            "philtrum": 0.0,
+            "jawline": 0.0,
+            "brows": 0.0,
+        }),
     );
     let error = error_text(&result);
     assert!(error.contains("脸型调整失败"), "{error}");
@@ -154,7 +198,16 @@ fn execute_adjust_face_shape_rejects_out_of_range() {
 
     let after = state_params(&session);
     assert_eq!(after, before);
-    for field in ["slim_face", "big_eyes", "slim_nose", "chin"] {
+    for field in [
+        "slim_face",
+        "big_eyes",
+        "slim_nose",
+        "chin",
+        "cheekbones",
+        "philtrum",
+        "jawline",
+        "brows",
+    ] {
         assert_close(&after["face_shape"][field], 0.0);
     }
 }
@@ -175,7 +228,16 @@ fn execute_adjust_face_shape_requires_open_image() {
     let result = execute_tool(
         &session,
         "adjust_face_shape",
-        &json!({"slim_face": 0.4, "big_eyes": 0.3, "slim_nose": 0.2, "chin": -0.25}),
+        &json!({
+            "slim_face": 0.4,
+            "big_eyes": 0.3,
+            "slim_nose": 0.2,
+            "chin": -0.25,
+            "cheekbones": 0.2,
+            "philtrum": 0.1,
+            "jawline": 0.3,
+            "brows": -0.1,
+        }),
     );
     let error = error_text(&result);
     assert!(error.contains("尚未打开图片"), "{error}");
