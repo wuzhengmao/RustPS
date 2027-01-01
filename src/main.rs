@@ -1,10 +1,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use anyhow::Result;
-use gpui::{AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, px, size};
+use gpui::{
+    AppContext as _, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, px, size,
+};
 use gpui_platform::application;
 
-use rustps::app::{App, OpenImage, Redo, SaveImage, Undo};
+use rustps::app::{App, OpenImage, Redo, SaveImage, Undo, ZoomActual, ZoomFit, ZoomIn, ZoomOut};
 use rustps::mcp::RustPsServer;
 use rustps::ui::{app_icon, theme};
 
@@ -36,6 +38,16 @@ fn run_gui() {
             KeyBinding::new("cmd-shift-z", Redo, None),
             KeyBinding::new("ctrl-y", Redo, None),
             KeyBinding::new("cmd-y", Redo, None),
+            KeyBinding::new("ctrl-=", ZoomIn, None),
+            KeyBinding::new("cmd-=", ZoomIn, None),
+            KeyBinding::new("ctrl-+", ZoomIn, None),
+            KeyBinding::new("cmd-+", ZoomIn, None),
+            KeyBinding::new("ctrl--", ZoomOut, None),
+            KeyBinding::new("cmd--", ZoomOut, None),
+            KeyBinding::new("ctrl-0", ZoomFit, None),
+            KeyBinding::new("cmd-0", ZoomFit, None),
+            KeyBinding::new("ctrl-1", ZoomActual, None),
+            KeyBinding::new("cmd-1", ZoomActual, None),
         ]);
         cx.on_window_closed(|cx, _window_id| {
             if cx.windows().is_empty() {

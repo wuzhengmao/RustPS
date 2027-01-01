@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.12 | 状态：MVP 定义 | 最后更新：2027-01-01
+> 版本：v0.2.13 | 状态：MVP 定义 | 最后更新：2027-01-01
 
 ## 一、产品定位
 
@@ -1082,6 +1082,67 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - `#[derive(Debug, Clone, Deserialize, JsonSchema)] pub struct ApplyRecipeParams { pub recipe: String }`（必填，文档注释：配方标识：natural（自然）、refined（精致）、sweet（甜美）、contour（立体）、studio（影棚））；`tool_definitions()` 末尾追加该工具，描述含「配方」「美颜、脸型、美体、妆容与背景虚化」「natural/refined/sweet/contour/studio」。
 - `execute_apply_recipe`：`parse_params::<ApplyRecipeParams>` → 无会话返回 `NO_IMAGE_ERROR` → `RecipeId::from_id(&params.recipe)` 失败返回 `error_result(format!("未知配方：{}（可选 natural、refined、sweet、contour、studio）", params.recipe))` → `before = params_json(...)` → `edit_session.apply_recipe(&id.recipe())` 失败返回 `error_result(format!("配方应用失败：{error}"))` → `after = params_json(...)` → 返回 `{"ok": true, "recipe": {"id": ..., "label": ...}, "before": ..., "after": ...}`。
 
+### 2.39 预览体验打磨（v0.2.13）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-VIEW-01 | 状态栏中文化与缩放控件 | 状态栏全部文案中文化；有图时右侧依次提供「原图」对比切换、缩小、缩放百分比、放大、适应窗口、1:1 与尺寸信息；无图时显示「未打开图片」与「缩放 —」 | P0 |
+| F-VIEW-02 | 缩放操作与快捷键 | 以视口中心为锚点步进缩放（每级 1.25 倍，范围 0.01–32 倍）；「适应窗口」与「100% 实际大小」；全局快捷键 Ctrl+= / Ctrl+- / Ctrl+0 / Ctrl+1（macOS 同步 Cmd 键） | P0 |
+| F-VIEW-03 | 原图对比 | 状态栏「原图」按钮切换显示编辑前的原图（画布左上角显示「原图」角标），再点返回；对比期间隐藏裁剪/擦除/区域选区；打开图片或打开草稿时自动退出对比 | P1 |
+| F-VIEW-04 | 拖放打开图片 | 把图片文件拖进窗口即打开首个受支持的图片；不支持的文件在状态栏提示；同时把文件对话框失败与打开图片失败文案中文化 | P1 |
+
+**状态栏（F-VIEW-01）**
+
+- `src/ui/status_bar.rs` 公开常量：`STATUS_BAR_HEIGHT: f32 = 24.0`、`COMPARE_BUTTON_ID = "status-compare"`、`ZOOM_OUT_BUTTON_ID = "status-zoom-out"`、`ZOOM_IN_BUTTON_ID = "status-zoom-in"`、`ZOOM_FIT_BUTTON_ID = "status-zoom-fit"`、`ZOOM_ACTUAL_BUTTON_ID = "status-zoom-actual"`、`ZOOM_LABEL_ID = "status-zoom-label"`。
+- 公开纯函数：
+  - `pub fn zoom_text(zoom: f32) -> String`：非有限值返回「缩放 —」；否则 `缩放 {:.0}%`（`zoom` 为比例，如 `1.0` → 「缩放 100%」、`0.25` → 「缩放 25%」）；
+  - `pub fn image_size_text(width: u32, height: u32) -> String`：`{width} × {height} 像素`；
+  - `pub fn compare_tooltip(active: bool) -> &'static str`：未激活「对比原图」，激活「退出原图对比」。
+- 渲染签名改为：`pub fn render(document: Option<&ImageDocument>, zoom: f32, error: Option<&str>, compare_active: bool, palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement`。
+- 左侧：错误（危险色）> 图片路径（无路径时用文件名）> 「未打开图片」。
+- 右侧（有文档时，从左到右）：`原图`（`status-compare`，激活时文字 `accent`、背景 `accent` 18% 不透明度，tooltip 用 `compare_tooltip(active)`）、`−`（`status-zoom-out`，tooltip「缩小 (Ctrl+-)」）、缩放文本（`status-zoom-label`，`zoom_text(zoom)`）、`+`（`status-zoom-in`，tooltip「放大 (Ctrl+=)」）、`适应`（`status-zoom-fit`，tooltip「适应窗口 (Ctrl+0)」）、`1:1`（`status-zoom-actual`，tooltip「实际大小 (Ctrl+1)」）、尺寸文本（`image_size_text(w, h)`）。
+- 无文档时右侧只显示 `zoom_text(f32::NAN)`（即「缩放 —」），不显示任何按钮。
+- 小按钮样式：高 20、水平内边距 8、圆角、`text_xs`、`text_muted`、hover 背景 `surface` 且文字 `text`；tooltip 一律经 `build_tooltip`，快捷键文本经 `tooltip_text` / `SHORTCUT_ZOOM_*`。
+- 按钮回调为 `App` 方法：`toggle_compare_original`、`zoom_out`、`zoom_in`、`zoom_fit`、`zoom_actual`。
+
+**缩放操作与快捷键（F-VIEW-02）**
+
+- `src/ui/preview.rs`：新增 `pub const ZOOM_STEP: f32 = 1.25`；`MIN_ZOOM = 0.01`、`MAX_ZOOM = 32.0` 不变。`PreviewState` 新增：
+  - `pub fn zoom_in(&mut self, image_size: (u32, u32))`：以视口中心放大 `ZOOM_STEP`；
+  - `pub fn zoom_out(&mut self, image_size: (u32, u32))`：以视口中心缩小 `1.0 / ZOOM_STEP`；
+  - `pub fn fit_window(&mut self)`：等价 `reset_view()`（`fit_to_window = true`、平移与拖拽状态归零）；
+  - `pub fn actual_size(&mut self)`：`zoom = 1.0`、`fit_to_window = false`、平移与拖拽状态归零（100% 实际大小）；
+  - `pub fn set_viewport_bounds(&mut self, bounds: Bounds<Pixels>)`：写入视口 bounds（测试与初始化用；渲染时仍由 `viewport_probe` 每帧覆盖）。
+- 以视口中心缩放的语义：`cursor = viewport.center()` 后调用既有 `zoom_at`，画面中心点不动（`pan` 按倍率缩放再由 `clamp_pan` 约束）。
+- `src/ui/tooltip.rs` 新增常量：`SHORTCUT_ZOOM_IN = "Ctrl+="`、`SHORTCUT_ZOOM_OUT = "Ctrl+-"`、`SHORTCUT_ZOOM_FIT = "Ctrl+0"`、`SHORTCUT_ZOOM_ACTUAL = "Ctrl+1"`。
+- `src/app.rs`：`actions!(rustps, [OpenImage, SaveImage, Undo, Redo, ZoomIn, ZoomOut, ZoomFit, ZoomActual]);`；新增方法 `zoom_in`/`zoom_out`/`zoom_fit`/`zoom_actual`（分别调用 `preview.zoom_in(size)` / `preview.zoom_out(size)` / `preview.fit_window()` / `preview.actual_size()` 并 `cx.notify()`；`zoom_in`/`zoom_out` 需要图片尺寸，无图时直接返回；`zoom_fit`/`zoom_actual` 只重置预览状态，不依赖是否已打开图片）；根元素挂四个 `.on_action(cx.listener(...))`（`on_zoom_in` 等，签名 `fn on_zoom_in(&mut self, _: &ZoomIn, _window: &mut Window, cx: &mut Context<Self>)`）。
+- `src/main.rs` 新增全局绑定（context 为 `None`）：`ctrl-=`、`cmd-=`、`ctrl-+`、`cmd-+` → `ZoomIn`；`ctrl--`、`cmd--` → `ZoomOut`；`ctrl-0`、`cmd-0` → `ZoomFit`；`ctrl-1`、`cmd-1` → `ZoomActual`。
+
+**原图对比（F-VIEW-03）**
+
+- `App` 新增字段 `compare_original: bool`（`App::new` 初始 `false`）；`pub(crate) fn toggle_compare_original(&mut self, cx: &mut Context<Self>)`：`if self.has_session() { self.compare_original = !self.compare_original; cx.notify(); }`，无会话不动。
+- 渲染：
+  - 窗口标题与「是否有图」仍按编辑后的文档（`document`）；
+  - 显示用文档 `display`：`compare_original` 为真且存在会话时取 `session.original()`，否则取编辑后文档；该引用需以守卫形式持有（先锁 `image` 再锁 `session`，整段渲染期间不释放，且渲染内不得再嵌套加锁）；
+  - 纹理缓存 `PreviewTexture` 与指纹元组新增 `compare: bool`（`self.compare_original`），切换对比必须触发纹理重建；
+  - `zoom` 按显示文档尺寸计算；
+  - 画布在对比状态不绘制裁剪/擦除/区域选区叠加；左上角（`absolute top 12 left 12`）绘制角标（id `preview-compare-badge`，文案 `COMPARE_BADGE_TEXT = "原图"`，`panel` 背景、边框、`text_xs`）；
+  - 状态栏以 `display`、`zoom`、`compare_active = self.compare_original` 渲染；
+  - `finish_open` 与 `open_draft` 成功后把 `compare_original` 复位为 `false`。
+- `src/ui/preview.rs` 公开常量：`COMPARE_BADGE_ID = "preview-compare-badge"`、`COMPARE_BADGE_TEXT = "原图"`。
+
+**拖放打开图片（F-VIEW-04）**
+
+- `src/app.rs` 公开纯函数：
+  - `pub fn is_image_path(path: &Path) -> bool`：扩展名小写后属于 `png/jpg/jpeg/bmp/gif/hdr/ico/pnm/qoi/tif/tiff/webp`；
+  - `pub fn first_image_path(paths: &[PathBuf]) -> Option<&Path>`：返回首个满足 `is_image_path` 的路径。
+- 根元素挂 `.on_drop::<ExternalPaths>(cx.listener(Self::on_external_paths_drop))`：handler 取 `first_image_path(paths.paths())`；`None` → `status_message = Some("拖入的文件不是支持的图片格式".to_string())` 并 `cx.notify()`；`Some(path)` → 用该路径走打开流程。
+- 新增 `pub(crate) fn open_image_from_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>)`：在 `cx.spawn_in` 中后台执行 `ImageDocument::open(&path)` 并调用 `finish_open`；`open_file_dialog` 选择路径后复用同一函数。
+- 打开失败文案中文化：对话框失败「打开文件对话框失败：{error:#}」；打开图片失败「打开图片失败：{error:#}」。
+- 拖入多个文件时只打开第一个受支持的图片。
+
+**不变项**：缩放范围 `[0.01, 32]`、滚轮缩放（以鼠标为锚点）与拖拽平移行为不变；`PreviewState` 原有公开方法签名不变；状态栏高度 24；不新增依赖、不新增 MCP 工具（仍 23 个）、不新增引擎参数与历史标签。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -1185,5 +1246,6 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.10 | 美体塑形（瘦身/瘦腰/瘦腿/长腿、美体页签、adjust_body 工具） | 已完成 |
 | v0.2.11 | 妆容与立体、背景虚化（口红/腮红/眼影/修容/高光、妆容页签、背景虚化与虚化页签、adjust_makeup 与 adjust_background_blur 工具） | 已完成 |
 | v0.2.12 | 美颜配方与一键套用（5 个内置配方一键设置美颜/脸型/美体/妆容/背景虚化、配方页签与重置人像、apply_recipe 工具） | 已完成 |
+| v0.2.13 | 预览体验打磨（状态栏中文化、缩放控件与快捷键、原图对比、拖放打开图片） | 已完成 |
 | v0.3.0 | 批量操作与收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

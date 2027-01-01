@@ -13,6 +13,13 @@ use image::Frame;
 
 use crate::engine::ImageDocument;
 
+/// 缩放按钮与快捷键每级缩放的倍率。
+pub const ZOOM_STEP: f32 = 1.25;
+/// 原图对比角标的元素 id。
+pub const COMPARE_BADGE_ID: &str = "preview-compare-badge";
+/// 原图对比角标文案。
+pub const COMPARE_BADGE_TEXT: &str = "原图";
+
 /// View state of the preview canvas: zoom, pan and the last known viewport bounds.
 #[derive(Clone)]
 pub struct PreviewState {
@@ -50,6 +57,40 @@ impl PreviewState {
 
     pub fn viewport(&self) -> Bounds<Pixels> {
         self.viewport.get()
+    }
+
+    /// 以视口中心为锚点放大一级。
+    pub fn zoom_in(&mut self, image_size: (u32, u32)) {
+        self.zoom_about_center(ZOOM_STEP, image_size);
+    }
+
+    /// 以视口中心为锚点缩小一级。
+    pub fn zoom_out(&mut self, image_size: (u32, u32)) {
+        self.zoom_about_center(1.0 / ZOOM_STEP, image_size);
+    }
+
+    /// 恢复适应窗口（居中铺满视口）。
+    pub fn fit_window(&mut self) {
+        self.reset_view();
+    }
+
+    /// 切到 100% 实际大小并居中。
+    pub fn actual_size(&mut self) {
+        self.zoom = 1.0;
+        self.fit_to_window = false;
+        self.pan = point(px(0.0), px(0.0));
+        self.dragging = false;
+        self.drag_last = None;
+    }
+
+    /// 写入视口 bounds（测试与初始化用；渲染时仍由每帧探针覆盖）。
+    pub fn set_viewport_bounds(&mut self, bounds: Bounds<Pixels>) {
+        self.viewport.set(bounds);
+    }
+
+    fn zoom_about_center(&mut self, factor: f32, image_size: (u32, u32)) {
+        let center = self.viewport.get().center();
+        self.zoom_at(factor, center, image_size);
     }
 
     /// Current pan offset applied to the centred image, in screen pixels.

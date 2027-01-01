@@ -21,6 +21,14 @@ pub const SHORTCUT_COPY: &str = "Ctrl+C";
 pub const SHORTCUT_PASTE: &str = "Ctrl+V";
 /// 文本框上下文菜单：全选。
 pub const SHORTCUT_SELECT_ALL: &str = "Ctrl+A";
+/// 放大预览的规范快捷键文案。
+pub const SHORTCUT_ZOOM_IN: &str = "Ctrl+=";
+/// 缩小预览的规范快捷键文案。
+pub const SHORTCUT_ZOOM_OUT: &str = "Ctrl+-";
+/// 适应窗口的规范快捷键文案。
+pub const SHORTCUT_ZOOM_FIT: &str = "Ctrl+0";
+/// 实际大小的规范快捷键文案。
+pub const SHORTCUT_ZOOM_ACTUAL: &str = "Ctrl+1";
 
 /// 组装 tooltip 文案：有快捷键时附加括号，如 `撤销 (Ctrl+Z)`。
 pub fn tooltip_label(label: &str, shortcut: Option<&str>) -> String {

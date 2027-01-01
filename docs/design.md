@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.12 | 最后更新：2027-01-01
+> 版本：v0.2.13 | 最后更新：2027-01-01
 
 ## 一、总体架构
 
@@ -1195,6 +1195,42 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - 滑块映射：0–1 线性，步进 0.05，数值文本 `0.00`；拖动/输入与既有 `ValueField` 共享入口（`on_field_slider_mouse_down` → `apply_field` → `App::set_body`）；重置归零并记一条历史，状态提示「已重置美体」。
 
 
+### 3.38 预览体验打磨（v0.2.13）
+
+- **状态栏（`src/ui/status_bar.rs`）**：
+  - 常量 `STATUS_BAR_HEIGHT: f32 = 24.0`；id 常量 `COMPARE_BUTTON_ID = "status-compare"`、`ZOOM_OUT_BUTTON_ID = "status-zoom-out"`、`ZOOM_IN_BUTTON_ID = "status-zoom-in"`、`ZOOM_FIT_BUTTON_ID = "status-zoom-fit"`、`ZOOM_ACTUAL_BUTTON_ID = "status-zoom-actual"`、`ZOOM_LABEL_ID = "status-zoom-label"`。
+  - 纯函数 `pub fn zoom_text(zoom: f32) -> String`（`!zoom.is_finite()` → `"缩放 —"`；否则 `format!("缩放 {:.0}%", zoom * 100.0)`）、`pub fn image_size_text(width: u32, height: u32) -> String`（`format!("{width} × {height} 像素")`）、`pub fn compare_tooltip(active: bool) -> &'static str`（`"退出原图对比"` / `"对比原图"`）。
+  - `pub fn render(document: Option<&ImageDocument>, zoom: f32, error: Option<&str>, compare_active: bool, palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement`：左侧为错误（danger）> 路径/文件名（text）> 「未打开图片」（text_muted）；右侧有文档时依次为 原图切换、`−`、缩放文本、`+`、`适应`、`1:1`、尺寸文本，无文档时仅 `zoom_text(f32::NAN)`。
+  - 小按钮样式：`div().id(id).flex().flex_shrink_0().items_center().justify_center().h(px(20.0)).px_2().rounded_md().text_xs().text_color(text_muted/active accent).cursor_pointer().hover(bg surface + text).tooltip(build_tooltip(...)).on_click(cx.listener(...))`；对比按钮激活态加 `.bg(palette.accent.opacity(0.18))`；字号与状态栏 `text_xs` 一致。
+  - tooltip 文案：`tooltip_text("缩小", Some(SHORTCUT_ZOOM_OUT))`、`tooltip_text("放大", Some(SHORTCUT_ZOOM_IN))`、`tooltip_text("适应窗口", Some(SHORTCUT_ZOOM_FIT))`、`tooltip_text("实际大小", Some(SHORTCUT_ZOOM_ACTUAL))`；原图按钮直接用 `compare_tooltip(compare_active)`。
+- **预览状态（`src/ui/preview.rs`）**：
+  - 新增 `pub const ZOOM_STEP: f32 = 1.25`、`pub const COMPARE_BADGE_ID: &str = "preview-compare-badge"`、`pub const COMPARE_BADGE_TEXT: &str = "原图"`。
+  - `PreviewState` 新增 `pub fn zoom_in(&mut self, image_size: (u32, u32))`（`zoom_about_center(ZOOM_STEP, image_size)`）、`pub fn zoom_out(&mut self, image_size: (u32, u32))`（`zoom_about_center(1.0 / ZOOM_STEP, image_size)`）、`pub fn fit_window(&mut self)`（`reset_view()`）、`pub fn actual_size(&mut self)`（`zoom = 1.0`、`fit_to_window = false`、`pan = point(0,0)`、`dragging = false`、`drag_last = None`）、`pub fn set_viewport_bounds(&mut self, bounds: Bounds<Pixels>)`（写 `viewport` Cell）；私有 `fn zoom_about_center(&mut self, factor: f32, image_size: (u32, u32))` 以 `self.viewport.get().center()` 为 cursor 调 `zoom_at`。
+  - `MIN_ZOOM = 0.01`、`MAX_ZOOM = 32.0` 及 `effective_zoom` / `zoom_at` / `pan_by` / `clamp_pan` / `start_drag` / `drag_to` / `end_drag` 语义不变。
+- **快捷键（`src/ui/tooltip.rs`、`src/app.rs`、`src/main.rs`）**：
+  - `tooltip.rs` 新增 `SHORTCUT_ZOOM_IN = "Ctrl+="`、`SHORTCUT_ZOOM_OUT = "Ctrl+-"`、`SHORTCUT_ZOOM_FIT = "Ctrl+0"`、`SHORTCUT_ZOOM_ACTUAL = "Ctrl+1"`。
+  - `app.rs`：`actions!(rustps, [OpenImage, SaveImage, Undo, Redo, ZoomIn, ZoomOut, ZoomFit, ZoomActual]);`；`pub(crate) fn zoom_in(&mut self, cx)`：`let Some(size) = self.image_size() else { return; }; self.preview.zoom_in(size); cx.notify();`；`zoom_out` 同；`zoom_fit`：`self.preview.fit_window(); cx.notify();`；`zoom_actual`：`self.preview.actual_size(); cx.notify();`；四个 action handler（`fn on_zoom_in(&mut self, _: &ZoomIn, _window: &mut Window, cx: &mut Context<Self>)` 等）；根 div 加四个 `.on_action(cx.listener(...))`。
+  - `main.rs`：`KeyBinding::new("ctrl-=", ZoomIn, None)`、`"cmd-="`、`"ctrl-+"`、`"cmd-+"`；`"ctrl--"`、`"cmd--"` → `ZoomOut`；`"ctrl-0"`、`"cmd-0"` → `ZoomFit`；`"ctrl-1"`、`"cmd-1"` → `ZoomActual`。
+- **原图对比（`src/app.rs`）**：
+  - 字段 `compare_original: bool`（`App::new` 初始 `false`）；`pub(crate) fn toggle_compare_original(&mut self, cx)`：`if self.has_session() { self.compare_original = !self.compare_original; cx.notify(); }`。
+  - `PreviewTexture` 新增字段 `compare: bool`；`render` 指纹元组追加 `self.compare_original`，`needs_texture` 比较 `cached.compare != *compare` 并写入新字段。
+  - `render`：`document`（编辑后文档）继续用于标题、`has_image`、面板判断；`display` 为 `compare_original` 且会话存在时 `session.original()` 否则 `document`。实现时用局部守卫持有会话锁（加锁顺序：`image` 先、`session` 后；整段渲染期间不释放，渲染内不得再调用 `lock_session`/`session_params`）；`zoom`、`image_view`、`status_bar::render` 用 `display`；对比为真时不绘制 `crop_tool::selection_overlay`，并给 `canvas` 追加角标 `div().id(COMPARE_BADGE_ID).absolute().top(px(12.0)).left(px(12.0)).px_2().py_1().rounded_md().bg(palette.panel).border_1().border_color(palette.border).text_xs().text_color(palette.text).child(COMPARE_BADGE_TEXT)`。
+  - `finish_open`、`open_draft` 成功路径把 `self.compare_original = false`。
+- **拖放与打开文案（`src/app.rs`）**：
+  - 纯函数 `pub fn is_image_path(path: &Path) -> bool`（扩展名小写后匹配 `png|jpg|jpeg|bmp|gif|hdr|ico|pnm|qoi|tif|tiff|webp`）、`pub fn first_image_path(paths: &[PathBuf]) -> Option<&Path>`（首个匹配）。
+  - 根 div `.on_drop::<ExternalPaths>(cx.listener(Self::on_external_paths_drop))`（`use gpui::ExternalPaths`；gpui 0.3 `on_drop<T>(listener: impl Fn(&T, &mut Window, &mut App))` 经 `cx.listener` 转 `(&mut App, &T, &mut Window, &mut Context<App>)`）；handler `fn on_external_paths_drop(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>)`：`Some(path)` 克隆后调用 `open_image_from_path`，`None` 设 `status_message = Some("拖入的文件不是支持的图片格式".to_string())` 并 `cx.notify()`。
+  - `pub(crate) fn open_image_from_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>)`：在 `cx.spawn_in(window, ...)` 中 `cx.background_executor().spawn(async move { ImageDocument::open(&path) }).await` → `this.update_in(cx, |app, window, cx| app.finish_open(result, window, cx))`；`open_file_dialog` 拿到路径后改调该函数。
+  - 文案：对话框错误 `format!("打开文件对话框失败：{error:#}")`；打开错误 `format!("打开图片失败：{error:#}")`。
+- **测试契约**：新增 `tests/ui_preview_test.rs` 6 个：`preview_zoom_in_and_out_step`、`preview_zoom_clamped_to_limits`、`preview_zoom_about_center_keeps_pan`、`preview_fit_window_restores_fit`、`preview_actual_size_is_one_to_one`、`preview_compare_badge_constants_match_design`；新增 `tests/ui_status_bar_test.rs` 5 个：`status_bar_texts_are_localized`、`status_bar_control_ids_match_design`、`status_bar_height_matches_design`、`tooltip_zoom_shortcuts_match_key_bindings`、`status_bar_compare_tooltip_reflects_state`；新增 `tests/drop_open_test.rs` 3 个：`is_image_path_accepts_supported_extensions`、`first_image_path_picks_first_supported`、`first_image_path_handles_uppercase_and_paths`。既有测试零改动。
+
+### 4.28 状态栏与预览交互（v0.2.13）
+
+- 状态栏（高 24）：左侧错误 > 图片路径 > 「未打开图片」；右侧有图时从左到右为 原图（对比切换）→ `−` → 缩放百分比 → `+` → `适应` → `1:1` → 「宽 × 高 像素」；无图时只显示「缩放 —」。
+- 缩放按钮与快捷键：放大/缩小每级 ×1.25 / ÷1.25，以视口中心为锚点，范围 1%–3200%；「适应」恢复铺满视口（居中）；「1:1」切到 100% 并居中；`Ctrl+=`（或 `Ctrl++`）放大、`Ctrl+-` 缩小、`Ctrl+0` 适应窗口、`Ctrl+1` 实际大小（macOS 用 `Cmd` 同键）。滚轮仍以鼠标位置为锚点，拖拽平移不变。
+- 原图对比：点状态栏「原图」按钮切换显示编辑前原图，画布左上角出现「原图」角标（`preview-compare-badge`），再点恢复；对比期间隐藏裁剪/擦除/区域选区叠加；打开新图或草稿时自动关闭对比。
+- 拖放：文件拖入窗口即打开首个受支持的图片（白名单 `png/jpg/jpeg/bmp/gif/hdr/ico/pnm/qoi/tif/tiff/webp`），不支持时状态栏提示「拖入的文件不是支持的图片格式」。
+- 打开失败文案：文件对话框失败「打开文件对话框失败：{error:#}」；打开图片失败「打开图片失败：{error:#}」。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -1370,7 +1406,11 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 配方套用原子性 | `EditSession::apply_recipe` 一次写入五项人像参数并记一条历史 | 一次点击可一次撤销；复用历史与 `describe_change` 标签，不引入新状态 |
 | 配方页签 | 人像分类末尾新增「配方」页签，5 个全宽按钮 + 「重置人像」 | 与既有单列控件一致，不使用数值输入；重置一次覆盖全部人像功能 |
 | 配方 MCP 工具 | 新增第 23 个工具 `apply_recipe(recipe)`，参数为配方标识字符串 | 对话中一句话即可套用整套人像配置，字符串标识便于模型选择 |
-
+| 预览缩放控件 | 状态栏右侧单行小按钮（原图 / − / 百分比 / + / 适应 / 1:1）与全局快捷键 Ctrl+=、Ctrl+-、Ctrl+0、Ctrl+1 | 不新增浮层或菜单，缩放随时可用；同时绑定主键盘 `=` 与小键盘/Shift 的 `+`（`ctrl-+`）覆盖两种按键习惯 |
+| 缩放锚点 | 按钮与快捷键以视口中心为锚点；滚轮保持以鼠标位置为锚点 | 键盘/按钮操作没有明确鼠标指向，中心缩放符合直觉；滚轮原位缩放不丢失焦点 |
+| 原图对比 | 状态栏「原图」按钮切换显示 `EditSession` 原图（纹理缓存比较标记 + 画布角标） | 复用现有原图，不新增保存/加载逻辑；角标避免用户误以为编辑丢失 |
+| 拖放打开 | 根元素 `on_drop<ExternalPaths>`，按扩展名白名单取首个图片，复用 `open_image_from_path` | 与文件对话框共用打开与失败处理；白名单过滤避免把文档/文件夹当图片打开 |
+| 打开失败文案 | 统一中文「打开文件对话框失败：」「打开图片失败：」 | 与其余界面文案一致，状态栏可直接显示 |
 
 ## 六、开发约定
 

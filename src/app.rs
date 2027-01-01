@@ -1,6 +1,6 @@
 use std::cell::Cell;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::channel;
@@ -9,10 +9,10 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Bounds, ClipboardItem, Context, Entity, FocusHandle, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
-    Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, ScrollHandle, Subscription,
-    WeakEntity, Window, actions, div, px,
+    AnyElement, Bounds, ClipboardItem, Context, Entity, ExternalPaths, FocusHandle, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent,
+    PathPromptOptions, Pixels, Point, Render, RenderImage, ScrollDelta, ScrollEvent, ScrollHandle,
+    Subscription, WeakEntity, Window, actions, div, px,
 };
 
 use crate::chat_sessions::{
@@ -49,7 +49,12 @@ use crate::ui::{
     tone_bar, toolbar, white_balance_bar,
 };
 
-actions!(rustps, [OpenImage, SaveImage, Undo, Redo]);
+actions!(
+    rustps,
+    [
+        OpenImage, SaveImage, Undo, Redo, ZoomIn, ZoomOut, ZoomFit, ZoomActual
+    ]
+);
 
 const APP_NAME: &str = "RustPS";
 /// 撤回快照上限：超过时丢弃最旧的一轮。
@@ -64,6 +69,7 @@ struct PreviewTexture {
     height: u32,
     params: EditParams,
     revision: u64,
+    compare: bool,
     image: Arc<RenderImage>,
 }
 
@@ -155,6 +161,8 @@ pub struct App {
     region_dragging: bool,
     region_index: usize,
     document_revision: u64,
+    /// 是否处于原图对比状态（显示编辑前原图）。
+    compare_original: bool,
     status_message: Option<String>,
     window_title: String,
     settings: Settings,
@@ -193,6 +201,36 @@ fn make_ai_input(
         input.set_palette(palette, cx);
         input
     })
+}
+
+/// 判断路径扩展名是否属于受支持的图片格式。
+pub fn is_image_path(path: &Path) -> bool {
+    let Some(extension) = path.extension().and_then(|extension| extension.to_str()) else {
+        return false;
+    };
+    matches!(
+        extension.to_lowercase().as_str(),
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "bmp"
+            | "gif"
+            | "hdr"
+            | "ico"
+            | "pnm"
+            | "qoi"
+            | "tif"
+            | "tiff"
+            | "webp"
+    )
+}
+
+/// 返回路径列表中首个受支持的图片路径。
+pub fn first_image_path(paths: &[PathBuf]) -> Option<&Path> {
+    paths
+        .iter()
+        .find(|path| is_image_path(path))
+        .map(|path| path.as_path())
 }
 
 impl App {
@@ -391,6 +429,7 @@ impl App {
             region_dragging: false,
             region_index: 0,
             document_revision: 0,
+            compare_original: false,
             status_message: None,
             window_title: APP_NAME.to_string(),
             settings,
@@ -892,6 +931,60 @@ impl App {
             return;
         }
         self.redo(cx);
+    }
+
+    /// 以视口中心放大一级；无图时忽略。
+    pub(crate) fn zoom_in(&mut self, cx: &mut Context<Self>) {
+        let Some(size) = self.image_size() else {
+            return;
+        };
+        self.preview.zoom_in(size);
+        cx.notify();
+    }
+
+    /// 以视口中心缩小一级；无图时忽略。
+    pub(crate) fn zoom_out(&mut self, cx: &mut Context<Self>) {
+        let Some(size) = self.image_size() else {
+            return;
+        };
+        self.preview.zoom_out(size);
+        cx.notify();
+    }
+
+    /// 恢复适应窗口。
+    pub(crate) fn zoom_fit(&mut self, cx: &mut Context<Self>) {
+        self.preview.fit_window();
+        cx.notify();
+    }
+
+    /// 切到 100% 实际大小。
+    pub(crate) fn zoom_actual(&mut self, cx: &mut Context<Self>) {
+        self.preview.actual_size();
+        cx.notify();
+    }
+
+    fn on_zoom_in(&mut self, _: &ZoomIn, _window: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_in(cx);
+    }
+
+    fn on_zoom_out(&mut self, _: &ZoomOut, _window: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_out(cx);
+    }
+
+    fn on_zoom_fit(&mut self, _: &ZoomFit, _window: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_fit(cx);
+    }
+
+    fn on_zoom_actual(&mut self, _: &ZoomActual, _window: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_actual(cx);
+    }
+
+    /// 切换原图对比；无会话时忽略。
+    pub(crate) fn toggle_compare_original(&mut self, cx: &mut Context<Self>) {
+        if self.has_session() {
+            self.compare_original = !self.compare_original;
+            cx.notify();
+        }
     }
 
     fn on_save_image(&mut self, _: &SaveImage, window: &mut Window, cx: &mut Context<Self>) {
@@ -1437,7 +1530,7 @@ impl App {
                 Ok(Ok(Some(paths))) => paths.into_iter().next(),
                 Ok(Ok(None)) => None,
                 Ok(Err(error)) => {
-                    let message = format!("Failed to open file dialog: {error:#}");
+                    let message = format!("打开文件对话框失败：{error:#}");
                     this.update_in(cx, |app, _window, cx| {
                         app.status_message = Some(message);
                         cx.notify();
@@ -1448,6 +1541,22 @@ impl App {
                 Err(_) => None,
             };
             let Some(path) = path else { return };
+            this.update_in(cx, |app, window, cx| {
+                app.open_image_from_path(path, window, cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 后台读取并打开指定路径的图片，完成后走统一的打开收尾。
+    pub(crate) fn open_image_from_path(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
                 .spawn(async move { ImageDocument::open(&path) })
@@ -1456,6 +1565,24 @@ impl App {
                 .ok();
         })
         .detach();
+    }
+
+    fn on_external_paths_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match first_image_path(paths.paths()) {
+            Some(path) => {
+                let path = path.to_path_buf();
+                self.open_image_from_path(path, window, cx);
+            }
+            None => {
+                self.status_message = Some("拖入的文件不是支持的图片格式".to_string());
+                cx.notify();
+            }
+        }
     }
 
     fn finish_open(
@@ -1499,6 +1626,7 @@ impl App {
                 self.region_dragging = false;
                 self.region_index = 0;
                 self.document_revision = self.document_revision.wrapping_add(1);
+                self.compare_original = false;
                 self.preview.reset_view();
                 if let Some(old) = self.preview_texture.take() {
                     cx.drop_image(old.image, Some(window));
@@ -1518,7 +1646,7 @@ impl App {
                 self.draft_snapshot = None;
             }
             Err(error) => {
-                self.status_message = Some(format!("Failed to open image: {error:#}"));
+                self.status_message = Some(format!("打开图片失败：{error:#}"));
             }
         }
         cx.notify();
@@ -1571,6 +1699,7 @@ impl App {
         self.region_dragging = false;
         self.region_index = 0;
         self.document_revision = self.document_revision.wrapping_add(1);
+        self.compare_original = false;
         self.preview.reset_view();
         if let Some(old) = self.preview_texture.take() {
             cx.drop_image(old.image, Some(window));
@@ -3812,6 +3941,17 @@ impl Render for App {
 
         let params = self.session_params().unwrap_or_default();
         let revision = self.document_revision;
+        let compare = self.compare_original;
+        // 加锁顺序固定为 image → session：此处 document_guard 已持有，params 计算完再取会话守卫，
+        // 并整段渲染期间持有，之后不再加锁。
+        let session_guard = self
+            .session
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let display = match (compare, session_guard.as_ref()) {
+            (true, Some(session)) => Some(session.original()),
+            _ => document,
+        };
         let fingerprint = document.map(|document| {
             (
                 document.name.clone(),
@@ -3819,28 +3959,34 @@ impl Render for App {
                 document.height(),
                 params,
                 revision,
+                compare,
             )
         });
         let needs_texture = match (&fingerprint, &self.preview_texture) {
-            (Some((name, width, height, params, revision)), Some(cached)) => {
+            (Some((name, width, height, params, revision, compare)), Some(cached)) => {
                 cached.name != *name
                     || cached.width != *width
                     || cached.height != *height
                     || cached.params != *params
                     || cached.revision != *revision
+                    || cached.compare != *compare
             }
             (Some(_), None) => true,
             (None, Some(_)) => true,
             (None, None) => false,
         };
         if needs_texture {
-            let new_texture = document.map(|document| PreviewTexture {
-                name: document.name.clone(),
-                width: document.width(),
-                height: document.height(),
-                params,
-                revision,
-                image: preview::build_texture(document),
+            let new_texture = document.map(|document| {
+                let source = display.unwrap_or(document);
+                PreviewTexture {
+                    name: document.name.clone(),
+                    width: document.width(),
+                    height: document.height(),
+                    params,
+                    revision,
+                    compare,
+                    image: preview::build_texture(source),
+                }
             });
             let old = std::mem::replace(&mut self.preview_texture, new_texture);
             if let Some(old) = old {
@@ -3848,8 +3994,8 @@ impl Render for App {
             }
         }
 
-        let zoom = document
-            .map(|document| self.preview.effective_zoom(document.dimensions()))
+        let zoom = display
+            .map(|display| self.preview.effective_zoom(display.dimensions()))
             .unwrap_or(1.0);
 
         let palette = self.effective_theme();
@@ -3874,12 +4020,32 @@ impl Render for App {
 
         match (document, self.preview_texture.as_ref()) {
             (Some(document), Some(cached)) => {
+                let view_size = display
+                    .map(ImageDocument::dimensions)
+                    .unwrap_or_else(|| document.dimensions());
                 canvas = canvas.child(preview::image_view(
                     &self.preview,
                     cached.image.clone(),
-                    document.dimensions(),
+                    view_size,
                 ));
-                if self.crop_mode || self.erase_mode || self.region_mode {
+                if compare {
+                    canvas = canvas.child(
+                        div()
+                            .id(preview::COMPARE_BADGE_ID)
+                            .absolute()
+                            .top(px(12.0))
+                            .left(px(12.0))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(palette.panel)
+                            .border_1()
+                            .border_color(palette.border)
+                            .text_xs()
+                            .text_color(palette.text)
+                            .child(preview::COMPARE_BADGE_TEXT),
+                    );
+                } else if self.crop_mode || self.erase_mode || self.region_mode {
                     let selection = if self.crop_mode {
                         self.crop_selection
                     } else if self.erase_mode {
@@ -3930,7 +4096,14 @@ impl Render for App {
                 .into_any_element(),
             )
         };
-        let status = status_bar::render(document, zoom, self.status_message.as_deref(), palette);
+        let status = status_bar::render(
+            display,
+            zoom,
+            self.status_message.as_deref(),
+            self.compare_original,
+            palette,
+            cx,
+        );
 
         let active_category = if self.crop_mode {
             SidebarCategory::Crop
@@ -4032,6 +4205,11 @@ impl Render for App {
             .on_action(cx.listener(Self::on_save_image))
             .on_action(cx.listener(Self::on_undo))
             .on_action(cx.listener(Self::on_redo))
+            .on_action(cx.listener(Self::on_zoom_in))
+            .on_action(cx.listener(Self::on_zoom_out))
+            .on_action(cx.listener(Self::on_zoom_fit))
+            .on_action(cx.listener(Self::on_zoom_actual))
+            .on_drop::<ExternalPaths>(cx.listener(Self::on_external_paths_drop))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_move(cx.listener(Self::on_root_mouse_move))
             .on_mouse_move(cx.listener(Self::on_field_mouse_move))
