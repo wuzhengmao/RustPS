@@ -38,6 +38,30 @@ pub const HIGHLIGHT_FACTOR: f32 = 0.35;
 pub const LIP_RX: f32 = 0.62;
 /// 口红椭圆纵向半径（相对嘴角宽）。
 pub const LIP_RY: f32 = 0.36;
+/// 唇色拟合搜索区域横向半宽（相对嘴角宽）。
+pub const LIP_FIT_RX: f32 = 0.95;
+/// 唇色拟合搜索区域上沿（相对嘴角宽）。
+pub const LIP_FIT_TOP: f32 = 0.10;
+/// 唇色拟合搜索区域下沿（相对嘴角宽）。
+pub const LIP_FIT_BOTTOM: f32 = 0.75;
+/// 唇色判定高于中位数 Cr 的最小偏移。
+pub const LIP_FIT_CR_OFFSET: f32 = 4.0;
+/// 唇色 Cr 权重线性归一化范围。
+pub const LIP_FIT_CR_RANGE: f32 = 12.0;
+/// 唇色拟合最小覆盖率。
+pub const LIP_FIT_MIN_COVERAGE: f32 = 0.06;
+/// 唇色拟合横向 2σ 半径系数。
+pub const LIP_FIT_RX_SCALE: f32 = 2.0;
+/// 唇色拟合纵向 2σ 半径系数。
+pub const LIP_FIT_RY_SCALE: f32 = 2.0;
+/// 唇色拟合横向最小半径（相对嘴角宽）。
+pub const LIP_FIT_MIN_RX: f32 = 0.30;
+/// 唇色拟合横向最大半径（相对嘴角宽）。
+pub const LIP_FIT_MAX_RX: f32 = 0.90;
+/// 唇色拟合纵向最小半径（相对嘴角宽）。
+pub const LIP_FIT_MIN_RY: f32 = 0.10;
+/// 唇色拟合纵向最大半径（相对嘴角宽）。
+pub const LIP_FIT_MAX_RY: f32 = 0.45;
 /// 腮红椭圆相对眼距的水平偏移。
 pub const BLUSH_OFFSET_X: f32 = 0.10;
 /// 腮红椭圆相对眼距的垂直偏移。
@@ -182,8 +206,94 @@ struct FaceEllipses {
     highlight: [[f32; 4]; 3],
 }
 
+/// 像素 Cr（BT.601，四舍五入到 0..=255）。
+fn pixel_cr(pixel: &[u8; 4]) -> f32 {
+    let r = f32::from(pixel[0]);
+    let g = f32::from(pixel[1]);
+    let b = f32::from(pixel[2]);
+    (128.0 + 0.5 * r - 0.418688 * g - 0.081312 * b)
+        .round()
+        .clamp(0.0, 255.0)
+}
+
+/// 按嘴部 ROI 的实际唇色（Cr 偏高像素）加权拟合口红椭圆；对比不足时回退几何椭圆。
+fn fit_lipstick_ellipse(image: &RgbaImage, mouth_x: f32, mouth_y: f32, mw: f32) -> [f32; 4] {
+    let fallback = [mouth_x, mouth_y, LIP_RX * mw, LIP_RY * mw];
+    if mw <= 1e-3 {
+        return fallback;
+    }
+    let (width, height) = image.dimensions();
+    if width == 0 || height == 0 {
+        return fallback;
+    }
+    let max_x = (width - 1) as f32;
+    let max_y = (height - 1) as f32;
+    let x_start = (mouth_x - LIP_FIT_RX * mw).max(0.0);
+    let x_end = (mouth_x + LIP_FIT_RX * mw).min(max_x);
+    let y_start = (mouth_y - LIP_FIT_TOP * mw).max(0.0);
+    let y_end = (mouth_y + LIP_FIT_BOTTOM * mw).min(max_y);
+    if x_start > x_end || y_start > y_end {
+        return fallback;
+    }
+    let x0 = x_start.floor() as u32;
+    let x1 = x_end.ceil() as u32;
+    let y0 = y_start.floor() as u32;
+    let y1 = y_end.ceil() as u32;
+
+    let mut histogram = [0u32; 256];
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let cr = pixel_cr(&image.get_pixel(x, y).0) as usize;
+            histogram[cr.min(255)] += 1;
+        }
+    }
+    let total = (x1 - x0 + 1) as u64 * (y1 - y0 + 1) as u64;
+    let mut cumulative = 0u64;
+    let mut median_cr = 0.0_f32;
+    for (bucket, count) in histogram.iter().enumerate() {
+        cumulative += u64::from(*count);
+        if cumulative * 2 >= total {
+            median_cr = bucket as f32;
+            break;
+        }
+    }
+
+    let mut sw = 0.0_f32;
+    let mut sx = 0.0_f32;
+    let mut sy = 0.0_f32;
+    let mut sxx = 0.0_f32;
+    let mut syy = 0.0_f32;
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let cr = pixel_cr(&image.get_pixel(x, y).0);
+            let score = ((cr - median_cr - LIP_FIT_CR_OFFSET) / LIP_FIT_CR_RANGE).clamp(0.0, 1.0);
+            if score <= 0.0 {
+                continue;
+            }
+            let px = x as f32;
+            let py = y as f32;
+            sw += score;
+            sx += score * px;
+            sy += score * py;
+            sxx += score * px * px;
+            syy += score * py * py;
+        }
+    }
+    let coverage = sw / total as f32;
+    if sw <= 0.0 || coverage < LIP_FIT_MIN_COVERAGE {
+        return fallback;
+    }
+    let cx = sx / sw;
+    let cy = sy / sw;
+    let vx = (sxx / sw - cx * cx).max(0.0);
+    let vy = (syy / sw - cy * cy).max(0.0);
+    let rx = (LIP_FIT_RX_SCALE * vx.sqrt()).clamp(LIP_FIT_MIN_RX * mw, LIP_FIT_MAX_RX * mw);
+    let ry = (LIP_FIT_RY_SCALE * vy.sqrt()).clamp(LIP_FIT_MIN_RY * mw, LIP_FIT_MAX_RY * mw);
+    [cx, cy, rx, ry]
+}
+
 impl FaceEllipses {
-    fn from_face(face: &Face) -> Self {
+    fn from_face(face: &Face, image: &RgbaImage) -> Self {
         let [e0, e1, nose, m0, m1] = face.landmarks;
         let eye_dx = e1[0] - e0[0];
         let eye_dy = e1[1] - e0[1];
@@ -197,7 +307,7 @@ impl FaceEllipses {
         let w = face.width;
         let h = face.height;
 
-        let lipstick = [mouth_x, mouth_y, LIP_RX * mw, LIP_RY * mw];
+        let lipstick = fit_lipstick_ellipse(image, mouth_x, mouth_y, mw);
         let blush = [
             [
                 e0[0] - BLUSH_OFFSET_X * d,
@@ -283,7 +393,10 @@ pub fn apply_makeup(image: &RgbaImage, makeup: &Makeup, faces: &[Face]) -> RgbaI
     if width == 0 || height == 0 {
         return image.clone();
     }
-    let geometries: Vec<FaceEllipses> = faces.iter().map(FaceEllipses::from_face).collect();
+    let geometries: Vec<FaceEllipses> = faces
+        .iter()
+        .map(|face| FaceEllipses::from_face(face, image))
+        .collect();
     let mut out = image.clone();
     for y in 0..height {
         let py = y as f32;

@@ -274,8 +274,10 @@ fn face_shape_chin_moves_bottom_center_vertically() {
     };
     let shortened = apply_face_shape(&source, &shorten, &[FACE]);
     let after_shorten = centroid_y(&shortened, 0..=63, 0..=63);
+    // v0.2.15 起下巴纵向门更平缓（0.85h–1.50h、幅度 0.04h），负向逆映射在该 3×3 方块处呈压缩，
+    // 渲染质心实测上移约 0.82，阈值按新设计放宽到 0.5；正向仍要求 > 1.0。
     assert!(
-        before - after_shorten > 1.0,
+        before - after_shorten > 0.5,
         "下巴负值应向上缩短：{before} -> {after_shorten}"
     );
 

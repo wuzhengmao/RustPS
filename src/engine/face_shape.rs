@@ -9,15 +9,15 @@ use super::face::Face;
 pub const MAX_FACE_SHAPE: f32 = 1.0;
 
 /// 大眼椭圆支撑的横向半径（相对眼距）。
-pub const EYE_RADIUS_X: f32 = 0.28;
+pub const EYE_RADIUS_X: f32 = 0.34;
 /// 大眼椭圆支撑的纵向半径（相对眼距）。
-pub const EYE_RADIUS_Y: f32 = 0.24;
+pub const EYE_RADIUS_Y: f32 = 0.30;
 /// 大眼最大放大系数。
-pub const EYE_AMOUNT: f32 = 0.22;
+pub const EYE_AMOUNT: f32 = 0.45;
 /// 瘦鼻椭圆支撑半径（相对眼距）。
-pub const NOSE_RADIUS: f32 = 0.30;
+pub const NOSE_RADIUS: f32 = 0.34;
 /// 瘦鼻最大收缩系数。
-pub const NOSE_AMOUNT: f32 = 0.40;
+pub const NOSE_AMOUNT: f32 = 0.50;
 /// 瘦脸支撑中心相对脸框左右边界的横向外移量（相对脸宽）。
 pub const SLIM_OFFSET: f32 = 0.10;
 /// 瘦脸椭圆支撑的横向半径（相对脸宽）。
@@ -26,14 +26,16 @@ pub const SLIM_RADIUS_X: f32 = 0.40;
 pub const SLIM_RADIUS_Y: f32 = 0.60;
 /// 瘦脸最大内收系数（相对脸宽）。
 pub const SLIM_AMOUNT: f32 = 0.05;
+/// 下巴纵向门起点（相对脸框顶部，占脸高比例）。
+pub const CHIN_START: f32 = 0.85;
 /// 下巴纵向峰值位置（相对脸框顶部，占脸高比例）。
-pub const CHIN_PEAK: f32 = 0.92;
+pub const CHIN_PEAK: f32 = 1.00;
 /// 下巴纵向支撑末端（相对脸框顶部，占脸高比例）。
-pub const CHIN_END: f32 = 1.15;
+pub const CHIN_END: f32 = 1.50;
 /// 下巴最大纵向伸缩系数（相对脸高）。
-pub const CHIN_AMOUNT: f32 = 0.06;
+pub const CHIN_AMOUNT: f32 = 0.04;
 /// 下巴横向门半宽（相对脸宽）。
-pub const CHIN_HALF_WIDTH: f32 = 0.42;
+pub const CHIN_HALF_WIDTH: f32 = 0.55;
 
 /// 脸型五官参数（绝对参数，不累加）。
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -107,8 +109,6 @@ fn face_displacement(px: f32, py: f32, shape: &FaceShape, face: &Face, out: &mut
     let e0 = face.landmarks[0];
     let e1 = face.landmarks[1];
     let nose = face.landmarks[2];
-    let mouth0 = face.landmarks[3];
-    let mouth1 = face.landmarks[4];
     let eye_dx = e1[0] - e0[0];
     let eye_dy = e1[1] - e0[1];
     let eye_distance = (eye_dx * eye_dx + eye_dy * eye_dy).sqrt();
@@ -161,13 +161,13 @@ fn face_displacement(px: f32, py: f32, shape: &FaceShape, face: &Face, out: &mut
     if shape.chin != 0.0 {
         let center_x = face.x + 0.5 * w;
         let horizontal = falloff(((px - center_x) / (CHIN_HALF_WIDTH * w)).powi(2));
-        let y_mouth = mouth0[1].max(mouth1[1]);
+        let y_start = face.y + CHIN_START * h;
         let y_peak = face.y + CHIN_PEAK * h;
         let y_end = face.y + CHIN_END * h;
-        let vertical = if py <= y_mouth || py >= y_end {
+        let vertical = if py <= y_start || py >= y_end {
             0.0
         } else if py <= y_peak {
-            smoothstep((py - y_mouth) / (y_peak - y_mouth))
+            smoothstep((py - y_start) / (y_peak - y_start))
         } else {
             1.0 - smoothstep((py - y_peak) / (y_end - y_peak))
         };

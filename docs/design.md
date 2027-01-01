@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.14 | 最后更新：2027-01-01
+> 版本：v0.2.15 | 最后更新：2027-01-01
 
 ## 一、总体架构
 
@@ -1264,6 +1264,24 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - 运行中：选择按钮、参数来源、后缀输入框与关闭按钮置灰或忽略点击；完成后「开始处理」重新可用。
 - 状态栏同步显示本次批量结果汇总（`report_text`）。
 
+### 3.40 人像修复（v0.2.15）
+
+本次只改三个引擎文件的内部算法与常量，不改界面、MCP 工具（仍 23 个）、参数 schema、草稿与历史。细节见 `docs/requirements.md` §2.41。
+
+- **美颜（`src/engine/beauty.rs`）**：
+  - `soft_skin_weight(r, g, b)` 改为「基础阈值外扩 ±10 线性过渡 + Cr−Cb 间隙约束」：`gap = cr − cb`（`gap ≤ 0` 返回 0）；权重 = `min((y−50)/20, (cb−67)/20, (137−cb)/20, (cr−123)/20, (183−cr)/20, gap/12)` 各钳制到 0..=1。肤色 `[210,160,140]` 保持 1，中性灰与暗像素保持 0。
+  - 新增 `pub fn feather_radius(width: u32, height: u32) -> i32 = (width.min(height) / 112) as i32` 钳制到 `2..=24`；`feather_mask` 使用该半径，并改用二维前缀和（积分图，f64 累加）计算方形窗口均值：窗口范围与边界截断语义不变，复杂度 O(w×h)，仍保持「原始权重为 0 的像素结果为 0」。
+  - 导出：`src/engine/mod.rs` 改为 `pub use beauty::{SkinBeauty, apply_beauty, feather_radius, validate_beauty};`。
+- **妆容（`src/engine/makeup.rs`）**：
+  - 新增常量 `LIP_FIT_RX = 0.95`、`LIP_FIT_TOP = 0.10`、`LIP_FIT_BOTTOM = 0.75`、`LIP_FIT_CR_OFFSET = 4.0`、`LIP_FIT_CR_RANGE = 12.0`、`LIP_FIT_MIN_COVERAGE = 0.06`、`LIP_FIT_RX_SCALE = 2.0`、`LIP_FIT_RY_SCALE = 2.0`、`LIP_FIT_MIN_RX = 0.30`、`LIP_FIT_MAX_RX = 0.90`、`LIP_FIT_MIN_RY = 0.10`、`LIP_FIT_MAX_RY = 0.45`。
+  - 新增唇色拟合（按 §2.41 F-FIX-01 的 ROI/中位数 Cr/加权质心/2σ 半径规则）；拟合失败（`mw ≤ 1e-3`、`sw ≤ 0` 或覆盖率 `< 0.06`）时沿用 `[mouth_x, mouth_y, LIP_RX·mw, LIP_RY·mw]`。
+  - `FaceEllipses::from_face` 需要访问图像像素，可改为 `from_face(face, image)` 或等价内部结构；对外只保留 `apply_makeup(image, makeup, faces)`。
+- **脸型（`src/engine/face_shape.rs`）**：
+  - 大眼：`EYE_RADIUS_X = 0.34`、`EYE_RADIUS_Y = 0.30`、`EYE_AMOUNT = 0.45`；瘦鼻：`NOSE_RADIUS = 0.34`、`NOSE_AMOUNT = 0.50`。
+  - 下巴：`CHIN_START = 0.85`、`CHIN_PEAK = 1.00`、`CHIN_END = 1.50`、`CHIN_AMOUNT = 0.04`、`CHIN_HALF_WIDTH = 0.55`；纵向门起点改用 `face.y + CHIN_START·h`，不再读取嘴角关键点。
+- **不变量**：`face_warp_displacement` 仍按全部脸累加；位移上界（8% 最大边）、横/纵逆映射单调（源步长 > 0.05）、特征隔离、`apply_*` 的恒等/零尺寸/无脸原样返回、alpha 保持全部不变。
+- **测试契约**：新增 `tests/makeup_lip_fit_test.rs` 3 个、`tests/beauty_mask_repair_test.rs` 4 个、`tests/face_shape_repair_test.rs` 4 个；既有测试仅将 `tests/face_shape_engine_test.rs::face_shape_chin_moves_bottom_center_vertically` 的负向质心上移阈值由 `> 1.0` 放宽为 `> 0.5`（新公式下实测约 0.82，正值仍 > 1.0）；测试基线 722 → 733。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -1451,6 +1469,11 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 批量执行方式 | 后台线程逐张处理，channel 回传进度与结果，支持取消 | 界面不卡顿；取消在下一张前生效 |
 | 批量取消语义 | 取消后停止后续图片，已处理完成的保留并计入报告 | 简单可预期；报告区分「完成」与「已取消」 |
 | 批量失败处理 | 单张失败记录错误并继续后续图片；输出目录创建失败则整体报错 | 一张坏图不拖垮整批；目录不可用时尽早告知 |
+
+| 口红定位 | 嘴部 ROI 按 Cr 中位数寻找唇色像素，加权质心 + 2σ 半径拟合椭圆；覆盖率不足回退几何椭圆 | 关键点嘴位常偏高偏窄；按实际唇色拟合让口红落在嘴唇上，无红唇的纯肤色图仍走几何回退，既有行为可测 |
+| 美白蒙版 | 肤色阈值外扩 10 像素线性过渡 + Cr−Cb 间隙约束 + 短边自适应羽化（短边/112，2–24 px，二维前缀和实现 O(w×h)） | 硬阈值在阴影/去饱和皮肤成块为 0 导致美白斑驳；间隙约束排除中性灰；自适应羽化平滑边界；前缀和使 1773×2364 美白从约 34 秒回到约 1 秒 |
+| 五官力度 | 大眼半径 0.28/0.24→0.34/0.30、幅度 0.22→0.45；瘦鼻半径 0.30→0.34、幅度 0.40→0.50 | 原参数在真实人脸上变化过弱；增强后仍满足特征隔离与 8% 位移上限 |
+| 下巴变形 | 纵向门 0.85h 起、1.00h 峰、1.50h 止，幅度 0.04h、半宽 0.55w | 旧门从嘴线起步且幅度挤在 0.15h 内，拉伸达 2.1 倍并带动嘴唇；新门在嘴线下方、斜率限在 0.55–1.45 |
 
 ## 六、开发约定
 

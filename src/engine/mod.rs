@@ -27,7 +27,7 @@ pub use background_blur::{
     BackgroundBlur, MAX_BLUR_RADIUS, MAX_BLUR_STRENGTH, apply_background_blur, blur_radius,
     validate_background_blur,
 };
-pub use beauty::{SkinBeauty, apply_beauty, validate_beauty};
+pub use beauty::{SkinBeauty, apply_beauty, feather_radius, validate_beauty};
 pub use body::{
     BodyBounds, BodyShape, apply_body_shape, body_mask_bounds, body_warp_displacement,
     validate_body_shape,

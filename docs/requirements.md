@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.14 | 状态：MVP 定义 | 最后更新：2027-01-01
+> 版本：v0.2.15 | 状态：MVP 定义 | 最后更新：2027-01-01
 
 ## 一、产品定位
 
@@ -1204,6 +1204,64 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - 新增 `tests/ui_batch_test.rs` 6 个：`batch_ui_ids_match_design`、`batch_progress_text_formats_counts`、`batch_report_text_formats_summary`、`batch_dir_text_shows_path_or_placeholder`、`batch_dialog_constants_match_design`、`batch_suffix_placeholder_matches_default`。
 - 既有测试零改动；测试基线 706 → 722。
 
+### 2.41 人像修复：妆容定位、美白蒙版、五官力度与下巴变形（v0.2.15）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-FIX-01 | 口红定位 | 口红椭圆优先按嘴部区域实际唇色（Cr 偏高像素）加权拟合中心与半径；无明显唇色时回退几何椭圆 | P0 |
+| F-FIX-02 | 美白蒙版 | 软皮肤权重在阈值外扩 10 像素线性过渡并加 Cr−Cb 间隙约束；蒙版羽化半径随图片短边自适应（2–24 px），阴影/去饱和皮肤不再成块跳过 | P0 |
+| F-FIX-03 | 五官力度 | 大眼与瘦鼻支撑半径与幅度增强，使 0–1 滑块在 1.0 时效果明显；特征隔离与位移上限不变 | P0 |
+| F-FIX-04 | 下巴变形 | 下巴纵向门改为从脸颊下半（0.85h）开始、1.00h 达峰、1.50h 结束，幅度降至 0.04h、横向支撑加宽到 0.55w；嘴线与嘴唇不受影响，逆映射斜率保持在 0.55–1.45 | P0 |
+
+**F-FIX-01 口红定位（`src/engine/makeup.rs`）**
+
+- 新增常量：`LIP_FIT_RX: f32 = 0.95`、`LIP_FIT_TOP: f32 = 0.10`、`LIP_FIT_BOTTOM: f32 = 0.75`、`LIP_FIT_CR_OFFSET: f32 = 4.0`、`LIP_FIT_CR_RANGE: f32 = 12.0`、`LIP_FIT_MIN_COVERAGE: f32 = 0.06`、`LIP_FIT_RX_SCALE: f32 = 2.0`、`LIP_FIT_RY_SCALE: f32 = 2.0`、`LIP_FIT_MIN_RX: f32 = 0.30`、`LIP_FIT_MAX_RX: f32 = 0.90`、`LIP_FIT_MIN_RY: f32 = 0.10`、`LIP_FIT_MAX_RY: f32 = 0.45`。以上 `RX/TOP/BOTTOM/MIN_RX/MAX_RX/MIN_RY/MAX_RY` 均相对嘴角宽 `mw = |m1 − m0|`。
+- 对每张脸在嘴部区域搜索唇色（`mouth_x = (m0.x + m1.x)/2`、`mouth_y = (m0.y + m1.y)/2`）：
+  1. 搜索区域：`x ∈ [mouth_x − 0.95·mw, mouth_x + 0.95·mw]`、`y ∈ [mouth_y − 0.10·mw, mouth_y + 0.75·mw]`，钳制到图片边界（含端点）。`mw ≤ 1e-3` 或区域为空时回退几何椭圆。
+  2. 统计区域内所有像素的 `Cr`（四舍五入到 0..=255）直方图，取中位数 `median_cr`（累计数首次 ≥ 总数一半的桶）。
+  3. 每个像素的唇色权重 `score = ((Cr − median_cr − 4.0) / 12.0).clamp(0.0, 1.0)`。
+  4. 累计 `sw = Σ score`、`sx = Σ score·x`、`sy = Σ score·y`、`sxx = Σ score·x²`、`syy = Σ score·y²`；`coverage = sw / 区域内像素数`。
+  5. `sw ≤ 0` 或 `coverage < 0.06` 时回退几何椭圆 `[mouth_x, mouth_y, LIP_RX·mw, LIP_RY·mw]`（`LIP_RX = 0.62`、`LIP_RY = 0.36` 不变）。
+  6. 否则 `cx = sx/sw`、`cy = sy/sw`、`vx = (sxx/sw − cx²).max(0)`、`vy = (syy/sw − cy²).max(0)`；`rx = (2.0·√vx).clamp(0.30·mw, 0.90·mw)`；`ry = (2.0·√vy).clamp(0.10·mw, 0.45·mw)`；口红椭圆为 `[cx, cy, rx, ry]`。
+- 其余四类妆容椭圆、颜色/系数、叠加顺序、皮肤权重乘子与参数校验不变；`apply_makeup(image, makeup, faces)` 签名不变；纯肤色或无红唇对比的图与旧版一致（回退几何椭圆）。
+
+**F-FIX-02 美白蒙版（`src/engine/beauty.rs`）**
+
+- 新增常量：`SKIN_EDGE_PAD: f32 = 10.0`、`SKIN_EDGE_RAMP: f32 = 20.0`、`SKIN_GAP_RAMP: f32 = 12.0`、`MIN_FEATHER_RADIUS: i32 = 2`、`MAX_FEATHER_RADIUS: i32 = 24`、`FEATHER_DIVISOR: u32 = 112`。基础肤色阈值（Y 60、Cb 77–127、Cr 133–173）保留。
+- `soft_skin_weight(r, g, b) -> f32`（保持 `pub(crate)` 可见性）：
+  - 先算 YCbCr；`gap = cr − cb`，`gap ≤ 0` 时返回 0（中性/偏冷色排除）。
+  - 六个因子取最小值：`((y − 50)/20).clamp(0,1)`、`((cb − 67)/20).clamp(0,1)`、`((137 − cb)/20).clamp(0,1)`、`((cr − 123)/20).clamp(0,1)`、`((183 − cr)/20).clamp(0,1)`、`(gap/12).clamp(0,1)`；区间外为 0。
+  - 结果约定：肤色 `[210,160,140]` = 1；中性灰 `[128,128,128]` 与暗像素 `[45,40,45]` = 0；冷灰 `[110,120,140]` = 0；阴影肤色 `[70,52,55]` ≈ 0.385（旧值为 0）。
+- `pub fn feather_radius(width: u32, height: u32) -> i32`：`((width.min(height) / 112) as i32).clamp(2, 24)`；零尺寸返回 2。`feather_mask` 改用该半径，仍保持「原始权重为 0 的像素结果为 0」；非皮肤像素逐字节不变。
+- 公开导出：`src/engine/mod.rs` 的 beauty 导出行追加 `feather_radius`：`pub use beauty::{SkinBeauty, apply_beauty, feather_radius, validate_beauty};`。
+- 美颜四步顺序、混合公式、`portrait::skin_mask` 与 `portrait::person_mask` 均不变。
+
+**F-FIX-03 五官力度（`src/engine/face_shape.rs`）**
+
+- 大眼：`EYE_RADIUS_X = 0.34`、`EYE_RADIUS_Y = 0.30`、`EYE_AMOUNT = 0.45`（原 0.28 / 0.24 / 0.22）。
+- 瘦鼻：`NOSE_RADIUS = 0.34`、`NOSE_AMOUNT = 0.50`（原 0.30 / 0.40）。
+- 瘦脸常量与公式不变；位移上限（8% 最大边）、特征隔离（不动眉/鼻梁/嘴线）、恒等/无人脸/零尺寸原样返回、参数校验、历史标签、界面与 MCP 契约不变。
+
+**F-FIX-04 下巴变形（`src/engine/face_shape.rs`）**
+
+- 常量：`CHIN_START = 0.85`（新增，相对 `face.y` 的纵向门起点）、`CHIN_PEAK = 1.00`（原 0.92）、`CHIN_END = 1.50`（原 1.15）、`CHIN_AMOUNT = 0.04`（原 0.06）、`CHIN_HALF_WIDTH = 0.55`（原 0.42）。
+- 纵向门 `v(py)` 与横向门：
+  - `y_start = face.y + 0.85·h`、`y_peak = face.y + 1.00·h`、`y_end = face.y + 1.50·h`；
+  - `py ≤ y_start` 或 `py ≥ y_end` → 0；`y_start < py ≤ y_peak` → `smoothstep((py − y_start)/(y_peak − y_start))`；`y_peak < py < y_end` → `1 − smoothstep((py − y_peak)/(y_end − y_peak))`；
+  - 横向门 `h_x = falloff(((px − cx)/(0.55·w))²)`，`cx = face.x + 0.5·w`；
+  - `D.y += chin · 0.04·h · v(py) · h_x`。
+- 不再使用嘴角关键点 `m0`/`m1`；`y_start` 满足 `face.y + 0.85h > y_mouth`（示例脸 `y_mouth = 38` 时 `y_start = 42`）。
+- 根因：旧公式从嘴角线 `y_mouth` 直接起步、0.92h 达峰、1.15h 结束，0.06h 位移挤在 0.15h 的上升带中，逆映射纵向斜率最低 0.47（约 2.1 倍拉伸），嘴线与嘴唇一起被拉伸；新公式起点下移到 0.85h、峰值 1.00h、结束 1.50h、幅度 0.04h，斜率保持在 0.55–1.45（口周最大约 1.67 倍拉伸），振幅 0.04h。
+- 瘦脸使用的 `y_bottom = face.y + CHIN_PEAK·h` 随 `CHIN_PEAK` 变为 1.00h，其余不变。
+
+**测试契约**
+
+- 新增 `tests/makeup_lip_fit_test.rs` 3 个：`lipstick_fit_centers_on_detected_lips`、`lipstick_falls_back_to_landmarks_without_lip_contrast`、`lipstick_skips_neutral_pixels_even_with_lips`。
+- 新增 `tests/beauty_mask_repair_test.rs` 4 个：`beauty_shadow_skin_is_whitened`、`beauty_neutral_and_dark_pixels_stay_untouched`、`beauty_feather_radius_scales_with_short_side`、`beauty_feather_reaches_far_from_skin_gap`。
+- 新增 `tests/face_shape_repair_test.rs` 4 个：`chin_warp_starts_below_mouth_line`、`chin_warp_source_slope_stays_gentle`、`chin_warp_amplitude_within_four_percent`、`big_eyes_and_slim_nose_strength_meets_design`。
+- 既有测试仅一处阈值调整：`tests/face_shape_engine_test.rs::face_shape_chin_moves_bottom_center_vertically` 中下巴负值（收短）的渲染质心上移阈值由 `> 1.0` 放宽为 `> 0.5`（新门函数幅度 0.04h 且逆映射压缩，实测上移约 0.82 像素；正值仍要求 > 1.0）；其余既有测试零改动；测试基线 722 → 733。
+
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -1309,5 +1367,6 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.12 | 美颜配方与一键套用（5 个内置配方一键设置美颜/脸型/美体/妆容/背景虚化、配方页签与重置人像、apply_recipe 工具） | 已完成 |
 | v0.2.13 | 预览体验打磨（状态栏中文化、缩放控件与快捷键、原图对比、拖放打开图片） | 已完成 |
 | v0.2.14 | 批量处理（目录批量套用编辑参数或配方、批量对话框、进度与取消） | 已完成 |
+| v0.2.15 | 人像修复（口红定位拟合、美白软蒙版与自适应羽化、大眼/瘦鼻力度、下巴变形缓和） | 已完成 |
 | v0.3.0 | 收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

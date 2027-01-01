@@ -44,25 +44,16 @@ pub fn validate_beauty(beauty: &SkinBeauty) -> Result<(), String> {
         return Err("美颜参数必须是有限数值".to_string());
     }
     if !(0.0..=1.0).contains(&beauty.smooth) {
-        return Err(format!(
-            "磨皮强度 {} 超出允许范围 [0, 1]",
-            beauty.smooth
-        ));
+        return Err(format!("磨皮强度 {} 超出允许范围 [0, 1]", beauty.smooth));
     }
     if !(0.0..=1.0).contains(&beauty.whiten) {
-        return Err(format!(
-            "美白强度 {} 超出允许范围 [0, 1]",
-            beauty.whiten
-        ));
+        return Err(format!("美白强度 {} 超出允许范围 [0, 1]", beauty.whiten));
     }
     if !(-1.0..=1.0).contains(&beauty.tone) {
         return Err(format!("肤色 {} 超出允许范围 [-1, 1]", beauty.tone));
     }
     if !(0.0..=1.0).contains(&beauty.blemish) {
-        return Err(format!(
-            "祛斑强度 {} 超出允许范围 [0, 1]",
-            beauty.blemish
-        ));
+        return Err(format!("祛斑强度 {} 超出允许范围 [0, 1]", beauty.blemish));
     }
     Ok(())
 }
@@ -73,12 +64,18 @@ const SKIN_CB_MIN: f32 = 77.0;
 const SKIN_CB_MAX: f32 = 127.0;
 const SKIN_CR_MIN: f32 = 133.0;
 const SKIN_CR_MAX: f32 = 173.0;
-/// Y 下边缘过渡宽度。
-const Y_EDGE: f32 = 10.0;
-/// Cb/Cr 边缘过渡宽度。
-const CHROMA_EDGE: f32 = 6.0;
-/// 蒙版羽化半径。
-const FEATHER_RADIUS: i32 = 2;
+/// 肤色阈值外扩量。
+const SKIN_EDGE_PAD: f32 = 10.0;
+/// 肤色阈值边缘过渡宽度。
+const SKIN_EDGE_RAMP: f32 = 20.0;
+/// Cr−Cb 间隙过渡宽度。
+const SKIN_GAP_RAMP: f32 = 12.0;
+/// 蒙版羽化最小半径。
+const MIN_FEATHER_RADIUS: i32 = 2;
+/// 蒙版羽化最大半径。
+const MAX_FEATHER_RADIUS: i32 = 24;
+/// 羽化半径随短边缩放的分母。
+const FEATHER_DIVISOR: u32 = 112;
 /// 双边滤波空间半径。
 const BILATERAL_RADIUS: i32 = 2;
 /// 双边滤波值域标准差。
@@ -109,57 +106,74 @@ fn rgb_from_ycbcr(y: f32, cb: f32, cr: f32) -> [u8; 3] {
     [clamp_channel(r), clamp_channel(g), clamp_channel(b)]
 }
 
-/// 软皮肤权重：阈值区间外为 0；区间内贴近边界线性过渡到 0..1；再做半径 2 盒式羽化。
+/// 软皮肤权重：基础阈值外扩 ±10 线性过渡，并叠加 Cr−Cb 间隙约束；非肤色返回 0。
 pub(crate) fn soft_skin_weight(r: f32, g: f32, b: f32) -> f32 {
     let (y, cb, cr) = ycbcr(r, g, b);
-    if y < SKIN_Y_MIN
-        || cb < SKIN_CB_MIN
-        || cb > SKIN_CB_MAX
-        || cr < SKIN_CR_MIN
-        || cr > SKIN_CR_MAX
-    {
+    let gap = cr - cb;
+    if gap <= 0.0 {
         return 0.0;
     }
-    let y_factor = ((y - SKIN_Y_MIN) / Y_EDGE).clamp(0.0, 1.0);
-    let cb_lower = ((cb - SKIN_CB_MIN) / CHROMA_EDGE).clamp(0.0, 1.0);
-    let cb_upper = ((SKIN_CB_MAX - cb) / CHROMA_EDGE).clamp(0.0, 1.0);
-    let cr_lower = ((cr - SKIN_CR_MIN) / CHROMA_EDGE).clamp(0.0, 1.0);
-    let cr_upper = ((SKIN_CR_MAX - cr) / CHROMA_EDGE).clamp(0.0, 1.0);
+    let y_factor = ((y - (SKIN_Y_MIN - SKIN_EDGE_PAD)) / SKIN_EDGE_RAMP).clamp(0.0, 1.0);
+    let cb_lower = ((cb - (SKIN_CB_MIN - SKIN_EDGE_PAD)) / SKIN_EDGE_RAMP).clamp(0.0, 1.0);
+    let cb_upper = (((SKIN_CB_MAX + SKIN_EDGE_PAD) - cb) / SKIN_EDGE_RAMP).clamp(0.0, 1.0);
+    let cr_lower = ((cr - (SKIN_CR_MIN - SKIN_EDGE_PAD)) / SKIN_EDGE_RAMP).clamp(0.0, 1.0);
+    let cr_upper = (((SKIN_CR_MAX + SKIN_EDGE_PAD) - cr) / SKIN_EDGE_RAMP).clamp(0.0, 1.0);
+    let gap_factor = (gap / SKIN_GAP_RAMP).clamp(0.0, 1.0);
     y_factor
         .min(cb_lower)
         .min(cb_upper)
         .min(cr_lower)
         .min(cr_upper)
+        .min(gap_factor)
 }
 
-/// 半径 2 的盒式羽化；原始权重为 0 的非皮肤像素保持 0，确保非皮肤逐字节不变。
+/// 蒙版羽化半径：随图片短边缩放，钳制到 2..=24，零尺寸返回 2。
+pub fn feather_radius(width: u32, height: u32) -> i32 {
+    if width == 0 || height == 0 {
+        return MIN_FEATHER_RADIUS;
+    }
+    ((width.min(height) / FEATHER_DIVISOR) as i32).clamp(MIN_FEATHER_RADIUS, MAX_FEATHER_RADIUS)
+}
+
+/// 盒式羽化（二维前缀和 O(w×h)）；原始权重为 0 的非皮肤像素保持 0，确保非皮肤逐字节不变。
 fn feather_mask(mask: &mut [f32], w: u32, h: u32) {
     if w == 0 || h == 0 {
         return;
     }
+    let radius = feather_radius(w, h) as usize;
     let width = w as usize;
     let height = h as usize;
     let source = mask.to_vec();
-    let max_x = width as i32 - 1;
-    let max_y = height as i32 - 1;
+    let stride = width + 1;
+    let mut integral = vec![0.0_f64; stride * (height + 1)];
     for y in 0..height {
+        let mut row_sum = 0.0_f64;
+        let source_row = y * width;
+        let row = (y + 1) * stride;
+        let previous_row = y * stride;
+        for x in 0..width {
+            row_sum += f64::from(source[source_row + x]);
+            integral[row + x + 1] = integral[previous_row + x + 1] + row_sum;
+        }
+    }
+    for y in 0..height {
+        let y0 = y.saturating_sub(radius);
+        let y1 = (y + radius).min(height - 1);
+        let rows = y1 - y0 + 1;
+        let top = y0 * stride;
+        let bottom = (y1 + 1) * stride;
         for x in 0..width {
             let index = y * width + x;
             if source[index] <= 0.0 {
                 mask[index] = 0.0;
                 continue;
             }
-            let mut total = 0.0_f32;
-            let mut count = 0.0_f32;
-            for ny in (y as i32 - FEATHER_RADIUS).max(0)..=(y as i32 + FEATHER_RADIUS).min(max_y) {
-                for nx in (x as i32 - FEATHER_RADIUS).max(0)
-                    ..=(x as i32 + FEATHER_RADIUS).min(max_x)
-                {
-                    total += source[ny as usize * width + nx as usize];
-                    count += 1.0;
-                }
-            }
-            mask[index] = total / count;
+            let x0 = x.saturating_sub(radius);
+            let x1 = (x + radius).min(width - 1);
+            let columns = x1 - x0 + 1;
+            let total = integral[bottom + x1 + 1] - integral[top + x1 + 1] - integral[bottom + x0]
+                + integral[top + x0];
+            mask[index] = (total / (rows * columns) as f64) as f32;
         }
     }
 }
@@ -173,9 +187,7 @@ fn bilateral_luma(luma: &[f32], width: usize, height: usize, x: usize, y: usize)
     let mut total = 0.0_f32;
     let two_sigma_sq = 2.0 * BILATERAL_SIGMA * BILATERAL_SIGMA;
     for ny in (y as i32 - BILATERAL_RADIUS).max(0)..=(y as i32 + BILATERAL_RADIUS).min(max_y) {
-        for nx in
-            (x as i32 - BILATERAL_RADIUS).max(0)..=(x as i32 + BILATERAL_RADIUS).min(max_x)
-        {
+        for nx in (x as i32 - BILATERAL_RADIUS).max(0)..=(x as i32 + BILATERAL_RADIUS).min(max_x) {
             let value = luma[ny as usize * width + nx as usize];
             let delta = value - center;
             let weight = (-(delta * delta) / two_sigma_sq).exp();
@@ -241,7 +253,11 @@ fn apply_smooth(
     for y in 0..h {
         for x in 0..w {
             let pixel = image.get_pixel(x as u32, y as u32).0;
-            let (l, _, _) = ycbcr(f32::from(pixel[0]), f32::from(pixel[1]), f32::from(pixel[2]));
+            let (l, _, _) = ycbcr(
+                f32::from(pixel[0]),
+                f32::from(pixel[1]),
+                f32::from(pixel[2]),
+            );
             luma[y * w + x] = l;
         }
     }
@@ -253,16 +269,16 @@ fn apply_smooth(
                 continue;
             }
             let pixel = image.get_pixel(x as u32, y as u32).0;
-            let (l, cb, cr) = ycbcr(f32::from(pixel[0]), f32::from(pixel[1]), f32::from(pixel[2]));
+            let (l, cb, cr) = ycbcr(
+                f32::from(pixel[0]),
+                f32::from(pixel[1]),
+                f32::from(pixel[2]),
+            );
             let smoothed = bilateral_luma(&luma, w, h, x, y);
             let mix = (weight * smooth).clamp(0.0, 1.0);
             let new_l = l + (smoothed - l) * mix;
             let rgb = rgb_from_ycbcr(new_l, cb, cr);
-            out.put_pixel(
-                x as u32,
-                y as u32,
-                Rgba([rgb[0], rgb[1], rgb[2], pixel[3]]),
-            );
+            out.put_pixel(x as u32, y as u32, Rgba([rgb[0], rgb[1], rgb[2], pixel[3]]));
         }
     }
     out
@@ -292,15 +308,18 @@ fn apply_blemish(
                 continue;
             }
             let pixel = image.get_pixel(x as u32, y as u32).0;
-            let (l, cb, cr) = ycbcr(f32::from(pixel[0]), f32::from(pixel[1]), f32::from(pixel[2]));
+            let (l, cb, cr) = ycbcr(
+                f32::from(pixel[0]),
+                f32::from(pixel[1]),
+                f32::from(pixel[2]),
+            );
             let mut sum_l = 0.0_f32;
             let mut sum_cb = 0.0_f32;
             let mut sum_cr = 0.0_f32;
             let mut count = 0.0_f32;
-            for ny in (y as i32 - BLEMISH_RADIUS).max(0)..=(y as i32 + BLEMISH_RADIUS).min(max_y)
-            {
-                for nx in (x as i32 - BLEMISH_RADIUS).max(0)
-                    ..=(x as i32 + BLEMISH_RADIUS).min(max_x)
+            for ny in (y as i32 - BLEMISH_RADIUS).max(0)..=(y as i32 + BLEMISH_RADIUS).min(max_y) {
+                for nx in
+                    (x as i32 - BLEMISH_RADIUS).max(0)..=(x as i32 + BLEMISH_RADIUS).min(max_x)
                 {
                     let neighbor = image.get_pixel(nx as u32, ny as u32).0;
                     let (nl, ncb, ncr) = ycbcr(
@@ -322,11 +341,7 @@ fn apply_blemish(
                 let new_cb = cb + (sum_cb / count - cb) * mix;
                 let new_cr = cr + (sum_cr / count - cr) * mix;
                 let rgb = rgb_from_ycbcr(new_l, new_cb, new_cr);
-                out.put_pixel(
-                    x as u32,
-                    y as u32,
-                    Rgba([rgb[0], rgb[1], rgb[2], pixel[3]]),
-                );
+                out.put_pixel(x as u32, y as u32, Rgba([rgb[0], rgb[1], rgb[2], pixel[3]]));
             }
         }
     }
@@ -355,7 +370,11 @@ fn apply_whiten(
                 continue;
             }
             let pixel = image.get_pixel(x as u32, y as u32).0;
-            let (l, cb, cr) = ycbcr(f32::from(pixel[0]), f32::from(pixel[1]), f32::from(pixel[2]));
+            let (l, cb, cr) = ycbcr(
+                f32::from(pixel[0]),
+                f32::from(pixel[1]),
+                f32::from(pixel[2]),
+            );
             let factor = (whiten * weight).clamp(0.0, 1.0);
             let new_l = l + (255.0 - l) * factor * 0.5;
             let (new_cb, new_cr) = if l > 1e-6 {
@@ -365,24 +384,14 @@ fn apply_whiten(
                 (cb, cr)
             };
             let rgb = rgb_from_ycbcr(new_l, new_cb, new_cr);
-            out.put_pixel(
-                x as u32,
-                y as u32,
-                Rgba([rgb[0], rgb[1], rgb[2], pixel[3]]),
-            );
+            out.put_pixel(x as u32, y as u32, Rgba([rgb[0], rgb[1], rgb[2], pixel[3]]));
         }
     }
     out
 }
 
 /// 肤色：只改色度——tone > 0 时 Cr 增大、Cb 减小（暖），tone < 0 反向，幅值约 `tone × 6`。
-fn apply_tone(
-    image: &RgbaImage,
-    mask: &[f32],
-    width: u32,
-    height: u32,
-    tone: f32,
-) -> RgbaImage {
+fn apply_tone(image: &RgbaImage, mask: &[f32], width: u32, height: u32, tone: f32) -> RgbaImage {
     let mut out = image.clone();
     let w = width as usize;
     let h = height as usize;
@@ -397,16 +406,16 @@ fn apply_tone(
                 continue;
             }
             let pixel = image.get_pixel(x as u32, y as u32).0;
-            let (l, cb, cr) = ycbcr(f32::from(pixel[0]), f32::from(pixel[1]), f32::from(pixel[2]));
+            let (l, cb, cr) = ycbcr(
+                f32::from(pixel[0]),
+                f32::from(pixel[1]),
+                f32::from(pixel[2]),
+            );
             let shift = tone * weight * 6.0;
             let new_cb = cb - shift;
             let new_cr = cr + shift;
             let rgb = rgb_from_ycbcr(l, new_cb, new_cr);
-            out.put_pixel(
-                x as u32,
-                y as u32,
-                Rgba([rgb[0], rgb[1], rgb[2], pixel[3]]),
-            );
+            out.put_pixel(x as u32, y as u32, Rgba([rgb[0], rgb[1], rgb[2], pixel[3]]));
         }
     }
     out
