@@ -1,4 +1,4 @@
-//! 类别面板脸型页签：瘦脸/大眼/瘦鼻/下巴与四项轮廓滑块各一行，重置独占一行。
+//! 类别面板脸型页签：瘦脸/大眼/瘦鼻/下巴、四项轮廓与六项眼部滑块各一行，重置独占一行。
 
 use gpui::prelude::*;
 use gpui::{IntoElement, div, px};
@@ -67,7 +67,7 @@ pub fn format_signed(value: f32) -> String {
     }
 }
 
-/// 渲染脸型页签：八行参数 + 一行按钮。
+/// 渲染脸型页签：十四行参数 + 一行按钮。
 pub fn render(
     shape: FaceShape,
     palette: &'static Theme,
@@ -140,6 +140,54 @@ pub fn render(
             ValueField::FaceBrows,
             fraction_from_signed(shape.brows),
             format_signed(shape.brows),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::FaceEyeSpacing,
+            fraction_from_signed(shape.eye_spacing),
+            format_signed(shape.eye_spacing),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::FaceInnerCorner,
+            fraction_from_signed(shape.inner_corner),
+            format_signed(shape.inner_corner),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::FaceOuterCorner,
+            fraction_from_signed(shape.outer_corner),
+            format_signed(shape.outer_corner),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::FaceLowerLid,
+            fraction_from_signed(shape.lower_lid),
+            format_signed(shape.lower_lid),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::FaceAegyoSal,
+            fraction_from_signed(shape.aegyo_sal),
+            format_signed(shape.aegyo_sal),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::FaceEyeBags,
+            fraction_from_signed(shape.eye_bags),
+            format_signed(shape.eye_bags),
             row,
             palette,
             cx,

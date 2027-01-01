@@ -38,6 +38,12 @@ fn face_warp_displacement_is_zero_outside_support() {
         philtrum: 1.0,
         jawline: 1.0,
         brows: 1.0,
+        eye_spacing: 0.0,
+        inner_corner: 0.0,
+        outer_corner: 0.0,
+        lower_lid: 0.0,
+        aegyo_sal: 0.0,
+        eye_bags: 0.0,
     };
     for (x, y) in [(0.0, 0.0), (63.0, 63.0), (0.0, 63.0), (63.0, 5.0)] {
         let [dx, dy] = disp(&shape, x, y);
@@ -113,6 +119,12 @@ fn face_warp_displacement_is_bounded() {
             philtrum: 1.0,
             jawline: 1.0,
             brows: 1.0,
+            eye_spacing: 0.0,
+            inner_corner: 0.0,
+            outer_corner: 0.0,
+            lower_lid: 0.0,
+            aegyo_sal: 0.0,
+            eye_bags: 0.0,
         };
         for iy in 0..=64 {
             for ix in 0..=64 {
@@ -137,6 +149,12 @@ fn face_warp_mapping_is_monotone_horizontally() {
         philtrum: 1.0,
         jawline: 1.0,
         brows: 1.0,
+        eye_spacing: 0.0,
+        inner_corner: 0.0,
+        outer_corner: 0.0,
+        lower_lid: 0.0,
+        aegyo_sal: 0.0,
+        eye_bags: 0.0,
     };
     for y in [12.0_f32, 20.0, 26.0, 32.0, 38.0, 46.0] {
         let mut previous = f32::NEG_INFINITY;

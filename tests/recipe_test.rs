@@ -105,6 +105,12 @@ fn recipe_apply_sets_all_portrait_params() {
             philtrum: 0.0,
             jawline: 0.0,
             brows: 0.0,
+            eye_spacing: 0.0,
+            inner_corner: 0.0,
+            outer_corner: 0.0,
+            lower_lid: 0.0,
+            aegyo_sal: 0.0,
+            eye_bags: 0.0,
         }
     );
     assert_eq!(

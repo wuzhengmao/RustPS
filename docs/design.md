@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.16 | 最后更新：2027-01-02
+> 版本：v0.2.17 | 最后更新：2027-01-02
 
 ## 一、总体架构
 
@@ -1315,6 +1315,46 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **MCP 与对话**：`adjust_face_shape` 支持 8 字段（详见需求 §2.42）；缺少任一字段报「参数解析失败」；越界报对应中文错误；工具数量不变。
 
 
+### 3.42 眼部精修（v0.2.17）
+
+- **引擎（`src/engine/face_shape.rs`）**：`FaceShape` 再新增 `eye_spacing`、`inner_corner`、`outer_corner`、`lower_lid`、`aegyo_sal`、`eye_bags` 六个 `f32` 字段（范围 `[-1, 1]`，默认 0，`#[serde(default)]`），共 14 项；新增 21 个 `pub const` 常量（见需求 §2.43）；`BROW_OFFSET` 0.28→0.22、`BROW_AMOUNT` 0.05→0.07。所有位移在 `face_displacement` 中按脸累加、以原始坐标求值，共用 `falloff(v) = (1 - v)^2`（`v >= 1` 取 0）。两眼按 x 排序为 `eL`、`eR`，`d = |eR - eL|`（`d <= 1e-3` 时视为无脸/退化，跳过全部眼部位移，与既有行为一致）。
+- **数值约定**（基准 `FACE x=16,y=8,w=32,h=40`，`eL=(24,20)`、`eR=(40,20)`、`d=16`、鼻 `(32,26)`、嘴 `(26,38)/(38,38)`）：
+  - 眼距：两椭圆以 `eL`、`eR` 为中心，`rx = EYE_SPACING_RADIUS_X·d`、`ry = EYE_SPACING_RADIUS_Y·d`；`amount = EYE_SPACING_AMOUNT·d·eye_spacing`；`out.x += amount·(falloff(v_R) - falloff(v_L))`。`+1` 时 `(24,20) → (-1.28, 0)`、`(40,20) → (+1.28, 0)`、中线 `(28,20) → (-0.343119, 0)`。
+  - 开眼角：`iL = eL + 0.24·(eR - eL) = (27.84,20)`、`iR = eR - 0.24·(eR - eL) = (36.16,20)`，圆支撑半径 `INNER_CORNER_RADIUS·d`；`+1` 时 `(27.84,20) → (+0.8, 0)`、`(36.16,20) → (-0.8, 0)`（正向 → 左内眼角右移、右内眼角左移，两内眼角各自向鼻梁方向延伸，眼裂开大）。
+  - 眼尾：`oL = eL - 0.24·(eR - eL) = (20.16,20)`、`oR = eR + 0.24·(eR - eL) = (43.84,20)`，圆支撑半径 `OUTER_CORNER_RADIUS·d`；`+1` 时 `(20.16,20)`、`(43.84,20)` 位移 `(0, -0.96)`（负 y = 上移 = 上扬）。
+  - 眼睑下至：每眼椭圆中心 `(eye.x, eye.y + 0.22·d)`，`rx = 0.24·d`、`ry = 0.12·d`；`+1` 时 `(24,23.52)`、`(40,23.52) → (0, +0.8)`，`(24,22.0) → (0, +0.111461)`。
+  - 卧蚕：每眼椭圆中心 `(eye.x, eye.y + 0.20·d)`，`rx = 0.30·d`、`ry = 0.09·d`；`k = 0.45·aegyo_sal·falloff(v)`；`+1` 时 `(24,22.24) → (0, -0.133333)`、`(24,24.16) → (0, +0.133333)`（中心带向外扩张）。
+  - 眼袋：每眼椭圆中心 `(eye.x, eye.y + 0.32·d)`，`rx = 0.28·d`、`ry = 0.12·d`；`k = -0.30·eye_bags·falloff(v)`；`+1` 时 `(24,26.4) → (0, -0.118519)`、`(24,23.84) → (0, +0.118519)`（向中心收缩）。
+  - 眉形（新常量）：`+1` 时 `(24,15.52)`、`(40,15.52) → (0, -1.032192)`，`(24,16.48)`、`(40,16.48) → (0, -1.12)`，眼中心 `(24,20) → (0, -0.239287)`；`-1` 反向。
+- **质量不变量**：
+  - 眼部 6 项同时 `+1` / `-1`：64×64 网格最大位移 `1.28`（`< 0.08·max(w,h) = 3.2`）；逆映射 0.5 网格最小步长 `+1 → 0.0608`（`(24,24.5)` 纵向，卧蚕/眼袋带）、`-1 → 0.0756`（`(37.5,20)` 水平，内眼角），均 `> 0.05`。
+  - 全部 14 项同时 `±1`：最大位移 `2.8485`（`< 3.2`）；跨组叠加时下睑带纵向步长可降到约 `-0.053`，故单调性不变式按参数组校验（既有四项、轮廓四项、眼部六项各自 `±1` 时成立），跨组叠加只校验上界。该断言由新建 `tests/eye_shape_test.rs` 覆盖（既有 `tests/face_contour_test.rs` 仍只覆盖轮廓四项）。
+  - 特征隔离：`eye_spacing` 只影响两眼区域（`(32,26)`、`(26,38)`、四角为 0）；`inner_corner` 只影响内眼角；`outer_corner` 只影响外眼角；`lower_lid` 与 `aegyo_sal`、`eye_bags` 只影响各自带状区域（`(24,20)`、鼻尖、嘴角位移为 0）。新字段为 0 时其余参数结果不变。
+  - `d <= 1e-3`（两眼重合或退化）时六项眼部位移均为 0，不产生 NaN。
+- **校验**：六项越界返回「眼距强度 / 开眼角强度 / 眼尾强度 / 眼睑下至强度 / 卧蚕强度 / 眼袋强度 {value} 超出允许范围 [-1, 1]」；非有限值仍被「脸型参数必须是有限数值」拦截。
+- **MCP**：`AdjustFaceShapeParams` 14 个必填字段；`params_json` 与 `execute_adjust_face_shape` 同步；`#[schemars(range(...))]` 对六新字段写 `minimum -1.0, maximum 1.0`；工具数仍 23。
+- **兼容性**：旧草稿、旧配方 JSON 缺 6 个新字段按 serde default 0 恢复；5 个内置配方新字段均 0；批量处理自动带上。
+- **测试契约**：新增 `tests/eye_shape_test.rs`(10)、`tests/mcp_eye_shape_test.rs`(3)、`tests/ui_eye_bar_test.rs`(3)；测试基线 747 → 763。
+  - `tests/eye_shape_test.rs` 须覆盖：六字段默认 0 / `is_identity` / serde default；六项越界与非有限值的校验文案；六项各自位移方向与幅度（对照上列数值，容差 1e-4）；特征隔离（眼部位移不动鼻尖、嘴角、下巴，且其余任一参数为 0 时结果不变）；两眼退化 `d <= 1e-3` 时眼部位移为 0；全部 14 项 `±1` 的位移上界 `3.2` 与 0.5 网格逆映射单调（最小步长 > 0.05）；四角位移为 0；alpha 保持。
+  - `tests/mcp_eye_shape_test.rs` 须覆盖：schema 六新字段 `minimum -1.0`/`maximum 1.0` 且列入 `required`；`adjust_face_shape` 应用六新字段后 `before`/`after`/`get_image_state` 一致；六项各自越界报对应中文错误且参数不变。
+  - `tests/ui_eye_bar_test.rs` 须覆盖：六控件 id/label/range/顺序（紧跟 `FaceBrows`）；滑块换算与 `format_signed` 复用；14 行面板 `panel_height(14) = 552 < 644` 且宽度不变式仍成立。
+  - lead 已预改的既有测试（语义不变）：`tests/drafts_test.rs`、`tests/face_shape_engine_test.rs`、`tests/face_warp_quality_test.rs`、`tests/recipe_test.rs`、`tests/session_face_shape_test.rs` 的 `FaceShape` 全字段字面量补 6 个 0.0；`tests/mcp_face_shape_test.rs`（3 处）与 `tests/mcp_face_contour_test.rs`（2 处）的 JSON 入参补 6 键 0.0；`tests/face_contour_test.rs` 眉形采样点 `15.52 → 16.48`（新眉带中心）；`tests/ui_face_contour_test.rs` 增加眼部字段顺序断言并把面板高度断言改为 14 行。
+
+### 4.31 脸型页签再次扩展（v0.2.17）
+
+- **页签内容**：脸型页签在既有 8 行之后依次追加 6 行（全部 `-1..1`、步进 0.05、有符号格式）：
+  1. 眼距（`face-eye-spacing`，正值拉大、负值拉近）
+  2. 开眼角（`face-inner-corner`，正值开大、负值闭合）
+  3. 眼尾（`face-outer-corner`，正值上扬、负值下垂）
+  4. 眼睑下至（`face-lower-lid`，正值下移、负值上提）
+  5. 卧蚕（`face-aegyo-sal`，正值加厚、负值减薄）
+  6. 眼袋（`face-eye-bags`，正值收紧、负值加重）
+  末尾「重置」按钮（`face-reset`）不变，一次重置全部 14 项。面板共 14 行滑块 + 1 行按钮，在既有 `adjust-panel-scroll` 内滚动（面板高度随行数增长，`panel_height` 不变式仍由 `control_row` 计算）。
+- **枚举与映射**：`ValueField` 新增 `FaceEyeSpacing`、`FaceInnerCorner`、`FaceOuterCorner`、`FaceLowerLid`、`FaceAegyoSal`、`FaceEyeBags`，插在 `FaceBrows` 之后、`BodySlim` 之前；`id()`/`label()`/`ALL` 顺序更新；`App::field_value`、`App::value_from_fraction`、`App::apply_field` 同步映射并走 `set_face_shape`（错误状态「脸型设置失败：…」不变）。
+- **实时预览与历史**：拖动实时渲染、连续拖动合并为一条历史、历史标签仍为「脸型」、草稿自动保存与撤销/重做自动覆盖。
+- **MCP 与对话**：`adjust_face_shape` 支持 14 字段（需求 §2.43）；缺字段报「参数解析失败」；越界报对应中文错误；工具数量不变。
+
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -1510,6 +1550,12 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 
 | 面部轮廓参数 | 脸型新增颧骨/人中/下颌线/眉形四个 -1..1 字段（默认 0），与既有 4 项共用位移场 | 同属液化工序，可一次撤销、一个工具和页签；默认 0 保持旧行为，旧草稿与配方兼容 |
 | 轮廓位移场 | 颧骨/下颌线左右成对椭圆横向位移；人中/眉形椭圆纵向位移，全部叠加进既有位移场 | 沿用有界光滑 falloff，特征隔离且便于单测验证；不引入新的形变模型 |
+
+| 眼部精修位移 | 六项眼部参数落在 `face_shape` 的同一位移场（眼距/开眼角/眼尾为定向位移，眼睑下至为纵向位移，卧蚕/眼袋为带状椭圆径向伸缩） | 与脸型其余 8 项共享校验、历史、配方与 MCP 字段，一次渲染完成；带状径向伸缩可表达「加厚/减薄」而无需新机制 |
+| 眼部幅度与无折叠约束 | 眼距 0.08·d、开眼角 0.05·d、眼尾 0.06·d、眼睑下至 0.05·d、卧蚕 0.45·ry、眼袋 0.30·ry，并把眉形支撑上移到 `BROW_OFFSET=0.22`、幅度调到 `BROW_AMOUNT=0.07` | 六项全取极值时逆映射最小步长仍 > 0.05（正值 0.0756、负值 0.0608），不会折叠；眉形原支撑落在帽檐上导致抬眉看不出，上移并加幅后眼上方可见 |
+| 卧蚕/眼袋用窄带径向位移 | 卧蚕/眼袋分别在 `eye.y + 0.20·d` 与 `+0.32·d` 的椭圆带上做正负径向伸缩 | 与眼睑下至/大眼叠加时保持无折叠；窄带幅度天然小于大范围位移，属细腻级参数，明显度由妆容（v0.2.21）补足 |
+| 眼距按左右眼椭圆成对位移 | 左右眼各一个椭圆，`out.x += amount·(falloff(v_R) - falloff(v_L))` | 单一参数即可对称地改变两眼距离，且中线两侧位移相反、不影响鼻与嘴 |
+| 眼尾/开眼角用绝对点位 | 内/外眼角点位由两眼中心按 `OFFSET·d` 推算（不依赖关键点顺序或额外检测） | 5 关键点只有双眼中心，无需新增检测；点位随眼距缩放，自适应不同人脸大小 |
 
 ## 六、开发约定
 

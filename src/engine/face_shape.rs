@@ -67,13 +67,61 @@ pub const JAWLINE_RADIUS_Y: f32 = 0.14;
 pub const JAWLINE_AMOUNT: f32 = 0.04;
 
 /// 眉形椭圆中心相对眼中心的向上偏移（相对眼距）。
-pub const BROW_OFFSET: f32 = 0.28;
+pub const BROW_OFFSET: f32 = 0.22;
 /// 眉形椭圆支撑的横向半径（相对眼距）。
 pub const BROW_RADIUS_X: f32 = 0.30;
 /// 眉形椭圆支撑的纵向半径（相对眼距）。
 pub const BROW_RADIUS_Y: f32 = 0.30;
 /// 眉形最大纵向抬升系数（相对眼距）。
-pub const BROW_AMOUNT: f32 = 0.05;
+pub const BROW_AMOUNT: f32 = 0.07;
+
+/// 眼距椭圆支撑的横向半径（相对眼距）。
+pub const EYE_SPACING_RADIUS_X: f32 = 0.36;
+/// 眼距椭圆支撑的纵向半径（相对眼距）。
+pub const EYE_SPACING_RADIUS_Y: f32 = 0.30;
+/// 眼距最大横向位移系数（相对眼距）。
+pub const EYE_SPACING_AMOUNT: f32 = 0.08;
+
+/// 内眼角点相对眼中心的向内偏移（相对眼距）。
+pub const INNER_CORNER_OFFSET: f32 = 0.24;
+/// 内眼角圆形支撑半径（相对眼距）。
+pub const INNER_CORNER_RADIUS: f32 = 0.14;
+/// 开眼角最大横向位移系数（相对眼距）。
+pub const INNER_CORNER_AMOUNT: f32 = 0.05;
+
+/// 外眼角点相对眼中心的向外偏移（相对眼距）。
+pub const OUTER_CORNER_OFFSET: f32 = 0.24;
+/// 外眼角圆形支撑半径（相对眼距）。
+pub const OUTER_CORNER_RADIUS: f32 = 0.15;
+/// 眼尾最大纵向位移系数（相对眼距）。
+pub const OUTER_CORNER_AMOUNT: f32 = 0.06;
+
+/// 眼睑下至椭圆中心相对眼中心的向下偏移（相对眼距）。
+pub const LOWER_LID_OFFSET: f32 = 0.22;
+/// 眼睑下至椭圆支撑的横向半径（相对眼距）。
+pub const LOWER_LID_RADIUS_X: f32 = 0.24;
+/// 眼睑下至椭圆支撑的纵向半径（相对眼距）。
+pub const LOWER_LID_RADIUS_Y: f32 = 0.12;
+/// 眼睑下至最大纵向位移系数（相对眼距）。
+pub const LOWER_LID_AMOUNT: f32 = 0.05;
+
+/// 卧蚕椭圆中心相对眼中心的向下偏移（相对眼距）。
+pub const AEGYO_SAL_OFFSET: f32 = 0.20;
+/// 卧蚕椭圆支撑的横向半径（相对眼距）。
+pub const AEGYO_SAL_RADIUS_X: f32 = 0.30;
+/// 卧蚕椭圆支撑的纵向半径（相对眼距）。
+pub const AEGYO_SAL_RADIUS_Y: f32 = 0.09;
+/// 卧蚕最大径向扩张系数。
+pub const AEGYO_SAL_AMOUNT: f32 = 0.45;
+
+/// 眼袋椭圆中心相对眼中心的向下偏移（相对眼距）。
+pub const EYE_BAGS_OFFSET: f32 = 0.32;
+/// 眼袋椭圆支撑的横向半径（相对眼距）。
+pub const EYE_BAGS_RADIUS_X: f32 = 0.28;
+/// 眼袋椭圆支撑的纵向半径（相对眼距）。
+pub const EYE_BAGS_RADIUS_Y: f32 = 0.12;
+/// 眼袋最大径向收缩系数。
+pub const EYE_BAGS_AMOUNT: f32 = 0.30;
 
 /// 脸型五官参数（绝对参数，不累加）。
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -95,10 +143,22 @@ pub struct FaceShape {
     pub jawline: f32,
     /// 眉形，范围 -1.0..=1.0，默认 0.0（正值抬高、负值压低）。
     pub brows: f32,
+    /// 眼距，范围 -1.0..=1.0，默认 0.0（正值拉大、负值拉近）。
+    pub eye_spacing: f32,
+    /// 开眼角，范围 -1.0..=1.0，默认 0.0（正值开大、负值闭合）。
+    pub inner_corner: f32,
+    /// 眼尾，范围 -1.0..=1.0，默认 0.0（正值上扬、负值下垂）。
+    pub outer_corner: f32,
+    /// 眼睑下至，范围 -1.0..=1.0，默认 0.0（正值下移、负值上提）。
+    pub lower_lid: f32,
+    /// 卧蚕，范围 -1.0..=1.0，默认 0.0（正值加厚、负值减薄）。
+    pub aegyo_sal: f32,
+    /// 眼袋，范围 -1.0..=1.0，默认 0.0（正值收紧、负值加重）。
+    pub eye_bags: f32,
 }
 
 impl FaceShape {
-    /// 八个参数均为 0 时为恒等操作。
+    /// 十四个参数均为 0 时为恒等操作。
     pub fn is_identity(&self) -> bool {
         self.slim_face == 0.0
             && self.big_eyes == 0.0
@@ -108,6 +168,12 @@ impl FaceShape {
             && self.philtrum == 0.0
             && self.jawline == 0.0
             && self.brows == 0.0
+            && self.eye_spacing == 0.0
+            && self.inner_corner == 0.0
+            && self.outer_corner == 0.0
+            && self.lower_lid == 0.0
+            && self.aegyo_sal == 0.0
+            && self.eye_bags == 0.0
     }
 }
 
@@ -121,6 +187,12 @@ pub fn validate_face_shape(shape: &FaceShape) -> Result<(), String> {
         || !shape.philtrum.is_finite()
         || !shape.jawline.is_finite()
         || !shape.brows.is_finite()
+        || !shape.eye_spacing.is_finite()
+        || !shape.inner_corner.is_finite()
+        || !shape.outer_corner.is_finite()
+        || !shape.lower_lid.is_finite()
+        || !shape.aegyo_sal.is_finite()
+        || !shape.eye_bags.is_finite()
     {
         return Err("脸型参数必须是有限数值".to_string());
     }
@@ -139,6 +211,12 @@ pub fn validate_face_shape(shape: &FaceShape) -> Result<(), String> {
         ("人中强度", shape.philtrum),
         ("下颌线强度", shape.jawline),
         ("眉形强度", shape.brows),
+        ("眼距强度", shape.eye_spacing),
+        ("开眼角强度", shape.inner_corner),
+        ("眼尾强度", shape.outer_corner),
+        ("眼睑下至强度", shape.lower_lid),
+        ("卧蚕强度", shape.aegyo_sal),
+        ("眼袋强度", shape.eye_bags),
     ] {
         if !(-1.0..=1.0).contains(&value) {
             return Err(format!("{name} {value} 超出允许范围 [-1, 1]"));
@@ -163,7 +241,7 @@ fn smoothstep(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// 把单张脸的八个特征位移累加到像素 `(px, py)` 的位移场 `out`。
+/// 把单张脸的十四个特征位移累加到像素 `(px, py)` 的位移场 `out`。
 fn face_displacement(px: f32, py: f32, shape: &FaceShape, face: &Face, out: &mut [f32; 2]) {
     let w = face.width;
     let h = face.height;
@@ -213,6 +291,97 @@ fn face_displacement(px: f32, py: f32, shape: &FaceShape, face: &Face, out: &mut
                 let oy = py - (eye[1] - BROW_OFFSET * eye_distance);
                 let v = (ox / rx).powi(2) + (oy / ry).powi(2);
                 out[1] += -amount * falloff(v);
+            }
+        }
+
+        // 眼部六项以下列按 x 排序的左右眼为基准（正值方向见需求 §2.43）。
+        let (e_l, e_r) = if e0[0] <= e1[0] { (e0, e1) } else { (e1, e0) };
+        let d = eye_distance;
+        let span_x = e_r[0] - e_l[0];
+        let span_y = e_r[1] - e_l[1];
+
+        // 眼距：左右两椭圆横向反向位移，正值拉大眼距。
+        if shape.eye_spacing != 0.0 {
+            let rx = EYE_SPACING_RADIUS_X * d;
+            let ry = EYE_SPACING_RADIUS_Y * d;
+            let amount = EYE_SPACING_AMOUNT * d * shape.eye_spacing;
+            let v_l = ((px - e_l[0]) / rx).powi(2) + ((py - e_l[1]) / ry).powi(2);
+            let v_r = ((px - e_r[0]) / rx).powi(2) + ((py - e_r[1]) / ry).powi(2);
+            out[0] += amount * (falloff(v_r) - falloff(v_l));
+        }
+
+        // 开眼角：两内眼角各自圆形支撑横向位移。
+        if shape.inner_corner != 0.0 {
+            let i_l = [
+                e_l[0] + span_x * INNER_CORNER_OFFSET,
+                e_l[1] + span_y * INNER_CORNER_OFFSET,
+            ];
+            let i_r = [
+                e_r[0] - span_x * INNER_CORNER_OFFSET,
+                e_r[1] - span_y * INNER_CORNER_OFFSET,
+            ];
+            let radius = INNER_CORNER_RADIUS * d;
+            let amount = INNER_CORNER_AMOUNT * d * shape.inner_corner;
+            let v_l = ((px - i_l[0]).powi(2) + (py - i_l[1]).powi(2)) / (radius * radius);
+            let v_r = ((px - i_r[0]).powi(2) + (py - i_r[1]).powi(2)) / (radius * radius);
+            out[0] += amount * (falloff(v_l) - falloff(v_r));
+        }
+
+        // 眼尾：两外眼角各自圆形支撑纵向位移，正值上移。
+        if shape.outer_corner != 0.0 {
+            let o_l = [
+                e_l[0] - span_x * OUTER_CORNER_OFFSET,
+                e_l[1] - span_y * OUTER_CORNER_OFFSET,
+            ];
+            let o_r = [
+                e_r[0] + span_x * OUTER_CORNER_OFFSET,
+                e_r[1] + span_y * OUTER_CORNER_OFFSET,
+            ];
+            let radius = OUTER_CORNER_RADIUS * d;
+            let amount = -OUTER_CORNER_AMOUNT * d * shape.outer_corner;
+            let v_l = ((px - o_l[0]).powi(2) + (py - o_l[1]).powi(2)) / (radius * radius);
+            let v_r = ((px - o_r[0]).powi(2) + (py - o_r[1]).powi(2)) / (radius * radius);
+            out[1] += amount * (falloff(v_l) + falloff(v_r));
+        }
+
+        // 眼睑下至：每眼下睑椭圆带纵向位移，正值下移。
+        if shape.lower_lid != 0.0 {
+            let rx = LOWER_LID_RADIUS_X * d;
+            let ry = LOWER_LID_RADIUS_Y * d;
+            let amount = LOWER_LID_AMOUNT * d * shape.lower_lid;
+            for eye in [e_l, e_r] {
+                let ox = px - eye[0];
+                let oy = py - (eye[1] + LOWER_LID_OFFSET * d);
+                let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+                out[1] += amount * falloff(v);
+            }
+        }
+
+        // 卧蚕：每眼下睑椭圆带径向向外扩张，正值加厚。
+        if shape.aegyo_sal != 0.0 {
+            let rx = AEGYO_SAL_RADIUS_X * d;
+            let ry = AEGYO_SAL_RADIUS_Y * d;
+            for eye in [e_l, e_r] {
+                let ox = px - eye[0];
+                let oy = py - (eye[1] + AEGYO_SAL_OFFSET * d);
+                let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+                let k = AEGYO_SAL_AMOUNT * shape.aegyo_sal * falloff(v);
+                out[0] += ox * k;
+                out[1] += oy * k;
+            }
+        }
+
+        // 眼袋：每眼下睑袋区椭圆径向向中心收缩，正值收紧。
+        if shape.eye_bags != 0.0 {
+            let rx = EYE_BAGS_RADIUS_X * d;
+            let ry = EYE_BAGS_RADIUS_Y * d;
+            for eye in [e_l, e_r] {
+                let ox = px - eye[0];
+                let oy = py - (eye[1] + EYE_BAGS_OFFSET * d);
+                let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+                let k = -EYE_BAGS_AMOUNT * shape.eye_bags * falloff(v);
+                out[0] += ox * k;
+                out[1] += oy * k;
             }
         }
     }

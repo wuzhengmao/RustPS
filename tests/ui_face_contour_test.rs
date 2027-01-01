@@ -16,14 +16,29 @@ fn contour_value_fields_are_signed_and_follow_face_group() {
         ValueField::FaceJawline,
         ValueField::FaceBrows,
     ];
-    // 四个轮廓控件紧接在下巴之后、瘦身之前。
+    // 四个轮廓控件紧接在下巴之后；其后是 v0.2.17 的 6 个眼部控件，再之后才是瘦身。
     for (offset, field) in contour.iter().enumerate() {
         assert_eq!(field.index(), chin + 1 + offset, "{field:?} 顺序不符");
     }
+    let eye = [
+        ValueField::FaceEyeSpacing,
+        ValueField::FaceInnerCorner,
+        ValueField::FaceOuterCorner,
+        ValueField::FaceLowerLid,
+        ValueField::FaceAegyoSal,
+        ValueField::FaceEyeBags,
+    ];
+    for (offset, field) in eye.iter().enumerate() {
+        assert_eq!(
+            field.index(),
+            chin + 1 + contour.len() + offset,
+            "{field:?} 顺序不符"
+        );
+    }
     assert_eq!(
         ValueField::BodySlim.index(),
-        chin + 1 + contour.len(),
-        "轮廓字段应插在瘦身之前"
+        chin + 1 + contour.len() + eye.len(),
+        "脸型字段全部位于瘦身之前"
     );
 
     let ids = [
@@ -77,8 +92,8 @@ fn contour_format_shows_sign_and_panel_fits_window() {
     assert_eq!(format_signed(-1.0), "-1.00");
     assert_eq!(format_signed(1.0), "+1.00");
 
-    // 脸型页签从 4 行扩到 8 行（4 个轮廓控件），仍可容纳在最小窗口内。
-    assert!(panel_height(8) > panel_height(4));
-    assert!(panel_height(8) < 644.0, "8 行面板必须能放进窗口");
+    // 脸型页签从 8 行扩到 14 行（新增 6 个眼部控件），仍可容纳在最小窗口内。
+    assert!(panel_height(14) > panel_height(8));
+    assert!(panel_height(14) < 644.0, "14 行面板必须能放进窗口");
     assert_eq!(row_total_width(), PANEL_INNER_WIDTH);
 }

@@ -138,6 +138,12 @@ fn execute_adjust_face_shape_returns_before_after() {
             "philtrum": -0.45,
             "jawline": 0.55,
             "brows": 0.15,
+            "eye_spacing": 0.0,
+            "inner_corner": 0.0,
+            "outer_corner": 0.0,
+            "lower_lid": 0.0,
+            "aegyo_sal": 0.0,
+            "eye_bags": 0.0,
         }),
     );
     assert_ok(&result);
@@ -190,6 +196,12 @@ fn execute_adjust_face_shape_rejects_out_of_range() {
             "philtrum": 0.0,
             "jawline": 0.0,
             "brows": 0.0,
+            "eye_spacing": 0.0,
+            "inner_corner": 0.0,
+            "outer_corner": 0.0,
+            "lower_lid": 0.0,
+            "aegyo_sal": 0.0,
+            "eye_bags": 0.0,
         }),
     );
     let error = error_text(&result);
@@ -237,6 +249,12 @@ fn execute_adjust_face_shape_requires_open_image() {
             "philtrum": 0.1,
             "jawline": 0.3,
             "brows": -0.1,
+            "eye_spacing": 0.0,
+            "inner_corner": 0.0,
+            "outer_corner": 0.0,
+            "lower_lid": 0.0,
+            "aegyo_sal": 0.0,
+            "eye_bags": 0.0,
         }),
     );
     let error = error_text(&result);

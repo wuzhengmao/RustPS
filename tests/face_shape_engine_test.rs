@@ -85,6 +85,12 @@ fn face_shape_default_is_identity() {
             philtrum: 0.0,
             jawline: 0.0,
             brows: 0.0,
+            eye_spacing: 0.0,
+            inner_corner: 0.0,
+            outer_corner: 0.0,
+            lower_lid: 0.0,
+            aegyo_sal: 0.0,
+            eye_bags: 0.0,
         }
     );
 
@@ -161,6 +167,12 @@ fn face_shape_no_faces_returns_clone() {
         philtrum: 1.0,
         jawline: -1.0,
         brows: 1.0,
+        eye_spacing: 0.0,
+        inner_corner: 0.0,
+        outer_corner: 0.0,
+        lower_lid: 0.0,
+        aegyo_sal: 0.0,
+        eye_bags: 0.0,
     };
     let output = apply_face_shape(&image, &shape, &[]);
     assert_eq!(output.dimensions(), image.dimensions());

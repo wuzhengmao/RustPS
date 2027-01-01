@@ -203,6 +203,12 @@ fn draft_params_serde_roundtrip() {
             philtrum: -0.1,
             jawline: 0.25,
             brows: -0.05,
+            eye_spacing: 0.0,
+            inner_corner: 0.0,
+            outer_corner: 0.0,
+            lower_lid: 0.0,
+            aegyo_sal: 0.0,
+            eye_bags: 0.0,
         },
         body: BodyShape {
             slim_body: 0.25,

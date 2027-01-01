@@ -81,6 +81,12 @@ fn describe_change_labels_face_shape() {
         philtrum: -0.3,
         jawline: 0.2,
         brows: 0.1,
+        eye_spacing: 0.0,
+        inner_corner: 0.0,
+        outer_corner: 0.0,
+        lower_lid: 0.0,
+        aegyo_sal: 0.0,
+        eye_bags: 0.0,
     };
     let before = EditParams::default();
     let after = EditParams {

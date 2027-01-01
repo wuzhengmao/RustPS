@@ -122,6 +122,12 @@ fn params_json(params: EditParams) -> Value {
             "philtrum": params.face_shape.philtrum,
             "jawline": params.face_shape.jawline,
             "brows": params.face_shape.brows,
+            "eye_spacing": params.face_shape.eye_spacing,
+            "inner_corner": params.face_shape.inner_corner,
+            "outer_corner": params.face_shape.outer_corner,
+            "lower_lid": params.face_shape.lower_lid,
+            "aegyo_sal": params.face_shape.aegyo_sal,
+            "eye_bags": params.face_shape.eye_bags,
         },
         "body": {
             "slim_body": params.body.slim_body,
@@ -655,6 +661,12 @@ fn execute_adjust_face_shape(session: &SharedSession, arguments: &Value) -> Valu
         philtrum: params.philtrum,
         jawline: params.jawline,
         brows: params.brows,
+        eye_spacing: params.eye_spacing,
+        inner_corner: params.inner_corner,
+        outer_corner: params.outer_corner,
+        lower_lid: params.lower_lid,
+        aegyo_sal: params.aegyo_sal,
+        eye_bags: params.eye_bags,
     };
     let before = params_json(edit_session.params());
     if let Err(error) = edit_session.set_face_shape(shape) {

@@ -112,6 +112,12 @@ pub enum ValueField {
     FacePhiltrum,
     FaceJawline,
     FaceBrows,
+    FaceEyeSpacing,
+    FaceInnerCorner,
+    FaceOuterCorner,
+    FaceLowerLid,
+    FaceAegyoSal,
+    FaceEyeBags,
     BodySlim,
     BodyWaist,
     BodyLegs,
@@ -156,6 +162,12 @@ impl ValueField {
         ValueField::FacePhiltrum,
         ValueField::FaceJawline,
         ValueField::FaceBrows,
+        ValueField::FaceEyeSpacing,
+        ValueField::FaceInnerCorner,
+        ValueField::FaceOuterCorner,
+        ValueField::FaceLowerLid,
+        ValueField::FaceAegyoSal,
+        ValueField::FaceEyeBags,
         ValueField::BodySlim,
         ValueField::BodyWaist,
         ValueField::BodyLegs,
@@ -200,6 +212,12 @@ impl ValueField {
             ValueField::FacePhiltrum => "face-philtrum",
             ValueField::FaceJawline => "face-jawline",
             ValueField::FaceBrows => "face-brows",
+            ValueField::FaceEyeSpacing => "face-eye-spacing",
+            ValueField::FaceInnerCorner => "face-inner-corner",
+            ValueField::FaceOuterCorner => "face-outer-corner",
+            ValueField::FaceLowerLid => "face-lower-lid",
+            ValueField::FaceAegyoSal => "face-aegyo-sal",
+            ValueField::FaceEyeBags => "face-eye-bags",
             ValueField::BodySlim => "body-slim",
             ValueField::BodyWaist => "body-waist",
             ValueField::BodyLegs => "body-legs",
@@ -253,6 +271,12 @@ impl ValueField {
             ValueField::FacePhiltrum => "人中",
             ValueField::FaceJawline => "下颌线",
             ValueField::FaceBrows => "眉形",
+            ValueField::FaceEyeSpacing => "眼距",
+            ValueField::FaceInnerCorner => "开眼角",
+            ValueField::FaceOuterCorner => "眼尾",
+            ValueField::FaceLowerLid => "眼睑下至",
+            ValueField::FaceAegyoSal => "卧蚕",
+            ValueField::FaceEyeBags => "眼袋",
             ValueField::BodySlim => "瘦身",
             ValueField::BodyWaist => "瘦腰",
             ValueField::BodyLegs => "瘦腿",
@@ -295,7 +319,13 @@ pub fn value_range(field: ValueField) -> (f32, f32, f32) {
         | ValueField::FaceCheekbones
         | ValueField::FacePhiltrum
         | ValueField::FaceJawline
-        | ValueField::FaceBrows => (-1.0, 1.0, 0.05),
+        | ValueField::FaceBrows
+        | ValueField::FaceEyeSpacing
+        | ValueField::FaceInnerCorner
+        | ValueField::FaceOuterCorner
+        | ValueField::FaceLowerLid
+        | ValueField::FaceAegyoSal
+        | ValueField::FaceEyeBags => (-1.0, 1.0, 0.05),
         ValueField::BodySlim
         | ValueField::BodyWaist
         | ValueField::BodyLegs

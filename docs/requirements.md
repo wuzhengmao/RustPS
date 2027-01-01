@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.16 | 状态：MVP 定义 | 最后更新：2027-01-02
+> 版本：v0.2.17 | 状态：MVP 定义 | 最后更新：2027-01-02
 
 ## 一、产品定位
 
@@ -1320,6 +1320,67 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 - `get_image_state` 与 `adjust_face_shape` 的 `before`/`after` 中 `face_shape` 对象包含全部 8 个键（新键默认 0.0）。
 
+### 2.43 眼部精修（v0.2.17）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-EYE-01 | 眼距 | 脸型新增「眼距」绝对参数（-1..1，正值拉大两眼距离、负值拉近），两眼区域横向反向位移 | P0 |
+| F-EYE-02 | 开眼角 | 新增「开眼角」绝对参数（-1..1，正值内眼角向外扩、负值闭合），内眼角区域横向位移 | P0 |
+| F-EYE-03 | 眼尾 | 新增「眼尾」绝对参数（-1..1，正值眼尾上扬、负值下垂），外眼角区域纵向位移 | P0 |
+| F-EYE-04 | 眼睑下至 | 新增「眼睑下至」绝对参数（-1..1，正值下移、负值上提），下眼睑区域纵向位移 | P0 |
+| F-EYE-05 | 卧蚕 | 新增「卧蚕」绝对参数（-1..1，正值加厚、负值减薄），下眼睑下方带状区域径向扩张 | P0 |
+| F-EYE-06 | 眼袋 | 新增「眼袋」绝对参数（-1..1，正值收紧、负值加重），下睑袋区径向收缩 | P0 |
+| F-EYE-07 | 眉形调参 | 眉形位移支撑上移到真实眉位并加大幅度（`BROW_OFFSET` 0.28→0.22、`BROW_AMOUNT` 0.05→0.07） | P1 |
+| F-EYE-08 | 界面与 MCP | 脸型页签扩到 14 行滑块；`adjust_face_shape` 扩到 14 个必填字段；旧草稿/旧参数缺省为 0 | P0 |
+
+**引擎（`src/engine/face_shape.rs`）**
+
+- `FaceShape` 再新增 6 个公开字段：`eye_spacing`（眼距）、`inner_corner`（开眼角）、`outer_corner`（眼尾）、`lower_lid`（眼睑下至）、`aegyo_sal`（卧蚕）、`eye_bags`（眼袋），均为 `f32`，允许范围 `[-1, 1]`，默认 `0.0`；结构继续带 `#[serde(default)]`，`is_identity()` 覆盖全部 14 个字段。
+- 新增公开常量（`d` 为两眼距离，即 `landmarks[0]` 与 `landmarks[1]` 的欧氏距离）：
+  - 眼距：`EYE_SPACING_AMOUNT = 0.08`（d）、`EYE_SPACING_RADIUS_X = 0.36`（d）、`EYE_SPACING_RADIUS_Y = 0.30`（d）。
+  - 开眼角：`INNER_CORNER_OFFSET = 0.24`（d）、`INNER_CORNER_RADIUS = 0.14`（d）、`INNER_CORNER_AMOUNT = 0.05`（d）。
+  - 眼尾：`OUTER_CORNER_OFFSET = 0.24`（d）、`OUTER_CORNER_RADIUS = 0.15`（d）、`OUTER_CORNER_AMOUNT = 0.06`（d）。
+  - 眼睑下至：`LOWER_LID_OFFSET = 0.22`（d）、`LOWER_LID_RADIUS_X = 0.24`（d）、`LOWER_LID_RADIUS_Y = 0.12`（d）、`LOWER_LID_AMOUNT = 0.05`（d）。
+  - 卧蚕：`AEGYO_SAL_OFFSET = 0.20`（d）、`AEGYO_SAL_RADIUS_X = 0.30`（d）、`AEGYO_SAL_RADIUS_Y = 0.09`（d）、`AEGYO_SAL_AMOUNT = 0.45`（d）。
+  - 眼袋：`EYE_BAGS_OFFSET = 0.32`（d）、`EYE_BAGS_RADIUS_X = 0.28`（d）、`EYE_BAGS_RADIUS_Y = 0.12`（d）、`EYE_BAGS_AMOUNT = 0.30`（d）。
+  - 眉形调参：`BROW_OFFSET` 改为 `0.22`、`BROW_AMOUNT` 改为 `0.07`（半径常量 `BROW_RADIUS_X`/`BROW_RADIUS_Y` 保持 0.30）。
+- 位移规则（在原有 8 项位移之外按脸累加，均以原始像素坐标求值，共用 `falloff(v) = (1 - v)^2`；两眼按 x 从小到大记为 `eL`、`eR`，`d` 为两点距离）：
+  - 眼距：左右两个椭圆分别以 `eL`、`eR` 为中心，半径 `rx = EYE_SPACING_RADIUS_X·d`、`ry = EYE_SPACING_RADIUS_Y·d`；`amount = EYE_SPACING_AMOUNT·d·eye_spacing`；`out.x += amount·(falloff(v_R) - falloff(v_L))`（正值右眼右移、左眼左移，眼距变大）。
+  - 开眼角：内眼角点 `iL = eL + (eR - eL)·INNER_CORNER_OFFSET`、`iR = eR - (eR - eL)·INNER_CORNER_OFFSET`，各自为圆支撑半径 `INNER_CORNER_RADIUS·d`；`amount = INNER_CORNER_AMOUNT·d·inner_corner`；`out.x += amount·(falloff(v_iL) - falloff(v_iR))`（正值 iL 右移、iR 左移，两内眼角向鼻梁方向延伸，眼裂开大）。
+  - 眼尾：外眼角点 `oL = eL - (eR - eL)·OUTER_CORNER_OFFSET`、`oR = eR + (eR - eL)·OUTER_CORNER_OFFSET`，各自为圆支撑半径 `OUTER_CORNER_RADIUS·d`；`out.y += -OUTER_CORNER_AMOUNT·d·outer_corner·(falloff(v_oL) + falloff(v_oR))`（正值上移、上扬）。
+  - 眼睑下至：每眼椭圆中心 `(eye.x, eye.y + LOWER_LID_OFFSET·d)`，半径 `LOWER_LID_RADIUS_X·d`、`LOWER_LID_RADIUS_Y·d`；`out.y += LOWER_LID_AMOUNT·d·lower_lid·falloff(v_L) + LOWER_LID_AMOUNT·d·lower_lid·falloff(v_R)`（正值下移）。
+  - 卧蚕：每眼椭圆中心 `(eye.x, eye.y + AEGYO_SAL_OFFSET·d)`，半径 `AEGYO_SAL_RADIUS_X·d`、`AEGYO_SAL_RADIUS_Y·d`；`k = AEGYO_SAL_AMOUNT·aegyo_sal·falloff(v)`；`out.x += ox·k`、`out.y += oy·k`（`ox`/`oy` 为像素相对该椭圆中心的偏移；正值向外扩张 → 卧蚕加厚）。
+  - 眼袋：每眼椭圆中心 `(eye.x, eye.y + EYE_BAGS_OFFSET·d)`，半径 `EYE_BAGS_RADIUS_X·d`、`EYE_BAGS_RADIUS_Y·d`；`k = -EYE_BAGS_AMOUNT·eye_bags·falloff(v)`；`out.x += ox·k`、`out.y += oy·k`（正值向椭圆中心收缩 → 眼袋收紧）。
+- 校验（`validate_face_shape`）：非有限值仍返回「脸型参数必须是有限数值」；新增字段越界时分别返回「眼距强度 / 开眼角强度 / 眼尾强度 / 眼睑下至强度 / 卧蚕强度 / 眼袋强度 {value} 超出允许范围 [-1, 1]」。
+- 质量不变量（基准脸 `x=16,y=8,w=32,h=40`、`eL=(24,20)`、`eR=(40,20)`、`d=16`、鼻 `(32,26)`、嘴 `(26,38)/(38,38)`）：
+  - 眼部 6 项同时取 `+1` 或 `-1` 的 64×64 网格最大位移 `1.28`（出现在眼中心），小于 `0.08·max(w,h)=3.2`；逆映射 0.5 网格最小步长：`+1` 约 `0.0608`（垂直，下睑带）、`-1` 约 `0.0756`（水平，内眼角），均大于 `0.05`（单调性按参数组校验：既有四项、轮廓四项、眼部六项各自成立）。
+  - 全部 14 项同时取 `±1` 时最大位移 `2.8485`，上界仍成立（跨组叠加仅保证上界，不保证严格单调）；无脸 / 零尺寸 / 恒等返回原图，alpha 保持。
+  - 特征隔离：眼距只影响两眼区域（鼻尖、嘴、下巴、四角位移为 0）；开眼角只影响内眼角；眼尾只影响外眼角；眼睑下至只影响下眼睑；卧蚕与眼袋只影响各自带状区域（眼中心 `(24,20)`、鼻尖、嘴角位移为 0）。新字段为 0 时旧参数结果不变。
+  - 眉形（新常量）：`brows=+1` 时 `(24,15.52)`、`(40,15.52)` 位移 `(0, -1.032)`，`(24,16.48)`、`(40,16.48)` 位移 `(0, -1.12)`，眼中心 `(24,20)` 位移 `(0, -0.239)`；鼻尖、嘴角、下巴仍为 0。
+  - 幅度参考（脸宽 465px 的自拍照，基准脸宽 32px，缩放 14.5×）：眼距峰值约 18.6px、开眼角约 11.6px、眼尾约 13.9px、眼睑下至约 11.6px；卧蚕约 2.7px、眼袋约 2.4px（细粒度参数）。
+- 公开 API：`face_warp_displacement`、`apply_face_shape`、`validate_face_shape` 签名不变；`src/engine/mod.rs` 既有导出保持可用。
+
+**会话与历史**
+
+- `EditSession::set_face_shape` 校验全部 14 项；值完全相同时不记历史；历史标签仍为「脸型」。
+- 草稿、配方、批量参数经 serde 序列化：缺少新字段的旧数据按默认 0 处理；5 个内置配方的新字段保持 0。
+
+**界面（`src/ui/face_shape_bar.rs`、`src/ui/control_row.rs`、`src/app.rs`）**
+
+- `ValueField` 新增 `FaceEyeSpacing`、`FaceInnerCorner`、`FaceOuterCorner`、`FaceLowerLid`、`FaceAegyoSal`、`FaceEyeBags`，顺序排在 `FaceBrows` 之后、`BodySlim` 之前；id 分别为 `face-eye-spacing`、`face-inner-corner`、`face-outer-corner`、`face-lower-lid`、`face-aegyo-sal`、`face-eye-bags`；label 为「眼距」「开眼角」「眼尾」「眼睑下至」「卧蚕」「眼袋」；`value_range` 均为 `(-1.0, 1.0, 0.05)`。
+- 脸型页签从上到下依次渲染 14 行滑块：瘦脸、大眼、瘦鼻、下巴、颧骨、人中、下颌线、眉形、眼距、开眼角、眼尾、眼睑下至、卧蚕、眼袋，末尾「重置」按钮（`face-reset`）不变；新 6 行使用既有的有符号格式。
+- `App::field_value`、`App::value_from_fraction`、`App::apply_field` 同步映射新字段，`apply_field` 仍走 `App::set_face_shape`。
+
+**MCP（`src/mcp/tools.rs`、`src/mcp/executor.rs`）**
+
+- `AdjustFaceShapeParams` 新增 `eye_spacing`、`inner_corner`、`outer_corner`、`lower_lid`、`aegyo_sal`、`eye_bags: f32`，全部必填（不加 `#[serde(default)]`）；`params_json` 的 `face_shape` 对象与 `execute_adjust_face_shape` 构造同步输出/写入 14 个字段。
+- `adjust_face_shape` 工具描述补充六参数的方向说明（含范围 -1–1 与正负含义）；8 个旧字段描述不变。
+- 工具数量保持 23；错误前缀「脸型调整失败：」不变；缺字段仍报「参数解析失败」。
+
+**参数序列化**
+
+- `get_image_state` 与 `adjust_face_shape` 的 `before`/`after` 中 `face_shape` 对象包含全部 14 个键（新键默认 0.0）。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -1427,6 +1488,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.14 | 批量处理（目录批量套用编辑参数或配方、批量对话框、进度与取消） | 已完成 |
 | v0.2.15 | 人像修复（口红定位拟合、美白软蒙版与自适应羽化、大眼/瘦鼻力度、下巴变形缓和） | 已完成 |
 | v0.2.16 | 面部轮廓精修（颧骨、人中、下颌线、眉形；脸型页签扩展与 adjust_face_shape 八字段） | 已完成 |
+| v0.2.17 | 眼部精修（眼距、开眼角、眼尾、眼睑下至、卧蚕、眼袋；眉形位移支撑上移与增幅；脸型页签与 adjust_face_shape 扩到十四字段） | 已完成 |
 | v0.3.0 | 收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |
 
@@ -1434,11 +1496,11 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 | 版本 | 主题 | 计划内容 |
 |---|---|---|
-| v0.2.16 | 面部轮廓精修 | 颧骨、人中、下颌线、眉形（本版） |
-| v0.2.17 | 眼部精修 | 眼距、眼型开合（纵向放大/缩小）、眼尾上扬/下垂、眼睑下至 |
+| v0.2.16 | 面部轮廓精修 | 颧骨、人中、下颌线、眉形 |
+| v0.2.17 | 眼部精修 | 眼距、开眼角、眼尾上扬/下垂、眼睑下至、卧蚕、眼袋；眉形调参 |
 | v0.2.18 | 鼻唇精修 | 鼻翼收窄/加宽、鼻梁拉长/缩短、嘴角上扬/下垂、唇厚增减 |
 | v0.2.19 | 发际线与额头 | 额头高度、发际线高低、太阳穴收放、颅顶高度（前额/头顶区域位移） |
 | v0.2.20 | 颈肩体态 | 颈部粗细、肩宽收放、直角肩（斜方肌压低）、手臂粗细（基于人像蒙版） |
-| v0.2.21 | 妆容增强 | 卧蚕、双眼皮、眉毛加深/野生眉、鼻影、发际线阴影、美瞳 |
+| v0.2.21 | 妆容增强 | 双眼皮、眉毛加深/野生眉、鼻影、发际线阴影、美瞳 |
 | v0.2.22 | 皮肤细节 | 黑眼圈、法令纹、颈纹淡化、肤色均匀、油光控制 |
 | v0.2.23 | 智能与预设 | 脸型/五官推荐（按人脸比例自动给建议值）、更多一键风格与自定义配方保存 |

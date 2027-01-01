@@ -255,6 +255,24 @@ pub struct AdjustFaceShapeParams {
     /// 眉形，范围 -1 到 1，0 为不变，正值抬高、负值压低。
     #[schemars(range(min = -1.0, max = 1.0))]
     pub brows: f32,
+    /// 眼距，范围 -1 到 1，0 为不变，正值拉大两眼距离、负值拉近。
+    #[schemars(range(min = -1.0, max = 1.0))]
+    pub eye_spacing: f32,
+    /// 开眼角，范围 -1 到 1，0 为不变，正值向外扩、负值闭合。
+    #[schemars(range(min = -1.0, max = 1.0))]
+    pub inner_corner: f32,
+    /// 眼尾，范围 -1 到 1，0 为不变，正值上扬、负值下垂。
+    #[schemars(range(min = -1.0, max = 1.0))]
+    pub outer_corner: f32,
+    /// 眼睑下至，范围 -1 到 1，0 为不变，正值下移、负值上提。
+    #[schemars(range(min = -1.0, max = 1.0))]
+    pub lower_lid: f32,
+    /// 卧蚕，范围 -1 到 1，0 为不变，正值加厚、负值减薄。
+    #[schemars(range(min = -1.0, max = 1.0))]
+    pub aegyo_sal: f32,
+    /// 眼袋，范围 -1 到 1，0 为不变，正值收紧、负值加重。
+    #[schemars(range(min = -1.0, max = 1.0))]
+    pub eye_bags: f32,
 }
 
 /// Parameters for the `adjust_body` tool.
@@ -481,7 +499,7 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
             },
             ToolDefinition {
                 name: TOOL_ADJUST_FACE_SHAPE,
-                description: "设置脸型五官液化变形：瘦脸（0–1）、大眼（0–1）、瘦鼻（0–1）与下巴（-1–1，0 不变，正值拉长、负值缩短），以及面部轮廓：颧骨（-1–1，正值内收）、人中（-1–1，正值缩短）、下颌线（-1–1，正值收紧）、眉形（-1–1，正值抬高），八个参数均为必填的绝对参数；基于人脸关键点变形。",
+                description: "设置脸型五官液化变形：瘦脸（0–1）、大眼（0–1）、瘦鼻（0–1）与下巴（-1–1，0 不变，正值拉长、负值缩短），面部轮廓：颧骨（-1–1，正值内收）、人中（-1–1，正值缩短）、下颌线（-1–1，正值收紧）、眉形（-1–1，正值抬高），以及眼部精修：眼距（-1–1，正值拉大、负值拉近）、开眼角（-1–1，正值向外扩、负值闭合）、眼尾（-1–1，正值上扬、负值下垂）、眼睑下至（-1–1，正值下移、负值上提）、卧蚕（-1–1，正值加厚、负值减薄）、眼袋（-1–1，正值收紧、负值加重），十四个参数均为必填的绝对参数；基于人脸关键点变形。",
                 parameters: schema_for::<AdjustFaceShapeParams>(),
             },
             ToolDefinition {

@@ -227,7 +227,7 @@ fn philtrum_shortens_and_lengthens_mouth_vertically() {
     for (x, y, label) in [
         (32.0, 26.0, "鼻尖"),
         (32.0, 46.0, "下巴"),
-        (24.0, 15.52, "眉区"),
+        (24.0, 16.48, "眉区"),
     ] {
         let [dx, dy] = disp(&short, x, y);
         assert!(
@@ -243,8 +243,8 @@ fn brows_raise_and_lower_symmetrically() {
         brows: 1.0,
         ..FaceShape::default()
     };
-    let left = disp(&raised, 24.0, 15.52);
-    let right = disp(&raised, 40.0, 15.52);
+    let left = disp(&raised, 24.0, 16.48);
+    let right = disp(&raised, 40.0, 16.48);
     assert!(left[0].abs() < 1e-6 && right[0].abs() < 1e-6, "眉形不应产生横向位移");
     assert!(left[1] < -0.3, "正值应抬高左眉：{left:?}");
     assert!(right[1] < -0.3, "正值应抬高右眉：{right:?}");
@@ -254,8 +254,8 @@ fn brows_raise_and_lower_symmetrically() {
         brows: -1.0,
         ..FaceShape::default()
     };
-    assert!(disp(&lowered, 24.0, 15.52)[1] > 0.3, "负值应压低眉毛");
-    assert!(disp(&lowered, 40.0, 15.52)[1] > 0.3, "负值应压低眉毛");
+    assert!(disp(&lowered, 24.0, 16.48)[1] > 0.3, "负值应压低眉毛");
+    assert!(disp(&lowered, 40.0, 16.48)[1] > 0.3, "负值应压低眉毛");
 
     for (x, y, label) in [
         (32.0, 26.0, "鼻尖"),
@@ -298,7 +298,7 @@ fn contour_warp_is_bounded_monotone_and_zero_outside_support() {
                 );
             }
         }
-        for y in [12.0_f32, 15.52, 20.0, 24.8, 32.0, 36.8, 38.0, 46.0] {
+        for y in [12.0_f32, 16.48, 20.0, 24.8, 32.0, 36.8, 38.0, 46.0] {
             let mut previous = f32::NEG_INFINITY;
             for step in 0..=126 {
                 let x = step as f32 * 0.5;

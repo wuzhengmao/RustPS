@@ -135,6 +135,12 @@ fn execute_adjust_face_shape_applies_contour_fields() {
             "philtrum": -0.4,
             "jawline": 0.8,
             "brows": 0.2,
+            "eye_spacing": 0.0,
+            "inner_corner": 0.0,
+            "outer_corner": 0.0,
+            "lower_lid": 0.0,
+            "aegyo_sal": 0.0,
+            "eye_bags": 0.0,
         }),
     );
     assert_eq!(result["ok"], true, "adjust_face_shape 应成功：{result}");
@@ -176,6 +182,12 @@ fn execute_adjust_face_shape_rejects_contour_out_of_range() {
                 "philtrum": if field == "philtrum" { value } else { 0.0 },
                 "jawline": if field == "jawline" { value } else { 0.0 },
                 "brows": if field == "brows" { value } else { 0.0 },
+                "eye_spacing": 0.0,
+                "inner_corner": 0.0,
+                "outer_corner": 0.0,
+                "lower_lid": 0.0,
+                "aegyo_sal": 0.0,
+                "eye_bags": 0.0,
             }),
         );
         assert_eq!(result["ok"], false, "{field} 越界应被拒绝：{result}");
