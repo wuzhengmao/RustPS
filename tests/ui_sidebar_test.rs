@@ -47,7 +47,12 @@ fn sidebar_category_tabs_map_to_adjust_tabs() {
     );
     assert_eq!(
         SidebarCategory::Portrait.tabs().to_vec(),
-        vec![AdjustTab::Cutout, AdjustTab::Beauty, AdjustTab::Face]
+        vec![
+            AdjustTab::Cutout,
+            AdjustTab::Beauty,
+            AdjustTab::Face,
+            AdjustTab::Body
+        ]
     );
     assert!(SidebarCategory::Region.tabs().is_empty());
     assert!(SidebarCategory::Repair.tabs().is_empty());
@@ -76,9 +81,10 @@ fn sidebar_category_for_tab_maps_every_tab() {
         (AdjustTab::Cutout, SidebarCategory::Portrait),
         (AdjustTab::Beauty, SidebarCategory::Portrait),
         (AdjustTab::Face, SidebarCategory::Portrait),
+        (AdjustTab::Body, SidebarCategory::Portrait),
         (AdjustTab::Region, SidebarCategory::Region),
     ];
-    assert_eq!(cases.len(), 11);
+    assert_eq!(cases.len(), 12);
     for (tab, expected) in cases {
         assert_eq!(category_for_tab(tab), expected, "tab {tab:?}");
     }

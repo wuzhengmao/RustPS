@@ -108,6 +108,10 @@ pub enum ValueField {
     FaceEyes,
     FaceNose,
     FaceChin,
+    BodySlim,
+    BodyWaist,
+    BodyLegs,
+    BodyLongLegs,
 }
 
 impl ValueField {
@@ -138,6 +142,10 @@ impl ValueField {
         ValueField::FaceEyes,
         ValueField::FaceNose,
         ValueField::FaceChin,
+        ValueField::BodySlim,
+        ValueField::BodyWaist,
+        ValueField::BodyLegs,
+        ValueField::BodyLongLegs,
     ];
 
     /// 元素 id 后缀（kebab-case），用于 `value-edit-{id}` 之类的定位。
@@ -168,6 +176,10 @@ impl ValueField {
             ValueField::FaceEyes => "face-eyes",
             ValueField::FaceNose => "face-nose",
             ValueField::FaceChin => "face-chin",
+            ValueField::BodySlim => "body-slim",
+            ValueField::BodyWaist => "body-waist",
+            ValueField::BodyLegs => "body-legs",
+            ValueField::BodyLongLegs => "body-long-legs",
         }
     }
 
@@ -207,6 +219,10 @@ impl ValueField {
             ValueField::FaceEyes => "大眼",
             ValueField::FaceNose => "瘦鼻",
             ValueField::FaceChin => "下巴",
+            ValueField::BodySlim => "瘦身",
+            ValueField::BodyWaist => "瘦腰",
+            ValueField::BodyLegs => "瘦腿",
+            ValueField::BodyLongLegs => "长腿",
         }
     }
 }
@@ -236,6 +252,10 @@ pub fn value_range(field: ValueField) -> (f32, f32, f32) {
         | ValueField::BeautyBlemish => (0.0, 1.0, 0.05),
         ValueField::FaceSlim | ValueField::FaceEyes | ValueField::FaceNose => (0.0, 1.0, 0.05),
         ValueField::FaceChin => (-1.0, 1.0, 0.05),
+        ValueField::BodySlim
+        | ValueField::BodyWaist
+        | ValueField::BodyLegs
+        | ValueField::BodyLongLegs => (0.0, 1.0, 0.05),
     }
 }
 

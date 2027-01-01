@@ -6,6 +6,7 @@ use gpui::{AnyElement, ClickEvent, Context, IntoElement, div, px};
 use crate::app::App;
 use crate::engine::{EditParams, MAX_REGION_LAYERS};
 use crate::ui::beauty_bar;
+use crate::ui::body_bar;
 use crate::ui::control_row::{ROW_GAP, RowContext, button_row, panel_button, slider_row};
 use crate::ui::curve_bar;
 use crate::ui::cutout_bar;
@@ -38,6 +39,7 @@ pub enum AdjustTab {
     Region,
     Beauty,
     Face,
+    Body,
 }
 
 /// 把 EV 映射到滑块位置比例（0.0..=1.0）。
@@ -116,6 +118,7 @@ fn tab_id(tab: AdjustTab) -> &'static str {
         AdjustTab::Region => "adjust-tab-region",
         AdjustTab::Beauty => "adjust-tab-beauty",
         AdjustTab::Face => "adjust-tab-face",
+        AdjustTab::Body => "adjust-tab-body",
     }
 }
 
@@ -132,6 +135,7 @@ fn tab_label(tab: AdjustTab) -> &'static str {
         AdjustTab::Region => "区域",
         AdjustTab::Beauty => "美颜",
         AdjustTab::Face => "脸型",
+        AdjustTab::Body => "美体",
     }
 }
 
@@ -200,6 +204,7 @@ pub fn render_panel(
         AdjustTab::Face => {
             face_shape_bar::render(params.face_shape, palette, row, cx).into_any_element()
         }
+        AdjustTab::Body => body_bar::render(params.body, palette, row, cx).into_any_element(),
     };
 
     div()

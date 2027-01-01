@@ -33,7 +33,12 @@ const BASIC_TABS: &[AdjustTab] = &[
 ];
 const COLOR_TABS: &[AdjustTab] = &[AdjustTab::Filter, AdjustTab::Levels, AdjustTab::Curve];
 const DETAIL_TABS: &[AdjustTab] = &[AdjustTab::Detail];
-const PORTRAIT_TABS: &[AdjustTab] = &[AdjustTab::Cutout, AdjustTab::Beauty, AdjustTab::Face];
+const PORTRAIT_TABS: &[AdjustTab] = &[
+    AdjustTab::Cutout,
+    AdjustTab::Beauty,
+    AdjustTab::Face,
+    AdjustTab::Body,
+];
 
 const ICON_BASIC: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h14" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"/><circle cx="7" cy="5" r="2.2" fill="none" stroke="#000" stroke-width="1.5"/><circle cx="13" cy="10" r="2.2" fill="none" stroke="#000" stroke-width="1.5"/><circle cx="8.5" cy="15" r="2.2" fill="none" stroke="#000" stroke-width="1.5"/></svg>"##;
 
@@ -110,7 +115,9 @@ pub fn category_for_tab(tab: AdjustTab) -> SidebarCategory {
         AdjustTab::Exposure | AdjustTab::WhiteBalance | AdjustTab::Tone => SidebarCategory::Basic,
         AdjustTab::Filter | AdjustTab::Levels | AdjustTab::Curve => SidebarCategory::Color,
         AdjustTab::Detail => SidebarCategory::Detail,
-        AdjustTab::Cutout | AdjustTab::Beauty | AdjustTab::Face => SidebarCategory::Portrait,
+        AdjustTab::Cutout | AdjustTab::Beauty | AdjustTab::Face | AdjustTab::Body => {
+            SidebarCategory::Portrait
+        }
         AdjustTab::Region => SidebarCategory::Region,
     }
 }

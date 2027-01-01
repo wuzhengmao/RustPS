@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.9 | 状态：MVP 定义 | 最后更新：2027-01-01
+> 版本：v0.2.10 | 状态：MVP 定义 | 最后更新：2027-01-01
 
 ## 一、产品定位
 
@@ -936,6 +936,51 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
   6. **不变量**：非皮肤像素（蒙版权重为 0）逐字节不变；alpha 通道不变；输出尺寸不变；`is_identity()` 时原样返回。
 - 验收性质（`tests/beauty_engine_test.rs`、`tests/session_beauty_test.rs` 已由 lead 预改为性质断言）：皮肤噪声方差显著下降、肤色边界对比保留 ≥70%、美白提亮且通道顺序不反转、暖/冷肤色使 `R−B` 增大/减小 4 以上、小暗斑被提亮而远处像素逐字节不变、非皮肤像素与 alpha 不变。
 
+### 2.36 美体塑形（v0.2.10）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-BODY-01 | 美体参数与校验 | 新增 `BodyShape { slim_body, slim_waist, slim_legs, long_legs }`（四个参数范围 [0, 1]，默认全 0 即恒等）并挂到 `EditParams.body`；提供 `is_identity` 与 `validate_body_shape`（中文错误文案）；非有限或越界拒绝且不改状态 | P0 |
+| F-BODY-02 | 身体轮廓定位 | 用内嵌人像分割 `portrait::person_mask` 求身体包围框 `BodyBounds`（阈值 0.5，记录首末覆盖像素坐标）；无人像、蒙版为空或尺寸不符时原样返回 | P0 |
+| F-BODY-03 | 位移场 | 瘦身/瘦腰/瘦腿为「纵向带门控 + 横向有界衰减」的水平内收；长腿为以下摆为锚点的纵向拉伸；位移有界、光滑、逐行逐列单调（不折叠），头部（身高 10% 以内）位移恒为 0 | P0 |
+| F-BODY-04 | 会话、界面与工具接入 | `EditSession::set_body` + 渲染顺序 beauty→face_shape→body→cutout + 历史标签「美体」；调整栏人像分类新增「美体」页签（4 行滑块 + 重置，`adjust-tab-body`）；MCP 新增第 20 个工具 `adjust_body`；草稿自动携带 `body` | P0 |
+
+**参数与校验**
+
+- `pub struct BodyShape { pub slim_body: f32, pub slim_waist: f32, pub slim_legs: f32, pub long_legs: f32 }`（derive `Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize`，`#[serde(default)]`）。
+- `BodyShape::is_identity(&self) -> bool`：四个参数均为 0.0。
+- `pub fn validate_body_shape(shape: &BodyShape) -> Result<(), String>`：任一参数非有限 →「美体参数必须是有限数值」；`slim_body`/`slim_waist`/`slim_legs`/`long_legs` 不在 [0, 1] →「瘦身强度/瘦腰强度/瘦腿强度/长腿强度 {v} 超出允许范围 [0, 1]」。
+- `EditParams` 追加 `pub body: BodyShape`（`#[serde(default)]`，保持 `Copy`）；`restore_params` 校验 `validate_body_shape`。
+
+**身体轮廓定位**
+
+- `pub struct BodyBounds { pub left: f32, pub right: f32, pub top: f32, pub bottom: f32 }`（derive `Debug, Clone, Copy, PartialEq`），单位为人像蒙版对应的像素坐标（首末覆盖像素的索引）。
+- `pub fn body_mask_bounds(mask: &[f32], width: u32, height: u32) -> Option<BodyBounds>`：取 `mask[i] >= PERSON_THRESHOLD (0.5)` 的像素，返回其最小/最大 x、y；无满足像素、`mask.len() != width × height`、宽或高为 0 → `None`。
+- `EditSession::render` 用 `portrait::person_mask(&rendered.pixels)` 计算蒙版并传给 `apply_body_shape`；分割失败（`Err`）时跳过，不报错。
+
+**位移场（逆映射：输出像素 `p` 采样源坐标 `p − D(p)`）**
+
+- 归一化：`h = bottom − top`、`w = right − left`、`cx = (left + right)/2`；衰减基元 `falloff(v) = (1 − v)²`（`v < 1`，否则 0）；`smoothstep(t) = t²(3 − 2t)`（`t` 钳制到 [0, 1]）。
+- 水平特征统一公式：`D.x += −(px − cx) · amount · gate_y(py) · falloff(((px − cx) / rx)²)`，`rx = R · w`。
+  - 瘦身：`amount = SLIM_BODY_AMOUNT(0.10) · slim_body`、`rx = TORSO_RADIUS(0.80) · w`；`gate_y` 为平台带门控：`top + TORSO_TOP(0.18)h` 到 `top + TORSO_BOTTOM(0.52)h` 之间为 1，两端各以 `TORSO_RAMP(0.08)h` 的 smoothstep 过渡（支持区间 `0.10h–0.60h`）。
+  - 瘦腰：`amount = SLIM_WAIST_AMOUNT(0.12) · slim_waist`、`rx = WAIST_RADIUS(0.70) · w`；`gate_y` 为峰值门控：`WAIST_START(0.30)h → WAIST_PEAK_START(0.37)h` 平滑上升，`0.37h–0.45h`（`WAIST_PEAK_END`）平台 1，`WAIST_PEAK_END → WAIST_END(0.54)h` 平滑下降。
+  - 瘦腿：`amount = SLIM_LEG_AMOUNT(0.10) · slim_legs`、`rx = LEG_RADIUS(0.60) · w`；`gate_y`：`LEG_START(0.54)h → LEG_TOP(0.62)h` 平滑上升，平台 1 至 `LEG_BOTTOM(0.94)h`，再降至 `LEG_END(0.99)h` 为 0。
+- 长腿：`D.y += −LONG_LEG_AMOUNT(0.20) · long_legs · max(0, bottom − py) · smoothstep((py − hip) / (LONG_LEG_RAMP(0.20)h))`，`hip = top + LONG_LEG_HIP(0.55)h`；`py ≤ hip` 或 `py ≥ bottom` 时该项为 0（下摆脚步锚定、髋部不动、包围框外为 0）。
+- 特征隔离：`py ≤ top + 0.10h`（头部）所有分量恒为 0；瘦身/瘦腰/瘦腿不改变垂直坐标；瘦腿仅在 `0.54h` 以下生效；长腿仅改变垂直坐标且在 `0.55h` 以下生效。
+- 有界与单调：任意参数组合下 `|D| ≤ 0.10 · max(w, h)`；对样例包围框（left=20、right=60、top=10、bottom=90）以 0.5 像素步长扫描主要行与列，`x − D.x` 与 `y − D.y` 严格递增（相邻采样增量 > 0.05）。
+- 公开纯函数 `pub fn body_warp_displacement(px: f32, py: f32, shape: &BodyShape, bounds: &BodyBounds) -> [f32; 2]`。
+- `pub fn apply_body_shape(image: &RgbaImage, shape: &BodyShape, mask: &[f32]) -> RgbaImage`：恒等、蒙版长度不符、无 bounds 或包围框过小（宽 < 1 或高 < 4）时返回 `image.clone()`；否则逐像素调用 `body_warp_displacement` 做逆映射、源坐标钳制到 `[0, w−1]`/`[0, h−1]`、RGBA 四通道双线性插值、四舍五入回 u8；输出尺寸与 alpha 语义不变。
+
+**会话、界面与 MCP**
+
+- `EditSession::set_body(&mut self, body: BodyShape) -> Result<(), String>`：校验失败返回 `Err` 不改状态；与当前值相同返回 `Ok(())` 不记历史；变化时 `record_change` 后写入。`render()` 顺序：… → beauty → face_shape → **body** → cutout。
+- `history::describe_change` 在「脸型」之后、「抠图」之前追加：`if before.body != after.body { parts.push("美体".to_string()); }`。
+- 调整栏：`AdjustTab::Body`，页签 id `adjust-tab-body`、标签「美体」；`SidebarCategory::Portrait.tabs()` 顺序 `[Cutout, Beauty, Face, Body]`；`category_for_tab(AdjustTab::Body) = SidebarCategory::Portrait`。
+- 美体页签（`src/ui/body_bar.rs`）：四行滑块依次 `ValueField::BodySlim`（瘦身）/`BodyWaist`（瘦腰）/`BodyLegs`（瘦腿）/`BodyLongLegs`（长腿），元素 id 由 `control_row` 生成（`slider-body-slim`、`value-body-slim` 等，`ValueField::id()` 为 `body-slim`、`body-waist`、`body-legs`、`body-long-legs`）；最后一行 `body-reset`「重置」；值域 0–1、步进 0.05、数值文本两位小数（`0.00`）；`App::reset_body` 归零并记一条历史，状态提示「已重置美体」。
+- `ValueField` 追加 4 个变体（`ALL` 末尾、顺序同上；`value_range` 均为 `(0.0, 1.0, 0.05)`；`label()` 瘦身/瘦腰/瘦腿/长腿）；`App::field_value`/`value_from_fraction`/`apply_field` 同步接入，`App::set_body` 错误前缀「美体设置失败：」。
+- MCP：`TOOL_ADJUST_BODY = "adjust_body"`，`TOOL_NAMES` 20 项（追加末尾）；`AdjustBodyParams { slim_body, slim_waist, slim_legs, long_legs }` 全必填 f32；工具描述中文说明四个参数及 0–1 范围；`execute_adjust_body` 错误前缀「美体调整失败：」；`get_image_state`、`before`、`after` 的 `params` 增加 `"body": { "slim_body", "slim_waist", "slim_legs", "long_legs" }`。
+
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -1036,7 +1081,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.7 | 界面与交互完善（标题栏提示、侧栏收折、面板单列与数值输入、AI 面板重构与撤回、设置窗口与文本框、模型请求上限可配置） | 已完成 |
 | v0.2.8 | 修复与完善（AI 面板位置、撤回图标、草稿与自动保存、文本框选区、美颜算法优化） | 已完成 |
 | v0.2.9 | 修复：脸型五官变形算法重写（有界、光滑、不折叠、特征隔离的位移场） | 已完成 |
-| v0.2.10 | 美体（瘦身/瘦腰/瘦腿/长腿等） | |
+| v0.2.10 | 美体塑形（瘦身/瘦腰/瘦腿/长腿、美体页签、adjust_body 工具） | 已完成 |
 | v0.2.11 | 妆容与立体、背景虚化 | |
 | v0.2.12 | 美颜配方与一键套用 | |
 | v0.3.0 | 批量操作与收尾打磨 | |

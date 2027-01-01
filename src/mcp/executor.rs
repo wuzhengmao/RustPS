@@ -6,23 +6,24 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use serde::de::DeserializeOwned;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::engine::crop::rotated_dimensions;
 use crate::engine::{
-    Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion, FaceShape, FilterPreset,
-    ImageDocument, Levels, RegionLayer, RegionShape, SkinBeauty, ToneMapping,
+    BodyShape, Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion, FaceShape,
+    FilterPreset, ImageDocument, Levels, RegionLayer, RegionShape, SkinBeauty, ToneMapping,
 };
 use crate::llm::vision::{PREVIEW_MEDIA_TYPE, preview_base64};
 use crate::mcp::tools::{
-    AdjustBeautyParams, AdjustCurveParams, AdjustCutoutParams, AdjustDetailParams,
-    AdjustFaceShapeParams, AdjustLevelsParams, AdjustRegionParams, AdjustToneMappingParams,
-    ApplyFilterParams, CropParams, EraseRegionParams, ExposureParams, OpenImageParams,
-    RotateParams, SaveImageParams, WhiteBalanceParams, TOOL_ADJUST_BEAUTY, TOOL_ADJUST_CURVE,
-    TOOL_ADJUST_CUTOUT, TOOL_ADJUST_DETAIL, TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_FACE_SHAPE,
-    TOOL_ADJUST_LEVELS, TOOL_ADJUST_REGION, TOOL_ADJUST_TONE_MAPPING,
+    AdjustBeautyParams, AdjustBodyParams, AdjustCurveParams, AdjustCutoutParams,
+    AdjustDetailParams, AdjustFaceShapeParams, AdjustLevelsParams, AdjustRegionParams,
+    AdjustToneMappingParams, ApplyFilterParams, CropParams, EraseRegionParams, ExposureParams,
+    OpenImageParams, RotateParams, SaveImageParams, TOOL_ADJUST_BEAUTY, TOOL_ADJUST_BODY,
+    TOOL_ADJUST_CURVE, TOOL_ADJUST_CUTOUT, TOOL_ADJUST_DETAIL, TOOL_ADJUST_EXPOSURE,
+    TOOL_ADJUST_FACE_SHAPE, TOOL_ADJUST_LEVELS, TOOL_ADJUST_REGION, TOOL_ADJUST_TONE_MAPPING,
     TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER, TOOL_CROP, TOOL_DETECT_FACES, TOOL_ERASE_REGION,
     TOOL_GET_IMAGE_PREVIEW, TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE,
+    WhiteBalanceParams,
 };
 
 /// MCP 服务与对话控制器共享的非破坏性编辑会话句柄。
@@ -116,6 +117,12 @@ fn params_json(params: EditParams) -> Value {
             "slim_nose": params.face_shape.slim_nose,
             "chin": params.face_shape.chin,
         },
+        "body": {
+            "slim_body": params.body.slim_body,
+            "slim_waist": params.body.slim_waist,
+            "slim_legs": params.body.slim_legs,
+            "long_legs": params.body.long_legs,
+        },
     })
 }
 
@@ -171,6 +178,7 @@ pub fn execute_tool(session: &SharedSession, name: &str, arguments: &Value) -> V
         TOOL_DETECT_FACES => execute_detect_faces(session, arguments),
         TOOL_ADJUST_BEAUTY => execute_adjust_beauty(session, arguments),
         TOOL_ADJUST_FACE_SHAPE => execute_adjust_face_shape(session, arguments),
+        TOOL_ADJUST_BODY => execute_adjust_body(session, arguments),
         TOOL_GET_IMAGE_PREVIEW => execute_get_image_preview(session),
         other => error_result(format!("未知工具：{other}")),
     }
@@ -323,10 +331,7 @@ fn execute_crop(session: &SharedSession, arguments: &Value) -> Value {
     let base = current
         .crop
         .unwrap_or_else(|| Crop::new(0, 0, rotated_width, rotated_height));
-    let (Some(x), Some(y)) = (
-        base.x.checked_add(params.x),
-        base.y.checked_add(params.y),
-    ) else {
+    let (Some(x), Some(y)) = (base.x.checked_add(params.x), base.y.checked_add(params.y)) else {
         return error_result("裁剪失败：裁剪区域超出图像范围");
     };
     let out_of_bounds = params.width == 0
@@ -631,6 +636,29 @@ fn execute_adjust_face_shape(session: &SharedSession, arguments: &Value) -> Valu
     let before = params_json(edit_session.params());
     if let Err(error) = edit_session.set_face_shape(shape) {
         return error_result(format!("脸型调整失败：{error}"));
+    }
+    let after = params_json(edit_session.params());
+    before_after(before, after)
+}
+
+fn execute_adjust_body(session: &SharedSession, arguments: &Value) -> Value {
+    let params: AdjustBodyParams = match parse_params(TOOL_ADJUST_BODY, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let body = BodyShape {
+        slim_body: params.slim_body,
+        slim_waist: params.slim_waist,
+        slim_legs: params.slim_legs,
+        long_legs: params.long_legs,
+    };
+    let before = params_json(edit_session.params());
+    if let Err(error) = edit_session.set_body(body) {
+        return error_result(format!("美体调整失败：{error}"));
     }
     let after = params_json(edit_session.params());
     before_after(before, after)

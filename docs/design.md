@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.9 | 最后更新：2027-01-01
+> 版本：v0.2.10 | 最后更新：2027-01-01
 
 ## 一、总体架构
 
@@ -1096,12 +1096,43 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - 单调性约束（由测试验证）：极端组合 `slim_face = big_eyes = slim_nose = 1`、`chin = ±1` 下，对样例脸按 0.5 步长扫描行/列，`x − D.x` 与 `y − D.y` 严格递增（相邻采样点间隔 > 0.05），且 `|D| ≤ 0.08 · max(w, h)`。
 - 测试契约：`tests/face_shape_engine_test.rs` 的瘦脸阈值由 lead 预改为 `> 0.4`、瘦鼻阈值预改为 `> 0.08`（其余断言不变）；新增 `tests/face_warp_quality_test.rs` 9 个：`face_warp_displacement_is_zero_outside_support`、`face_warp_identity_shape_returns_zero_displacement`、`face_warp_slim_face_leaves_eyes_and_mouth_untouched`、`face_warp_slim_nose_has_no_seam_across_axis`、`face_warp_chin_leaves_mouth_line_untouched`、`face_warp_displacement_is_bounded`、`face_warp_mapping_is_monotone_horizontally`、`face_warp_mapping_is_monotone_vertically`、`face_warp_big_eyes_protects_brow_and_nose_bridge`。
 
+### 3.34 美体塑形（v0.2.10）
+
+- **引擎模块**（新增 `src/engine/body.rs`，纯函数、无 GPUI 依赖；`src/engine/mod.rs` 注册 `pub mod body;` 并 `pub use body::{BodyBounds, BodyShape, apply_body_shape, body_mask_bounds, body_warp_displacement, validate_body_shape};`；常量从 `rustps::engine::body::*` 访问）：
+  - 公开常量：`MAX_BODY_SHAPE: f32 = 1.0`、`SLIM_BODY_AMOUNT: f32 = 0.10`、`SLIM_WAIST_AMOUNT: f32 = 0.12`、`SLIM_LEG_AMOUNT: f32 = 0.10`、`LONG_LEG_AMOUNT: f32 = 0.20`、`TORSO_TOP: f32 = 0.18`、`TORSO_BOTTOM: f32 = 0.52`、`TORSO_RAMP: f32 = 0.08`、`WAIST_START: f32 = 0.30`、`WAIST_PEAK_START: f32 = 0.37`、`WAIST_PEAK_END: f32 = 0.45`、`WAIST_END: f32 = 0.54`、`LEG_START: f32 = 0.54`、`LEG_TOP: f32 = 0.62`、`LEG_BOTTOM: f32 = 0.94`、`LEG_END: f32 = 0.99`、`TORSO_RADIUS: f32 = 0.80`、`WAIST_RADIUS: f32 = 0.70`、`LEG_RADIUS: f32 = 0.60`、`LONG_LEG_HIP: f32 = 0.55`、`LONG_LEG_RAMP: f32 = 0.20`、`PERSON_THRESHOLD: f32 = 0.5`。
+  - `pub struct BodyShape { pub slim_body: f32, pub slim_waist: f32, pub slim_legs: f32, pub long_legs: f32 }`（derive `Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize`，`#[serde(default)]`）；`BodyShape::is_identity(&self) -> bool`；`validate_body_shape(shape: &BodyShape) -> Result<(), String>`（错误文案见 §2.36）。
+  - `pub struct BodyBounds { pub left: f32, pub right: f32, pub top: f32, pub bottom: f32 }`（derive `Debug, Clone, Copy, PartialEq`）；`pub fn body_mask_bounds(mask: &[f32], width: u32, height: u32) -> Option<BodyBounds>`（阈值 `mask[i] >= PERSON_THRESHOLD`，返回首末覆盖像素坐标；长度不符/零尺寸/无覆盖 → `None`）。
+  - 内部辅助：`fn falloff(v: f32) -> f32`、`fn smoothstep(t: f32) -> f32`、`fn band_gate(y: f32, start: f32, end: f32, ramp: f32) -> f32`、`fn peak_gate(y: f32, start: f32, peak_start: f32, peak_end: f32, end: f32) -> f32`、`fn leg_gate(y: f32, height: f32) -> f32`、`fn body_displacement(px: f32, py: f32, shape: &BodyShape, bounds: &BodyBounds, out: &mut [f32; 2])`（`w <= 0 || h <= 0` 时直接返回零位移）。
+  - `pub fn body_warp_displacement(px: f32, py: f32, shape: &BodyShape, bounds: &BodyBounds) -> [f32; 2]`：按 §2.36 公式累加四特征；`apply_body_shape` 逐像素调用它做逆映射（RGBA 四通道双线性、钳制、四舍五入回 u8）。
+- **参数、会话与历史**（`src/engine/session.rs`、`src/engine/history.rs`）：
+  - `EditParams` 追加 `pub body: BodyShape`（`#[serde(default)]`、保持 `Copy`），`Default` 中为 `BodyShape::default()`；`restore_params` 增加 `validate_body_shape(&params.body)?`。
+  - `EditSession::set_body(&mut self, body: BodyShape) -> Result<(), String>`：`validate_body_shape` → 同值 `Ok(())` → `let before = self.params; self.params.body = body; self.record_change(before); Ok(())`。
+  - `render()` 在 `apply_face_shape` 之后、`apply_cutout` 之前：`if !self.params.body.is_identity() { if let Ok(mask) = crate::engine::portrait::person_mask(&rendered.pixels) { rendered.pixels = apply_body_shape(&rendered.pixels, &self.params.body, &mask); } }`（分割失败时跳过不报错）。
+  - `describe_change`：在「脸型」之后、抠图之前追加 `if before.body != after.body { parts.push("美体".to_string()); }`。
+- **MCP**（`src/mcp/tools.rs`、`src/mcp/executor.rs`）：
+  - `pub const TOOL_ADJUST_BODY: &str = "adjust_body";`、`pub const TOOL_NAMES: [&str; 20]`（`TOOL_ADJUST_BODY` 追加末尾）、`AdjustBodyParams { slim_body, slim_waist, slim_legs, long_legs }`（derive `Debug, Clone, Deserialize, JsonSchema`，全必填）、`tool_definitions()` 末尾追加 `adjust_body`（描述含「美体塑形」「瘦身」「瘦腰」「瘦腿」「长腿」「0–1」）。
+  - `execute_tool` 新增 `TOOL_ADJUST_BODY => execute_adjust_body(session, arguments)`；`execute_adjust_body` 参照 `execute_adjust_face_shape`（`parse_params` → `NO_IMAGE_ERROR` → `set_body`，错误前缀「美体调整失败：」→ `before_after`）；`params_json` 增加 `"body": { "slim_body", "slim_waist", "slim_legs", "long_legs" }`。
+- **界面**（`src/ui/control_row.rs`、新增 `src/ui/body_bar.rs`、`src/ui/adjust_bar.rs`、`src/ui/sidebar.rs`、`src/ui/mod.rs`、`src/app.rs`）：
+  - `ValueField` 追加 `BodySlim`、`BodyWaist`、`BodyLegs`、`BodyLongLegs`（`id()`：`body-slim`/`body-waist`/`body-legs`/`body-long-legs`；`label()`：瘦身/瘦腰/瘦腿/长腿；`value_range()`：`(0.0, 1.0, 0.05)`；`ALL` 末尾按此顺序）。
+  - 新增 `src/ui/body_bar.rs`：`pub fn fraction_from_unit(value: f32) -> f32`（`value.clamp(0.0, 1.0)`）、`pub fn unit_from_fraction(fraction: f32) -> f32`（`(fraction.clamp(0.0, 1.0) * 20.0).round() / 20.0`）、`pub fn format_unit(value: f32) -> String`（`format!("{value:.2}")`）、`pub fn render(shape: BodyShape, palette: &'static Theme, row: &RowContext, cx: &mut Context<App>) -> impl IntoElement + use<>`（4 个 `slider_row` + `button_row().child(panel_button("body-reset", "重置", palette, cx, App::reset_body))`）；`src/ui/mod.rs` 注册 `pub mod body_bar;`。
+  - `AdjustTab::Body`：`tab_id` → `"adjust-tab-body"`、`tab_label` → `"美体"`；`render_panel` 分支 `AdjustTab::Body => body_bar::render(params.body, palette, row, cx).into_any_element()`；`PORTRAIT_TABS` 追加 `AdjustTab::Body`（顺序 `Cutout, Beauty, Face, Body`）；`category_for_tab` 把 `AdjustTab::Body` 归 `SidebarCategory::Portrait`。
+  - `App`：`use crate::engine::BodyShape`、`use crate::ui::body_bar`；`field_value` 4 分支读 `params.body.{slim_body,slim_waist,slim_legs,long_legs}`；`value_from_fraction` 4 分支用 `body_bar::unit_from_fraction`；`apply_field` 4 分支 `self.set_body(BodyShape { ..., ..params.body }, cx)`；新增 `pub(crate) fn set_body(&mut self, body: BodyShape, cx: &mut Context<Self>)`（同 `set_face_shape`，错误前缀「美体设置失败：」）与 `pub(crate) fn reset_body(&mut self, cx: &mut Context<Self>)`（同 `reset_face_shape`，状态「已重置美体」）。
+- **测试契约**：既有测试由 lead 预改：`tests/mcp_tools_test.rs`（`EXPECTED_TOOLS: [&str; 20]` 追加 `adjust_body`）、`tests/mcp_preview_test.rs`（两处 19→20）、`tests/mcp_beauty_test.rs`（len 19→20；索引改 `len-1 == adjust_body`、`len-2 == adjust_face_shape`、`len-3 == adjust_beauty`、`len-4 == detect_faces`）、`tests/mcp_erase_test.rs`/`tests/mcp_face_test.rs`/`tests/mcp_face_shape_test.rs`/`tests/mcp_region_test.rs`/`tests/mcp_tone_test.rs`（`len()==19`→20）、`tests/ui_sidebar_test.rs`（Portrait tabs 加 Body、cases 加 `(AdjustTab::Body, SidebarCategory::Portrait)`、`cases.len()` 11→12）、`tests/drafts_test.rs`（完整 `EditParams` 字面量加 `body` 与 `BodyShape` 导入）。新增测试文件与函数名：`tests/body_engine_test.rs` 14 个（`body_default_is_identity`、`body_validate_rejects_non_finite`、`body_validate_rejects_out_of_range`、`body_mask_bounds_finds_person_extent`、`body_mask_bounds_returns_none_for_blank_mask`、`body_warp_displacement_is_zero_outside_support`、`body_warp_slim_body_narrows_torso`、`body_warp_slim_waist_is_local_to_waist`、`body_warp_slim_legs_narrows_legs`、`body_warp_long_legs_stretches_lower_body`、`body_warp_leaves_head_untouched`、`body_warp_displacement_is_bounded`、`body_warp_mapping_is_monotone`、`apply_body_shape_preserves_size_alpha_and_background`）；`tests/session_body_test.rs` 6 个（`session_set_body_validates_params`、`session_set_body_records_history`、`session_set_body_same_value_skips_history`、`session_body_undo_redo_restores_params`、`session_restore_params_rejects_invalid_body`、`describe_change_labels_body`）；`tests/mcp_body_test.rs` 5 个（`mcp_tools_list_contains_adjust_body`、`execute_adjust_body_returns_before_after`、`execute_adjust_body_rejects_invalid_params`、`execute_adjust_body_reads_state`、`execute_adjust_body_requires_open_image`）；`tests/ui_body_bar_test.rs` 4 个（`body_bar_fraction_and_value_roundtrip`、`body_bar_formats_unit_values`、`body_value_fields_defined`、`body_panel_height_matches_rows`）。验收基线 597 → **626 passed**。
+
+
 ### 4.24 草稿与面板位置交互（v0.2.8）
 
 - 主内容行（`flex_row`）：左栏（未收折）→ 预览画布（`flex_1`）→ AI 面板（未收折，380 宽）；切换收折只改变子元素有无，不改变顺序。
 - 标题栏动作组（从左到右）：`titlebar-open` → `titlebar-drafts` → `titlebar-save`（有图时）→ `titlebar-settings`。
 - 草稿面板：全屏遮罩 `drafts-overlay`（点击关闭）居中显示 `drafts-panel`（宽 420、最大高 480）；顶部标题行「草稿」+ `drafts-close`；列表 `drafts-list` 可滚动，每条一行 `drafts-item-{id}`（标题 + 消息数）与右侧 `drafts-item-delete-{id}` 删除按钮；空列表显示「暂无草稿」。
 - 文本框（设置页与对话输入框）：选区高亮可见（accent 25% 不透明度背景），拖选可超出输入框范围（越界按行内最近字符边界钳制），在输入框外松开鼠标也结束拖选。
+
+### 4.25 美体页签交互（v0.2.10）
+
+- 人像分类页签顺序：抠图 → 美颜 → 脸型 → 美体（页签行沿用 `flex_wrap` 换行）。
+- 美体页签单列布局：4 行参数 + 1 行按钮，依次瘦身（`slider-body-slim`/`value-body-slim`）、瘦腰（`slider-body-waist`/`value-body-waist`）、瘦腿（`slider-body-legs`/`value-body-legs`）、长腿（`slider-body-long-legs`/`value-body-long-legs`），最后一行 `body-reset`「重置」；行高 32、行间距 8，内容总高 `panel_height(4) = 4×32 + 3×8 = 152`，宽度 `row_total_width() == PANEL_INNER_WIDTH == 316`。
+- 滑块映射：0–1 线性，步进 0.05，数值文本 `0.00`；拖动/输入与既有 `ValueField` 共享入口（`on_field_slider_mouse_down` → `apply_field` → `App::set_body`）；重置归零并记一条历史，状态提示「已重置美体」。
+
 
 ## 五、技术决策记录
 
@@ -1262,6 +1293,11 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 瘦鼻收缩 | 绕鼻轴水平线性收缩 `−(px − n.x)·A·falloff` | 在 `px = n.x` 处连续，无中缝 |
 | 大眼放大 | 椭圆支撑（rx 0.28d、ry 0.24d）、最大约 1.28 倍 | 只覆盖眼裂，不再波及眉毛和鼻梁 |
 | 下巴伸缩 | 嘴线以下、下巴线为峰值的纵向场 + 横向门 | 嘴部不动，只有下颌被拉长/收短 |
+
+| 美体定位 | 基于人像分割蒙版包围框（阈值 0.5）按身高比例分区（肩 0.18h、腰 0.37–0.45h、髋 0.55h、腿 0.62–0.94h） | 现有人像分割模型已内嵌，无需新增姿态模型或依赖；比例分区对不同身高自适应 |
+| 美体位移场 | 水平特征：横向 falloff + 纵向 smoothstep 门控的向内收缩；长腿：以下摆为锚点的纵向拉伸 `−A·max(0, bottom−py)·g`，包围框外位移为 0 | 全字段有界且逐行逐列单调（不折叠）；脚部锚定不下垂，背景在支撑外不动，不溢出画布 |
+| 美体与脸型/抠图的渲染顺序 | beauty → face_shape → body → cutout | 身体变形不改头部区域；抠图在最终形态上判定背景；人脸检测仍只做一次 |
+| 美体参数上限 | 四个参数 [0,1]、步进 0.05；合成最大位移不超过人物包围框最大边长的 10% | 与既有美颜/脸型参数风格一致；测试以此作为有界性断言上限 |
 
 ## 六、开发约定
 

@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ImageOperation;
 use super::beauty::{SkinBeauty, apply_beauty, validate_beauty};
+use super::body::{BodyShape, apply_body_shape, validate_body_shape};
 use super::crop::{Crop, Rotation, normalize_rotation, rotated_dimensions, validate_crop};
 use super::curve::{Curve, apply_curve, validate_curve};
 use super::cutout::{Cutout, apply_cutout, validate_cutout};
@@ -55,6 +56,8 @@ pub struct EditParams {
     pub beauty: SkinBeauty,
     /// 脸型五官参数，默认全 0（恒等）。
     pub face_shape: FaceShape,
+    /// 美体塑形参数，默认全 0（恒等）。
+    pub body: BodyShape,
 }
 
 impl Default for EditParams {
@@ -75,6 +78,7 @@ impl Default for EditParams {
             regions: [RegionLayer::default(); MAX_REGION_LAYERS],
             beauty: SkinBeauty::default(),
             face_shape: FaceShape::default(),
+            body: BodyShape::default(),
         }
     }
 }
@@ -152,10 +156,7 @@ impl EditSession {
             params.curve.midtones,
             params.curve.highlights,
         )?;
-        validate_detail(
-            params.detail.sharpen_amount,
-            params.detail.denoise_strength,
-        )?;
+        validate_detail(params.detail.sharpen_amount, params.detail.denoise_strength)?;
         validate_cutout(params.cutout.tolerance, params.cutout.feather)?;
         validate_tone(params.tone.shadows, params.tone.highlights)?;
         normalize_rotation(params.rotation_degrees).map_err(|error| error.to_string())?;
@@ -176,6 +177,7 @@ impl EditSession {
         }
         validate_beauty(&params.beauty)?;
         validate_face_shape(&params.face_shape)?;
+        validate_body_shape(&params.body)?;
         if let Some(erase) = params.erase {
             validate_erase_region(erase, width, height)?;
         }
@@ -501,6 +503,18 @@ impl EditSession {
         Ok(())
     }
 
+    /// 设置美体塑形参数：先校验，非法时返回错误且不改状态不记历史；值相同不记历史。
+    pub fn set_body(&mut self, body: BodyShape) -> std::result::Result<(), String> {
+        validate_body_shape(&body)?;
+        if self.params.body == body {
+            return Ok(());
+        }
+        let before = self.params;
+        self.params.body = body;
+        self.record_change(before);
+        Ok(())
+    }
+
     /// 清空全部区域图层；全默认时不记历史。
     pub fn clear_regions(&mut self) {
         if self.params.regions == [RegionLayer::default(); MAX_REGION_LAYERS] {
@@ -557,6 +571,12 @@ impl EditSession {
                     rendered.pixels =
                         apply_face_shape(&rendered.pixels, &self.params.face_shape, &faces);
                 }
+            }
+        }
+        if !self.params.body.is_identity() {
+            // 人像分割失败时跳过塑形，不报错。
+            if let Ok(mask) = crate::engine::portrait::person_mask(&rendered.pixels) {
+                rendered.pixels = apply_body_shape(&rendered.pixels, &self.params.body, &mask);
             }
         }
         if !self.params.cutout.is_identity() {

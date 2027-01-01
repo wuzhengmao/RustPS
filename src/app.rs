@@ -21,9 +21,9 @@ use crate::chat_sessions::{
 };
 use crate::drafts::{self, Draft, DraftStore};
 use crate::engine::{
-    Crop, Curve, Cutout, Detail, EditCheckpoint, EditParams, EditSession, EraseRegion, FaceShape,
-    FilterPreset, ImageDocument, Levels, MAX_REGION_LAYERS, RegionLayer, RegionShape, SkinBeauty,
-    ToneMapping,
+    BodyShape, Crop, Curve, Cutout, Detail, EditCheckpoint, EditParams, EditSession, EraseRegion,
+    FaceShape, FilterPreset, ImageDocument, Levels, MAX_REGION_LAYERS, RegionLayer, RegionShape,
+    SkinBeauty, ToneMapping,
 };
 use crate::llm::{
     ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models, load_memory,
@@ -44,7 +44,7 @@ use crate::ui::sidebar::{self, SidebarCategory};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
 use crate::ui::{
-    adjust_bar, beauty_bar, curve_bar, cutout_bar, detail_bar, drafts_ui, face_shape_bar,
+    adjust_bar, beauty_bar, body_bar, curve_bar, cutout_bar, detail_bar, drafts_ui, face_shape_bar,
     levels_bar, preview, region_bar, status_bar, title_bar, tone_bar, toolbar, white_balance_bar,
 };
 
@@ -1524,12 +1524,7 @@ impl App {
     }
 
     /// 打开草稿：恢复图片、参数与原对话，并绑定当前草稿 id。
-    pub(crate) fn open_draft(
-        &mut self,
-        id: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn open_draft(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(draft) = self.draft_store.get(id).cloned() else {
             self.status_message = Some("打开草稿失败：草稿不存在".to_string());
             cx.notify();
@@ -2119,6 +2114,10 @@ impl App {
             ValueField::FaceEyes => params.face_shape.big_eyes,
             ValueField::FaceNose => params.face_shape.slim_nose,
             ValueField::FaceChin => params.face_shape.chin,
+            ValueField::BodySlim => params.body.slim_body,
+            ValueField::BodyWaist => params.body.slim_waist,
+            ValueField::BodyLegs => params.body.slim_legs,
+            ValueField::BodyLongLegs => params.body.long_legs,
         }
     }
 
@@ -2151,6 +2150,10 @@ impl App {
                 face_shape_bar::unit_from_fraction(fraction)
             }
             ValueField::FaceChin => face_shape_bar::chin_from_fraction(fraction),
+            ValueField::BodySlim
+            | ValueField::BodyWaist
+            | ValueField::BodyLegs
+            | ValueField::BodyLongLegs => body_bar::unit_from_fraction(fraction),
         }
     }
 
@@ -2315,6 +2318,34 @@ impl App {
                 FaceShape {
                     chin: value,
                     ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::BodySlim => self.set_body(
+                BodyShape {
+                    slim_body: value,
+                    ..params.body
+                },
+                cx,
+            ),
+            ValueField::BodyWaist => self.set_body(
+                BodyShape {
+                    slim_waist: value,
+                    ..params.body
+                },
+                cx,
+            ),
+            ValueField::BodyLegs => self.set_body(
+                BodyShape {
+                    slim_legs: value,
+                    ..params.body
+                },
+                cx,
+            ),
+            ValueField::BodyLongLegs => self.set_body(
+                BodyShape {
+                    long_legs: value,
+                    ..params.body
                 },
                 cx,
             ),
@@ -3018,6 +3049,74 @@ impl App {
             }
             Ok(None) => {
                 self.status_message = Some("已重置脸型".to_string());
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 把美体参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
+    pub(crate) fn set_body(&mut self, body: BodyShape, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if session.params().body == body {
+                return;
+            }
+            match session.set_body(body) {
+                Ok(()) => Ok(session.render()),
+                Err(error) => Err(format!("美体设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 重置美体参数为默认值并刷新预览；无变化时也刷新界面。
+    pub(crate) fn reset_body(&mut self, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<Option<ImageDocument>, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let changed = session.params().body != BodyShape::default();
+            match session.set_body(BodyShape::default()) {
+                Ok(()) if changed => Ok(Some(session.render())),
+                Ok(()) => Ok(None),
+                Err(error) => Err(format!("美体设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(Some(rendered)) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
+                self.status_message = Some("已重置美体".to_string());
+                cx.notify();
+            }
+            Ok(None) => {
+                self.status_message = Some("已重置美体".to_string());
                 cx.notify();
             }
             Err(message) => {

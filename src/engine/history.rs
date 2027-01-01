@@ -66,6 +66,9 @@ pub fn describe_change(before: &EditParams, after: &EditParams) -> String {
     if before.face_shape != after.face_shape {
         parts.push("脸型".to_string());
     }
+    if before.body != after.body {
+        parts.push("美体".to_string());
+    }
     if before.cutout != after.cutout {
         if after.cutout.enabled {
             parts.push("抠图".to_string());
@@ -152,8 +155,7 @@ impl EditHistory {
 
     /// 导出「从旧到新」的历史状态序列：undo_stack + current + redo_stack 逆序。
     pub fn entries(&self, current: EditParams) -> Vec<HistoryEntry> {
-        let mut states =
-            Vec::with_capacity(self.undo_stack.len() + 1 + self.redo_stack.len());
+        let mut states = Vec::with_capacity(self.undo_stack.len() + 1 + self.redo_stack.len());
         states.extend_from_slice(&self.undo_stack);
         states.push(current);
         states.extend(self.redo_stack.iter().rev().copied());

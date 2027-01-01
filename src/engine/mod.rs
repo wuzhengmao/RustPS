@@ -1,6 +1,7 @@
 //! Image editing engine: pure operations on an [`ImageDocument`].
 
 pub mod beauty;
+pub mod body;
 pub mod crop;
 pub mod curve;
 pub mod cutout;
@@ -20,15 +21,17 @@ pub mod tone;
 pub mod white_balance;
 
 pub use beauty::{SkinBeauty, apply_beauty, validate_beauty};
+pub use body::{
+    BodyBounds, BodyShape, apply_body_shape, body_mask_bounds, body_warp_displacement,
+    validate_body_shape,
+};
 pub use crop::{Crop, Rotation};
 pub use curve::{Curve, apply_curve, build_curve_lut, validate_curve};
 pub use cutout::{
     Cutout, DEFAULT_TOLERANCE, MAX_FEATHER, MAX_TOLERANCE, apply_cutout, background_mask,
     border_reference_color, feather_alpha, validate_cutout,
 };
-pub use detail::{
-    Detail, MAX_DENOISE_STRENGTH, MAX_SHARPEN_AMOUNT, apply_detail, validate_detail,
-};
+pub use detail::{Detail, MAX_DENOISE_STRENGTH, MAX_SHARPEN_AMOUNT, apply_detail, validate_detail};
 pub use erase::{EraseRegion, erase_region, validate_erase_region};
 pub use exposure::Exposure;
 pub use face::{
@@ -44,8 +47,8 @@ pub use portrait::{person_mask, person_mask_coverage, skin_mask, upsample_mask};
 pub use region::{
     MAX_REGION_FEATHER, MAX_REGION_LAYERS, REGION_EXPOSURE_MAX, REGION_EXPOSURE_MIN,
     REGION_TEMPERATURE_MAX_K, REGION_TEMPERATURE_MIN_K, REGION_TEMPERATURE_NEUTRAL_K,
-    REGION_TINT_MAX, REGION_TINT_MIN, RegionLayer, RegionShape, apply_region_layers,
-    region_alpha, validate_region_layer,
+    REGION_TINT_MAX, REGION_TINT_MIN, RegionLayer, RegionShape, apply_region_layers, region_alpha,
+    validate_region_layer,
 };
 pub use session::{EditCheckpoint, EditParams, EditSession};
 pub use tone::{TONE_MAX, TONE_MIN, TONE_STEP, ToneMapping, apply_tone_mapping, validate_tone};
