@@ -15,6 +15,7 @@ use gpui::{
     Subscription, WeakEntity, Window, actions, div, px,
 };
 
+use crate::batch::{self, BatchReport, BatchSource};
 use crate::chat_sessions::{
     self, ChatSessions, chat_messages_from_session, llm_history_from_session,
     session_messages_from_chat,
@@ -44,9 +45,9 @@ use crate::ui::sidebar::{self, SidebarCategory};
 use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
 use crate::ui::{
-    adjust_bar, background_blur_bar, beauty_bar, body_bar, curve_bar, cutout_bar, detail_bar,
-    drafts_ui, face_shape_bar, levels_bar, makeup_bar, preview, region_bar, status_bar, title_bar,
-    tone_bar, toolbar, white_balance_bar,
+    adjust_bar, background_blur_bar, batch_ui, beauty_bar, body_bar, curve_bar, cutout_bar,
+    detail_bar, drafts_ui, face_shape_bar, levels_bar, makeup_bar, preview, region_bar, status_bar,
+    title_bar, tone_bar, toolbar, white_balance_bar,
 };
 
 actions!(
@@ -78,6 +79,12 @@ enum ChatStreamEvent {
     Delta(String),
     Reasoning(String),
     Done(std::result::Result<(String, Vec<ExecutedStep>), String>),
+}
+
+/// 后台批量处理任务发回界面线程的事件。
+enum BatchEvent {
+    Progress(usize, usize),
+    Done(BatchReport),
 }
 
 /// Root application view: owns the image state, shared edit session and chat state.
@@ -174,6 +181,24 @@ pub struct App {
     pub drafts_open: bool,
     /// 上次自动保存的（参数, 消息数）快照。
     draft_snapshot: Option<(EditParams, usize)>,
+    /// 批量对话框是否打开。
+    pub batch_open: bool,
+    /// 批量处理的输入目录。
+    pub batch_input_dir: Option<PathBuf>,
+    /// 批量处理的输出目录。
+    pub batch_output_dir: Option<PathBuf>,
+    /// 批量参数来源（当前编辑参数或内置配方）。
+    pub batch_source: BatchSource,
+    /// 批量文件名后缀输入框。
+    pub batch_suffix_input: Entity<TextInput>,
+    /// 批量处理是否正在运行。
+    pub batch_running: bool,
+    /// 批量处理进度（已完成张数, 总张数）。
+    pub batch_progress: (usize, usize),
+    /// 最近一次批量处理结果。
+    pub batch_report: Option<BatchReport>,
+    /// 批量处理取消标志（后台任务轮询，界面线程置位）。
+    batch_cancel_flag: Arc<AtomicBool>,
     sidebar_category: SidebarCategory,
     titlebar_drag_origin: Option<Point<Pixels>>,
     _appearance_subscription: Option<Subscription>,
@@ -375,6 +400,18 @@ impl App {
             app_weak,
         );
 
+        let batch_suffix_input = cx.new(|cx| {
+            let mut input = TextInput::new(
+                cx,
+                batch_ui::BATCH_SUFFIX_INPUT_ID,
+                batch_ui::BATCH_SUFFIX_PLACEHOLDER,
+                |_window, _cx| {},
+            );
+            input.set_value(batch::DEFAULT_SUFFIX, cx);
+            input.set_palette(palette, cx);
+            input
+        });
+
         Self {
             image,
             session,
@@ -439,6 +476,15 @@ impl App {
             active_draft_id: None,
             drafts_open: false,
             draft_snapshot: None,
+            batch_open: false,
+            batch_input_dir: None,
+            batch_output_dir: None,
+            batch_source: BatchSource::Current,
+            batch_suffix_input,
+            batch_running: false,
+            batch_progress: (0, 0),
+            batch_report: None,
+            batch_cancel_flag: Arc::new(AtomicBool::new(false)),
             sidebar_category: SidebarCategory::Basic,
             titlebar_drag_origin: None,
             _appearance_subscription: None,
@@ -487,10 +533,13 @@ impl App {
             .update(cx, |input, cx| input.set_palette(palette, cx));
         self.ai_max_requests_input
             .update(cx, |input, cx| input.set_palette(palette, cx));
+        self.batch_suffix_input
+            .update(cx, |input, cx| input.set_palette(palette, cx));
     }
 
     pub(crate) fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.settings_open = true;
+        self.batch_open = false;
         self.reload_ai_inputs(cx);
         self.ai_save_status = None;
         self.ai_models.clear();
@@ -851,6 +900,7 @@ impl App {
             &self.ai_api_key_input,
             &self.ai_memory_input,
             &self.ai_max_requests_input,
+            &self.batch_suffix_input,
         ]
         .into_iter()
         .any(|input| input.read(cx).handle() == focused)
@@ -1312,6 +1362,225 @@ impl App {
         self.drafts_open = !self.drafts_open;
         self.model_menu_open = false;
         cx.notify();
+    }
+
+    /// 切换批量处理对话框的显示状态（运行中忽略）。
+    pub(crate) fn toggle_batch(&mut self, cx: &mut Context<Self>) {
+        if self.batch_running {
+            return;
+        }
+        if self.batch_open {
+            self.close_batch(cx);
+            return;
+        }
+        self.batch_open = true;
+        self.settings_open = false;
+        self.drafts_open = false;
+        self.model_menu_open = false;
+        cx.notify();
+    }
+
+    /// 关闭批量处理对话框（运行中忽略）。
+    pub(crate) fn close_batch(&mut self, cx: &mut Context<Self>) {
+        if self.batch_running || !self.batch_open {
+            return;
+        }
+        self.batch_open = false;
+        cx.notify();
+    }
+
+    /// 选择批量处理的输入目录；输出目录未选择时默认设为 `<输入目录>/edited`。
+    pub(crate) fn pick_batch_input_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.batch_running {
+            return;
+        }
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择输入目录".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match prompt.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Ok(None)) | Err(_) => None,
+                Ok(Err(error)) => {
+                    let message = format!("选择输入目录失败：{error:#}");
+                    this.update_in(cx, |app, _window, cx| {
+                        app.status_message = Some(message);
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            let Some(path) = path else { return };
+            this.update_in(cx, |app, _window, cx| {
+                if app.batch_output_dir.is_none() {
+                    app.batch_output_dir = Some(path.join("edited"));
+                }
+                app.batch_input_dir = Some(path);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 选择批量处理的输出目录。
+    pub(crate) fn pick_batch_output_dir(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.batch_running {
+            return;
+        }
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择输出目录".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match prompt.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Ok(None)) | Err(_) => None,
+                Ok(Err(error)) => {
+                    let message = format!("选择输出目录失败：{error:#}");
+                    this.update_in(cx, |app, _window, cx| {
+                        app.status_message = Some(message);
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+            };
+            let Some(path) = path else { return };
+            this.update_in(cx, |app, _window, cx| {
+                app.batch_output_dir = Some(path);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// 切换批量处理的参数来源（运行中忽略）。
+    pub(crate) fn set_batch_source(&mut self, source: BatchSource, cx: &mut Context<Self>) {
+        if self.batch_running || self.batch_source == source {
+            return;
+        }
+        self.batch_source = source;
+        cx.notify();
+    }
+
+    /// 开始批量处理：校验目录与参数来源后在后台逐张执行。
+    pub(crate) fn start_batch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.batch_running {
+            return;
+        }
+        let Some(input_dir) = self.batch_input_dir.clone() else {
+            self.status_message = Some("请先选择输入目录".to_string());
+            cx.notify();
+            return;
+        };
+        let inputs = batch::collect_batch_inputs(&input_dir);
+        if inputs.is_empty() {
+            self.status_message = Some("输入目录中没有可处理的图片".to_string());
+            cx.notify();
+            return;
+        }
+        let Some(output_dir) = self.batch_output_dir.clone() else {
+            self.status_message = Some("请先选择输出目录".to_string());
+            cx.notify();
+            return;
+        };
+        let current_params = if self.batch_source == BatchSource::Current {
+            match self.session_params() {
+                Some(params) => params,
+                None => {
+                    self.status_message =
+                        Some("当前没有打开的图片，无法使用当前编辑参数".to_string());
+                    cx.notify();
+                    return;
+                }
+            }
+        } else {
+            EditParams::default()
+        };
+        let params = self.batch_source.params(current_params);
+        let suffix = batch::normalize_suffix(self.batch_suffix_input.read(cx).value());
+        self.batch_running = true;
+        self.batch_progress = (0, inputs.len());
+        self.batch_report = None;
+        self.batch_cancel_flag.store(false, Ordering::SeqCst);
+        self.batch_suffix_input
+            .update(cx, |input, cx| input.set_disabled(true, cx));
+        cx.notify();
+
+        let cancel = Arc::clone(&self.batch_cancel_flag);
+        let (tx, rx) = channel::<BatchEvent>();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .spawn(async move {
+                    let progress_tx = tx.clone();
+                    let report = batch::run_batch(
+                        &inputs,
+                        &output_dir,
+                        &suffix,
+                        &params,
+                        move |done, total| {
+                            let _ = progress_tx.send(BatchEvent::Progress(done, total));
+                        },
+                        || cancel.load(Ordering::SeqCst),
+                    );
+                    let _ = tx.send(BatchEvent::Done(report));
+                })
+                .detach();
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(50))
+                    .await;
+                while let Ok(event) = rx.try_recv() {
+                    match event {
+                        BatchEvent::Progress(done, total) => {
+                            if this
+                                .update_in(cx, |app, _window, cx| {
+                                    app.batch_progress = (done, total);
+                                    cx.notify();
+                                })
+                                .is_err()
+                            {
+                                return;
+                            }
+                        }
+                        BatchEvent::Done(report) => {
+                            let _ = this.update_in(cx, |app, _window, cx| {
+                                app.finish_batch(report, cx);
+                            });
+                            return;
+                        }
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// 批量处理完成后的收尾：复位状态、写入结果与状态栏汇总。
+    pub(crate) fn finish_batch(&mut self, report: BatchReport, cx: &mut Context<Self>) {
+        self.batch_running = false;
+        self.batch_progress = (report.items.len(), report.total);
+        self.status_message = Some(batch_ui::report_text(&report));
+        self.batch_report = Some(report);
+        self.batch_suffix_input
+            .update(cx, |input, cx| input.set_disabled(false, cx));
+        cx.notify();
+    }
+
+    /// 请求取消批量处理；后台在下一张图片开始前停止。
+    pub(crate) fn cancel_batch(&mut self, cx: &mut Context<Self>) {
+        if self.batch_running {
+            self.batch_cancel_flag.store(true, Ordering::SeqCst);
+            cx.notify();
+        }
     }
 
     /// 把当前面板消息写回当前键对应的会话（消息为空且尚无会话记录时不创建空会话）。
@@ -3902,6 +4171,9 @@ impl App {
             self.settings_open = false;
             cx.stop_propagation();
             cx.notify();
+        } else if self.batch_open {
+            cx.stop_propagation();
+            self.close_batch(cx);
         } else if self.crop_mode {
             cx.stop_propagation();
             self.cancel_crop(cx);
@@ -4284,6 +4556,19 @@ impl Render for App {
         }
         if self.drafts_open {
             root = root.child(drafts_ui::render(&self.draft_store, palette, cx));
+        }
+        if self.batch_open {
+            root = root.child(batch_ui::render(
+                self.batch_input_dir.as_deref(),
+                self.batch_output_dir.as_deref(),
+                self.batch_source,
+                &self.batch_suffix_input,
+                self.batch_running,
+                self.batch_progress,
+                self.batch_report.as_ref(),
+                palette,
+                cx,
+            ));
         }
         root
     }

@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.13 | 状态：MVP 定义 | 最后更新：2027-01-01
+> 版本：v0.2.14 | 状态：MVP 定义 | 最后更新：2027-01-01
 
 ## 一、产品定位
 
@@ -1143,6 +1143,67 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 **不变项**：缩放范围 `[0.01, 32]`、滚轮缩放（以鼠标为锚点）与拖拽平移行为不变；`PreviewState` 原有公开方法签名不变；状态栏高度 24；不新增依赖、不新增 MCP 工具（仍 23 个）、不新增引擎参数与历史标签。
 
+### 2.40 批量处理（v0.2.14）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-BATCH-01 | 批量套用编辑参数 | 把一个目录里的受支持图片依次套用同一套编辑参数，渲染后保存到输出目录 | P0 |
+| F-BATCH-02 | 参数来源 | 参数来源可选「当前编辑参数」或 5 个内置配方之一 | P0 |
+| F-BATCH-03 | 批量对话框 | 标题栏「批量处理」入口；选择输入/输出目录、文件名后缀、进度显示、取消、结果汇总与失败明细 | P1 |
+
+**批量引擎（`src/batch.rs`，纯函数、无 GPUI 依赖）**
+
+- 常量：`DEFAULT_SUFFIX: &str = "_edited"`、`MAX_SUFFIX_CHARS: usize = 32`。
+- `pub enum BatchSource { Current, Recipe(RecipeId) }`（derive `Debug, Clone, Copy, PartialEq, Eq`）：
+  - `pub fn id(self) -> String`：`Current` → `"current"`，`Recipe(id)` → `"recipe-{id.id()}"`（如 `recipe-natural`）；
+  - `pub fn label(self) -> String`：`Current` → `"当前编辑参数"`，`Recipe(id)` → `format!("配方：{}", id.label())`；
+  - `pub fn params(self, current: EditParams) -> EditParams`：`Current` 返回 `current`；`Recipe(id)` 返回该配方五项人像参数（`beauty`/`face_shape`/`body`/`makeup`/`background_blur`）加 `..EditParams::default()`。
+- `pub fn normalize_suffix(input: &str) -> String`：去首尾空白；控制字符与 `/ \ : * ? " < > |` 替换为 `_`；去尾部 `.` 与空格；截断到 32 个字符；结果为空时回落 `DEFAULT_SUFFIX`。
+- `pub fn output_file_name(input: &Path, suffix: &str) -> String`：`{stem}{规范化后缀}.{ext}`；无扩展名用 `png`；取不到文件名主干用 `image`；后缀一律经 `normalize_suffix`。
+- `pub fn collect_batch_inputs(dir: &Path) -> Vec<PathBuf>`：非递归读取 `dir`；只保留普通文件且 `crate::app::is_image_path` 为真的路径；按文件名（小写）升序排序；目录不存在或不可读返回空列表。
+- `pub struct BatchItemResult { pub input: PathBuf, pub output: Option<PathBuf>, pub ok: bool, pub error: Option<String> }`（derive `Debug, Clone, PartialEq`）。
+- `pub struct BatchReport { pub total: usize, pub items: Vec<BatchItemResult>, pub canceled: bool, pub error: Option<String> }`（derive `Debug, Clone, PartialEq, Default`），方法 `pub fn succeeded(&self) -> usize`（`items` 中 `ok` 的数量）、`pub fn failed(&self) -> usize`（`!ok` 的数量）。
+- `pub fn run_batch<F, C>(inputs: &[PathBuf], output_dir: &Path, suffix: &str, params: &EditParams, on_progress: F, should_cancel: C) -> BatchReport`，`F: FnMut(usize, usize)`、`C: Fn() -> bool`：
+  - `report.total = inputs.len()`；
+  - 先 `fs::create_dir_all(output_dir)`，失败时 `report.error = Some(format!("无法创建输出目录：{error}"))` 并直接返回（`items` 为空）；
+  - 每张开始前检查 `should_cancel()`，为真则 `report.canceled = true` 并中断循环；
+  - 逐张处理：`ImageDocument::open(input)`（失败文案 `打开失败：{error}`）→ `EditSession::new(document)` → `session.restore_params(*params)`（失败文案 `参数不适用：{error}`）→ `let rendered = session.render()` → `save_rgba(&rendered.pixels, &output)`（错误原样透传）；
+  - 成功项 `ok = true`、`output = Some(输出路径)`、`error = None`；失败项 `ok = false`、`output = None`、`error = Some(...)`；
+  - 每处理完一张调用 `on_progress(已完成张数, inputs.len())`；
+  - 取消后剩余图片不再处理；`report.items.len()` 反映实际处理张数。
+- 本版不新增 MCP 工具；不改动 `EditSession`、`EditParams` 与引擎算法。
+
+**批量对话框（`src/ui/batch_ui.rs` + `src/app.rs` + `src/ui/title_bar.rs`）**
+
+- 标题栏新增图标按钮 `titlebar-batch`（tooltip「批量处理」，位于 `titlebar-drafts` 之后、保存按钮之前），点击切换批量对话框。
+- `src/ui/batch_ui.rs` 公开常量：`BATCH_DIALOG_WIDTH: f32 = 520.0`、`BATCH_DIALOG_MAX_HEIGHT: f32 = 560.0`、`BATCH_SUFFIX_PLACEHOLDER: &str = "_edited"`；id 常量 `BATCH_OVERLAY_ID = "batch-overlay"`、`BATCH_DIALOG_ID = "batch-dialog"`、`BATCH_INPUT_DIR_ID = "batch-input-dir"`、`BATCH_PICK_INPUT_ID = "batch-pick-input"`、`BATCH_OUTPUT_DIR_ID = "batch-output-dir"`、`BATCH_PICK_OUTPUT_ID = "batch-pick-output"`、`BATCH_SUFFIX_INPUT_ID = "batch-suffix-input"`、`BATCH_START_ID = "batch-start"`、`BATCH_CANCEL_ID = "batch-cancel"`、`BATCH_CLOSE_ID = "batch-close"`、`BATCH_PROGRESS_ID = "batch-progress"`、`BATCH_RESULT_ID = "batch-result"`。
+- 公开纯函数：
+  - `pub fn source_button_id(source: BatchSource) -> String`：`format!("batch-source-{}", source.id())`；
+  - `pub fn progress_text(done: usize, total: usize) -> String`：`format!("已处理 {done} / {total}")`；
+  - `pub fn report_text(report: &BatchReport) -> String`：`error` 为 `Some` 时原样返回；`canceled` 时 `已取消：成功 {s} 张，失败 {f} 张`；否则 `完成：成功 {s} 张，失败 {f} 张`；
+  - `pub fn dir_text(dir: Option<&Path>) -> String`：`None` → `"未选择"`；`Some` → 路径显示（`to_string_lossy`）。
+- `pub fn render(input_dir: Option<&Path>, output_dir: Option<&Path>, source: BatchSource, suffix_input: &Entity<TextInput>, running: bool, progress: (usize, usize), report: Option<&BatchReport>, palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement + use<>`：
+  - 遮罩 `batch-overlay`（全窗口、`occlude`、点击关闭，处理中不关闭）；对话框 `batch-dialog`（宽 520、最大高 560、`panel` 背景、`border_1`、`rounded_lg`、纵向排列，点击不穿透）；
+  - 标题行「批量处理」+ 关闭按钮 `batch-close`；
+  - 「输入目录」：路径文本 `batch-input-dir`（`dir_text`）+ 按钮 `batch-pick-input`「选择…」；
+  - 「输出目录」：路径文本 `batch-output-dir` + 按钮 `batch-pick-output`；
+  - 「参数来源」：按钮 `batch-source-current`「当前编辑参数」与 5 个配方按钮（`source_button_id`），选中态文字 `accent` 且背景 `accent` 18% 不透明度；
+  - 「文件名后缀」：输入框 `batch-suffix-input`（`suffix_input` 实体）+ 说明「输出文件名 = 原文件名 + 后缀，例如 IMG_0001_edited.jpg」；
+  - 运行中显示进度 `batch-progress`（`progress_text`）与「取消」按钮 `batch-cancel`；否则显示「开始处理」按钮 `batch-start`，以及有结果时的 `batch-result`（`report_text`）与失败明细（最多 3 条 `文件名：错误`，`text_xs`）。
+- `App` 新增字段：`batch_open: bool`、`batch_input_dir: Option<PathBuf>`、`batch_output_dir: Option<PathBuf>`、`batch_source: BatchSource`、`batch_suffix_input: Entity<TextInput>`（id `batch-suffix-input`，初始值 `"_edited"`）、`batch_running: bool`、`batch_progress: (usize, usize)`、`batch_report: Option<BatchReport>`、`batch_cancel_flag: Arc<AtomicBool>`。
+- `App` 新增方法：`toggle_batch`、`close_batch`、`pick_batch_input_dir`、`pick_batch_output_dir`、`set_batch_source`、`start_batch`、`finish_batch`、`cancel_batch`。
+- 输入目录选定后，若输出目录尚未选择，默认设为 `<输入目录>/edited`。
+- `start_batch` 前置校验与状态栏提示：「请先选择输入目录」「输入目录中没有可处理的图片」「请先选择输出目录」「当前没有打开的图片，无法使用当前编辑参数」。
+- 后台执行：`cx.spawn_in` 中 `background_executor().spawn` 运行 `run_batch`，通过 channel 回传 `Progress(done, total)` 与 `Done(report)`；前台每 50ms 轮询并更新进度；完成时 `batch_running = false`、`batch_report = Some(report)`、状态栏显示 `report_text`。
+- 取消：点击「取消」置 `batch_cancel_flag`，后台在下一张图片开始前停止，结束后报告 `canceled = true` 并显示「已取消：…」。
+- 打开设置时关闭批量面板；打开批量面板时关闭设置、草稿与模型菜单；Escape 关闭批量面板（处理中忽略）。
+
+**测试契约**
+
+- 新增 `tests/batch_test.rs` 10 个：`batch_normalize_suffix_handles_empty_and_invalid`、`batch_output_file_name_preserves_extension`、`batch_collect_inputs_filters_and_sorts`、`batch_collect_inputs_missing_dir_is_empty`、`batch_run_applies_params_to_all_images`、`batch_run_collects_item_errors`、`batch_run_reports_invalid_params_per_item`、`batch_run_stops_when_canceled`、`batch_run_output_dir_creation_failure_reports_error`、`batch_source_resolves_current_and_recipe_params`。
+- 新增 `tests/ui_batch_test.rs` 6 个：`batch_ui_ids_match_design`、`batch_progress_text_formats_counts`、`batch_report_text_formats_summary`、`batch_dir_text_shows_path_or_placeholder`、`batch_dialog_constants_match_design`、`batch_suffix_placeholder_matches_default`。
+- 既有测试零改动；测试基线 706 → 722。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -1247,5 +1308,6 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.11 | 妆容与立体、背景虚化（口红/腮红/眼影/修容/高光、妆容页签、背景虚化与虚化页签、adjust_makeup 与 adjust_background_blur 工具） | 已完成 |
 | v0.2.12 | 美颜配方与一键套用（5 个内置配方一键设置美颜/脸型/美体/妆容/背景虚化、配方页签与重置人像、apply_recipe 工具） | 已完成 |
 | v0.2.13 | 预览体验打磨（状态栏中文化、缩放控件与快捷键、原图对比、拖放打开图片） | 已完成 |
-| v0.3.0 | 批量操作与收尾打磨 | |
+| v0.2.14 | 批量处理（目录批量套用编辑参数或配方、批量对话框、进度与取消） | 已完成 |
+| v0.3.0 | 收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

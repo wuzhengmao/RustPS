@@ -1,4 +1,5 @@
 pub mod app;
+pub mod batch;
 pub mod chat_sessions;
 pub mod drafts;
 pub mod engine;

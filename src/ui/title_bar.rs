@@ -20,6 +20,8 @@ const ICON_SAVE: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" h
 
 const ICON_DRAFTS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M3 2.2h7.4l2.6 2.6v9h-10z" fill="none" stroke="#000" stroke-width="1.3" stroke-linejoin="round"/><path d="M5 7h6M5 9.4h6M5 11.8h4" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"/></svg>"##;
 
+const ICON_BATCH: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><rect x="1.8" y="4.4" width="9.4" height="9.4" rx="1.1" fill="none" stroke="#000" stroke-width="1.3"/><path d="M4.8 4.4V3.2a1 1 0 0 1 1-1h7.4a1 1 0 0 1 1 1v7.4a1 1 0 0 1-1 1h-1.2" fill="none" stroke="#000" stroke-width="1.3" stroke-linejoin="round"/><path d="M3.8 11.6l2.1-2.4 1.8 1.8 1.5-1.5 1.1 1.2" fill="none" stroke="#000" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
+
 const ICON_SETTINGS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M1.8 4h12.4M1.8 8h12.4M1.8 12h12.4" fill="none" stroke="#000" stroke-width="1.3" stroke-linecap="round"/><circle cx="5" cy="4" r="1.9" fill="none" stroke="#000" stroke-width="1.3"/><circle cx="10.5" cy="8" r="1.9" fill="none" stroke="#000" stroke-width="1.3"/><circle cx="6.5" cy="12" r="1.9" fill="none" stroke="#000" stroke-width="1.3"/></svg>"##;
 
 const ICON_UNDO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><path d="M5.4 3.4L2.4 6.4l3 3" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M2.8 6.4h5.6a4 4 0 0 1 4 4v1.4" fill="none" stroke="#000" stroke-width="1.4" stroke-linecap="round"/></svg>"##;
@@ -225,6 +227,15 @@ pub fn render(
             true,
             cx,
             |this, _window, cx| this.toggle_drafts(cx),
+        ))
+        .child(icon_button(
+            "titlebar-batch",
+            ICON_BATCH,
+            &tooltip_text("批量处理", None),
+            palette,
+            true,
+            cx,
+            |this, _window, cx| this.toggle_batch(cx),
         ));
     if has_image {
         actions = actions.child(icon_button(

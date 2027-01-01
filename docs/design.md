@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.13 | 最后更新：2027-01-01
+> 版本：v0.2.14 | 最后更新：2027-01-01
 
 ## 一、总体架构
 
@@ -1231,6 +1231,39 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - 拖放：文件拖入窗口即打开首个受支持的图片（白名单 `png/jpg/jpeg/bmp/gif/hdr/ico/pnm/qoi/tif/tiff/webp`），不支持时状态栏提示「拖入的文件不是支持的图片格式」。
 - 打开失败文案：文件对话框失败「打开文件对话框失败：{error:#}」；打开图片失败「打开图片失败：{error:#}」。
 
+### 3.39 批量处理（v0.2.14）
+
+- **新增模块 `src/batch.rs`**（在 `src/lib.rs` 注册 `pub mod batch;`），纯函数、不依赖 GPUI：
+  - 常量 `DEFAULT_SUFFIX: &str = "_edited"`、`MAX_SUFFIX_CHARS: usize = 32`。
+  - `pub enum BatchSource { Current, Recipe(RecipeId) }`（`Debug, Clone, Copy, PartialEq, Eq`）：`id(self) -> String`（`"current"` / `format!("recipe-{}", id.id())`）、`label(self) -> String`（`"当前编辑参数"` / `format!("配方：{}", id.label())`）、`params(self, current: EditParams) -> EditParams`（`Current` 原样返回；`Recipe` 取五项人像参数 + `..EditParams::default()`）。
+  - `pub fn normalize_suffix(input: &str) -> String`：trim → 控制字符与 `/ \ : * ? " < > |` 换 `_` → 去尾部 `.` 与空格 → 截断 32 字符 → 空串回落 `DEFAULT_SUFFIX`。
+  - `pub fn output_file_name(input: &Path, suffix: &str) -> String`：`file_stem` 缺失用 `"image"`、`extension` 缺失用 `"png"`，输出 `{stem}{normalize_suffix(suffix)}.{ext}`。
+  - `pub fn collect_batch_inputs(dir: &Path) -> Vec<PathBuf>`：`fs::read_dir`（失败返回空）→ 过滤 `is_file()` 且 `crate::app::is_image_path` → 按文件名小写升序。
+  - `pub struct BatchItemResult { input: PathBuf, output: Option<PathBuf>, ok: bool, error: Option<String> }`；`pub struct BatchReport { total: usize, items: Vec<BatchItemResult>, canceled: bool, error: Option<String> }`（`Default`）+ `succeeded()`/`failed()`。
+  - `pub fn run_batch<F: FnMut(usize, usize), C: Fn() -> bool>(inputs: &[PathBuf], output_dir: &Path, suffix: &str, params: &EditParams, on_progress: F, should_cancel: C) -> BatchReport`：先建输出目录（失败 `error = Some("无法创建输出目录：{error}")` 并返回）；循环前查 `should_cancel()` → `canceled = true` 退出；每张 `ImageDocument::open`（错「打开失败：{error}」）→ `EditSession::new` → `restore_params(*params)`（错「参数不适用：{error}」）→ `render()` → `save_rgba`；成功 `output = Some(path)`、失败 `output = None` 并记录 `error`；每张后 `on_progress(done, total)`。
+- **界面（`src/ui/batch_ui.rs`，在 `src/ui/mod.rs` 注册 `pub mod batch_ui;`）**：
+  - 常量 `BATCH_DIALOG_WIDTH: f32 = 520.0`、`BATCH_DIALOG_MAX_HEIGHT: f32 = 560.0`、`BATCH_SUFFIX_PLACEHOLDER: &str = "_edited"`、`BATCH_OVERLAY_ID`、`BATCH_DIALOG_ID`、`BATCH_INPUT_DIR_ID`、`BATCH_PICK_INPUT_ID`、`BATCH_OUTPUT_DIR_ID`、`BATCH_PICK_OUTPUT_ID`、`BATCH_SUFFIX_INPUT_ID`、`BATCH_START_ID`、`BATCH_CANCEL_ID`、`BATCH_CLOSE_ID`、`BATCH_PROGRESS_ID`、`BATCH_RESULT_ID`（取值均为 `batch-*`）。
+  - 纯函数 `source_button_id(BatchSource) -> String`（`batch-source-{id}`）、`progress_text(done, total) -> String`（`已处理 {done} / {total}`）、`report_text(&BatchReport) -> String`（error 优先原样；canceled → `已取消：成功 {s} 张，失败 {f} 张`；否则 `完成：成功 {s} 张，失败 {f} 张`）、`dir_text(Option<&Path>) -> String`（`未选择` / 路径显示）。
+  - `pub fn render(input_dir: Option<&Path>, output_dir: Option<&Path>, source: BatchSource, suffix_input: &Entity<TextInput>, running: bool, progress: (usize, usize), report: Option<&BatchReport>, palette: &'static Theme, cx: &mut Context<App>) -> impl IntoElement + use<>`：遮罩 `batch-overlay`（`occlude`、点遮罩关闭、运行中不关闭）；对话框 `batch-dialog`（宽 520、`max_h(px(560.0))`、`bg(palette.panel)`、`border_1`、`rounded_lg`、点击 `stop_propagation`、`overflow_hidden`）内纵向排列标题行与表单区；标题行「批量处理」+ `batch-close`；输入目录（`batch-input-dir` + `batch-pick-input`「选择…」）、输出目录（`batch-output-dir` + `batch-pick-output`）；参数来源行（`batch-source-current`「当前编辑参数」+ 5 个 `source_button_id` 配方按钮，选中态 `text_color(accent)` + `bg(accent.opacity(0.18))`）；文件名后缀（`suffix_input.clone()` + 提示「输出文件名 = 原文件名 + 后缀，例如 IMG_0001_edited.jpg」）；运行中显示 `batch-progress` 与 `batch-cancel`「取消」，否则 `batch-start`「开始处理」与结果区 `batch-result`（`report_text` + 最多 3 条失败明细 `{文件名}：{错误}`）。
+- **App（`src/app.rs`）**：
+  - 导入 `crate::batch::{self, BatchReport, BatchSource}` 与 `crate::ui::batch_ui`；文件内私有枚举 `enum BatchEvent { Progress(usize, usize), Done(BatchReport) }`。
+  - 字段：`batch_open`、`batch_input_dir`、`batch_output_dir`、`batch_source`（默认 `Current`）、`batch_suffix_input: Entity<TextInput>`（`id = BATCH_SUFFIX_INPUT_ID`、初始值 `_edited`）、`batch_running`、`batch_progress`、`batch_report`、`batch_cancel_flag: Arc<AtomicBool>`。
+  - `toggle_batch(cx)`（运行中忽略；打开时 `settings_open = false`、`drafts_open = false`、`model_menu_open = false`）、`close_batch(cx)`（运行中忽略）、`pick_batch_input_dir(window, cx)`（`PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some("选择输入目录".into()) }`，选定后若 `batch_output_dir` 为空则设为 `input.join("edited")`）、`pick_batch_output_dir(window, cx)`（同法，prompt「选择输出目录」）、`set_batch_source(source, cx)`。
+  - `start_batch(window, cx)`：运行中直接返回；校验顺序与文案「请先选择输入目录」「输入目录中没有可处理的图片」「请先选择输出目录」「当前没有打开的图片，无法使用当前编辑参数」（均写入 `status_message` 并 `notify`）；取 `params = self.batch_source.params(current)`、`suffix = batch::normalize_suffix(self.batch_suffix_input.read(cx).value())`；复位 `batch_running = true`、`batch_progress = (0, inputs.len())`、`batch_report = None`、`batch_cancel_flag = false`；`cx.spawn_in(window, ...)` 中 `cx.background_executor().spawn` 跑 `run_batch` 并把事件经 `channel::<BatchEvent>()` 发回，前台每 50ms `rx.try_recv()`：`Progress` 更新 `batch_progress` 并 `notify`，`Done(report)` 调 `finish_batch(report, cx)`。
+  - `finish_batch(report, cx)`：`batch_running = false`、`batch_progress = (report.items.len(), report.total)`、`status_message = Some(batch_ui::report_text(&report))`、`batch_report = Some(report)`、`notify`。`cancel_batch(cx)`：运行中置 `batch_cancel_flag = true` 并 `notify`。
+  - `open_settings` 里补 `self.batch_open = false`；`on_key_down` 的 escape 分支补 `else if self.batch_open { cx.stop_propagation(); self.close_batch(cx); }`；根渲染尾部（drafts 浮层之后）挂 `if self.batch_open { root = root.child(batch_ui::render(...)); }`。
+  - `src/ui/title_bar.rs`：新增内联图标 `ICON_BATCH` 与 `titlebar-batch` 按钮（tooltip「批量处理」，位于 `titlebar-drafts` 之后、保存之前，点击 `toggle_batch`）。
+- **约束**：`normalize_suffix` 永不返回空串；输出文件名始终位于输出目录内（文件名部分不含分隔符）；批量运行中不弹新对话框、不阻塞界面；取消后已完成的图片保留；失败项不影响后续图片继续处理。
+- **测试契约**：新增 `tests/batch_test.rs` 10 个（函数名见 §2.40）、`tests/ui_batch_test.rs` 6 个；测试基线 706 → 722。
+
+### 4.29 批量对话框布局（v0.2.14）
+
+- 入口：标题栏右侧动作组新增「批量处理」图标按钮 `titlebar-batch`（`titlebar-open` → `titlebar-drafts` → `titlebar-batch` → `titlebar-save` → `titlebar-settings`）。
+- 对话框：遮罩覆盖全窗口；居中面板宽 520、最大高 560，纵向：标题行（高 40、底部边框）→ 内容区（内边距 16、行距 12）。
+- 内容区自上而下：输入目录行（标签「输入目录」，路径文本 + 「选择…」按钮）、输出目录行（同上）、参数来源（标签「参数来源」，一行可换行的按钮：当前编辑参数 + 自然/精致/甜美/立体/影棚）、文件名后缀（标签 + 输入框 + 说明文字）、操作行（「开始处理」或 运行中的进度文本 + 「取消」）、结果区（完成/取消汇总 + 最多 3 条失败明细）。
+- 运行中：选择按钮、参数来源、后缀输入框与关闭按钮置灰或忽略点击；完成后「开始处理」重新可用。
+- 状态栏同步显示本次批量结果汇总（`report_text`）。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -1411,6 +1444,13 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 原图对比 | 状态栏「原图」按钮切换显示 `EditSession` 原图（纹理缓存比较标记 + 画布角标） | 复用现有原图，不新增保存/加载逻辑；角标避免用户误以为编辑丢失 |
 | 拖放打开 | 根元素 `on_drop<ExternalPaths>`，按扩展名白名单取首个图片，复用 `open_image_from_path` | 与文件对话框共用打开与失败处理；白名单过滤避免把文档/文件夹当图片打开 |
 | 打开失败文案 | 统一中文「打开文件对话框失败：」「打开图片失败：」 | 与其余界面文案一致，状态栏可直接显示 |
+
+| 批量处理位置 | 批量逻辑放独立模块 `src/batch.rs`（纯函数），界面与后台调度放 `src/app.rs` + `src/ui/batch_ui.rs` | 便于离线单测；复用现有 `EditSession`/`save_rgba`，不引入新依赖 |
+| 批量参数来源 | 二选一：当前编辑参数或 5 个内置配方（`BatchSource`） | 覆盖「同一风格套一批」的主要需求，不做自定义参数文件 |
+| 批量输出命名 | 输出目录 + 原文件名主干 + 规范化后缀 + 原扩展名（默认 `_edited`） | 避免覆盖原图；保留扩展名与编码格式；后缀清理非法字符防止路径穿越 |
+| 批量执行方式 | 后台线程逐张处理，channel 回传进度与结果，支持取消 | 界面不卡顿；取消在下一张前生效 |
+| 批量取消语义 | 取消后停止后续图片，已处理完成的保留并计入报告 | 简单可预期；报告区分「完成」与「已取消」 |
+| 批量失败处理 | 单张失败记录错误并继续后续图片；输出目录创建失败则整体报错 | 一张坏图不拖垮整批；目录不可用时尽早告知 |
 
 ## 六、开发约定
 
