@@ -226,6 +226,21 @@ pub struct AdjustBeautyParams {
     pub tone: f32,
     /// 祛斑强度，范围 0 到 1。
     pub blemish: f32,
+    /// 黑眼圈强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub dark_circles: f32,
+    /// 法令纹强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub nasolabial: f32,
+    /// 颈纹强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub neck_lines: f32,
+    /// 肤色均匀强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub even_tone: f32,
+    /// 油光控制强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub oil_control: f32,
 }
 
 /// Parameters for the `adjust_face_shape` tool.
@@ -549,7 +564,7 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
             },
             ToolDefinition {
                 name: TOOL_ADJUST_BEAUTY,
-                description: "设置肤质美颜（仅作用于皮肤像素）：磨皮（0–1）、美白（0–1）、祛斑（0–1）与肤色（-1–1，0 中性），四个参数均为必填的绝对参数。",
+                description: "设置肤质美颜（仅作用于皮肤像素）：磨皮（0–1）、美白（0–1）、祛斑（0–1）、肤色（-1–1，0 中性）、黑眼圈（0–1）、法令纹（0–1）、颈纹（0–1）、肤色均匀（0–1）与油光控制（0–1），九个参数均为必填的绝对参数。",
                 parameters: schema_for::<AdjustBeautyParams>(),
             },
             ToolDefinition {

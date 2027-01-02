@@ -92,6 +92,11 @@ fn recipe_apply_sets_all_portrait_params() {
             whiten: 0.30,
             tone: 0.10,
             blemish: 0.40,
+            dark_circles: 0.0,
+            nasolabial: 0.0,
+            neck_lines: 0.0,
+            even_tone: 0.0,
+            oil_control: 0.0,
         }
     );
     assert_eq!(

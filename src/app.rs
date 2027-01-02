@@ -2509,6 +2509,11 @@ impl App {
             ValueField::BeautyWhiten => params.beauty.whiten,
             ValueField::BeautyTone => params.beauty.tone,
             ValueField::BeautyBlemish => params.beauty.blemish,
+            ValueField::BeautyDarkCircles => params.beauty.dark_circles,
+            ValueField::BeautyNasolabial => params.beauty.nasolabial,
+            ValueField::BeautyNeckLines => params.beauty.neck_lines,
+            ValueField::BeautyEvenTone => params.beauty.even_tone,
+            ValueField::BeautyOilControl => params.beauty.oil_control,
             ValueField::FaceSlim => params.face_shape.slim_face,
             ValueField::FaceEyes => params.face_shape.big_eyes,
             ValueField::FaceNose => params.face_shape.slim_nose,
@@ -2574,7 +2579,14 @@ impl App {
             }
             ValueField::RegionExposure => region_bar::region_exposure_from_fraction(fraction),
             ValueField::RegionFeather => region_bar::region_feather_from_fraction(fraction),
-            ValueField::BeautySmooth | ValueField::BeautyWhiten | ValueField::BeautyBlemish => {
+            ValueField::BeautySmooth
+            | ValueField::BeautyWhiten
+            | ValueField::BeautyBlemish
+            | ValueField::BeautyDarkCircles
+            | ValueField::BeautyNasolabial
+            | ValueField::BeautyNeckLines
+            | ValueField::BeautyEvenTone
+            | ValueField::BeautyOilControl => {
                 beauty_bar::beauty_from_fraction(fraction)
             }
             ValueField::BeautyTone => beauty_bar::tone_from_fraction(fraction),
@@ -2754,6 +2766,41 @@ impl App {
             ValueField::BeautyBlemish => self.set_beauty(
                 SkinBeauty {
                     blemish: value,
+                    ..params.beauty
+                },
+                cx,
+            ),
+            ValueField::BeautyDarkCircles => self.set_beauty(
+                SkinBeauty {
+                    dark_circles: value,
+                    ..params.beauty
+                },
+                cx,
+            ),
+            ValueField::BeautyNasolabial => self.set_beauty(
+                SkinBeauty {
+                    nasolabial: value,
+                    ..params.beauty
+                },
+                cx,
+            ),
+            ValueField::BeautyNeckLines => self.set_beauty(
+                SkinBeauty {
+                    neck_lines: value,
+                    ..params.beauty
+                },
+                cx,
+            ),
+            ValueField::BeautyEvenTone => self.set_beauty(
+                SkinBeauty {
+                    even_tone: value,
+                    ..params.beauty
+                },
+                cx,
+            ),
+            ValueField::BeautyOilControl => self.set_beauty(
+                SkinBeauty {
+                    oil_control: value,
                     ..params.beauty
                 },
                 cx,

@@ -13,7 +13,7 @@ fn beauty_shadow_skin_is_whitened() {
         whiten: 1.0,
         ..SkinBeauty::default()
     };
-    let out = apply_beauty(&image, &beauty);
+    let out = apply_beauty(&image, &beauty, &[]);
     let pixel = *out.get_pixel(0, 0);
     assert!(
         pixel[0] > 70 + 20,
@@ -32,10 +32,15 @@ fn beauty_neutral_and_dark_pixels_stay_untouched() {
         whiten: 1.0,
         tone: 1.0,
         blemish: 1.0,
+        dark_circles: 1.0,
+        nasolabial: 1.0,
+        neck_lines: 1.0,
+        even_tone: 1.0,
+        oil_control: 1.0,
     };
     for color in [[128, 128, 128, 255], [45, 40, 45, 255], [110, 120, 140, 255]] {
         let image = RgbaImage::from_pixel(4, 4, Rgba(color));
-        let out = apply_beauty(&image, &beauty);
+        let out = apply_beauty(&image, &beauty, &[]);
         assert_eq!(
             *out.get_pixel(1, 1),
             Rgba(color),
@@ -69,7 +74,7 @@ fn beauty_feather_reaches_far_from_skin_gap() {
         whiten: 1.0,
         ..SkinBeauty::default()
     };
-    let out = apply_beauty(&image, &beauty);
+    let out = apply_beauty(&image, &beauty, &[]);
     let near = luma(&out.get_pixel(204, 256));
     let just_outside = luma(&out.get_pixel(205, 256));
     let interior = luma(&out.get_pixel(300, 256));

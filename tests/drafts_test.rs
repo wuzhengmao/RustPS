@@ -193,6 +193,11 @@ fn draft_params_serde_roundtrip() {
             whiten: 0.3,
             tone: 0.1,
             blemish: 0.2,
+            dark_circles: 0.15,
+            nasolabial: 0.1,
+            neck_lines: 0.05,
+            even_tone: 0.1,
+            oil_control: 0.05,
         },
         face_shape: FaceShape {
             slim_face: 0.3,

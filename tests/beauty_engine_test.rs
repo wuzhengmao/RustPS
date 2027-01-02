@@ -51,6 +51,11 @@ fn beauty_default_is_identity() {
             whiten: 0.0,
             tone: 0.0,
             blemish: 0.0,
+            dark_circles: 0.0,
+            nasolabial: 0.0,
+            neck_lines: 0.0,
+            even_tone: 0.0,
+            oil_control: 0.0,
         }
     );
 
@@ -60,9 +65,14 @@ fn beauty_default_is_identity() {
     assert_eq!(preset.whiten, 0.30);
     assert_eq!(preset.tone, 0.10);
     assert_eq!(preset.blemish, 0.40);
+    assert_eq!(preset.dark_circles, 0.35);
+    assert_eq!(preset.nasolabial, 0.30);
+    assert_eq!(preset.neck_lines, 0.25);
+    assert_eq!(preset.even_tone, 0.30);
+    assert_eq!(preset.oil_control, 0.25);
 
     let image = solid(3, 3, SKIN);
-    let output = apply_beauty(&image, &default);
+    let output = apply_beauty(&image, &default, &[]);
     assert_eq!(output.dimensions(), image.dimensions());
     assert_eq!(output.as_raw(), image.as_raw());
 }
@@ -133,6 +143,11 @@ fn beauty_validate_rejects_out_of_range() {
             whiten: 1.0,
             tone: -1.0,
             blemish: 1.0,
+            dark_circles: 1.0,
+            nasolabial: 1.0,
+            neck_lines: 1.0,
+            even_tone: 1.0,
+            oil_control: 1.0,
         })
         .is_ok()
     );
@@ -162,6 +177,7 @@ fn beauty_smoothing_blends_skin_toward_neighbors() {
             smooth: 1.0,
             ..SkinBeauty::default()
         },
+        &[],
     );
     assert_eq!(output.dimensions(), (16, 16));
     let before = region_stddev_luma(&image, 2, 10, 2, 14);
@@ -202,6 +218,7 @@ fn beauty_smoothing_blends_skin_toward_neighbors() {
             smooth: 1.0,
             ..SkinBeauty::default()
         },
+        &[],
     );
     let edge_after = region_mean_luma(&edge_output, 1, 6, 0, 16) - region_mean_luma(&edge_output, 10, 15, 0, 16);
     assert!(
@@ -219,6 +236,7 @@ fn beauty_whiten_lightens_skin_channels() {
             whiten: 1.0,
             ..SkinBeauty::default()
         },
+        &[],
     );
     let before = luma([190, 140, 120, 200]);
     for pixel in output.pixels() {
@@ -248,6 +266,7 @@ fn beauty_tone_warms_or_cools_skin() {
             tone: 1.0,
             ..SkinBeauty::default()
         },
+        &[],
     );
     let cool = apply_beauty(
         &image,
@@ -255,6 +274,7 @@ fn beauty_tone_warms_or_cools_skin() {
             tone: -1.0,
             ..SkinBeauty::default()
         },
+        &[],
     );
     let warm_pixel = warm.get_pixel(0, 0).0;
     let cool_pixel = cool.get_pixel(0, 0).0;
@@ -285,6 +305,7 @@ fn beauty_blemish_lightens_dark_skin_spots() {
             blemish: 1.0,
             ..SkinBeauty::default()
         },
+        &[],
     );
     let before = luma([160, 118, 100, 255]);
     let after = luma(output.get_pixel(7, 7).0);
@@ -329,7 +350,13 @@ fn beauty_preserves_non_skin_pixels_and_alpha() {
             whiten: 1.0,
             tone: 1.0,
             blemish: 1.0,
+            dark_circles: 1.0,
+            nasolabial: 1.0,
+            neck_lines: 1.0,
+            even_tone: 1.0,
+            oil_control: 1.0,
         },
+        &[],
     );
     assert_eq!(output.dimensions(), image.dimensions());
     for y in 0..4 {

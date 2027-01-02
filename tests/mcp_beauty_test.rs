@@ -118,7 +118,17 @@ fn mcp_tools_list_contains_adjust_beauty() {
     let required = definition.parameters["required"]
         .as_array()
         .unwrap_or_else(|| panic!("schema required missing: {}", definition.parameters));
-    for field in ["smooth", "whiten", "tone", "blemish"] {
+    for field in [
+        "smooth",
+        "whiten",
+        "tone",
+        "blemish",
+        "dark_circles",
+        "nasolabial",
+        "neck_lines",
+        "even_tone",
+        "oil_control",
+    ] {
         assert!(
             properties.contains_key(field),
             "schema 缺少字段 {field}: {}",
@@ -138,7 +148,7 @@ fn execute_adjust_beauty_returns_before_after() {
     let result = execute_tool(
         &session,
         "adjust_beauty",
-        &json!({"smooth": 0.5, "whiten": 0.3, "tone": 0.1, "blemish": 0.4}),
+        &json!({"smooth": 0.5, "whiten": 0.3, "tone": 0.1, "blemish": 0.4, "dark_circles": 0.0, "nasolabial": 0.0, "neck_lines": 0.0, "even_tone": 0.0, "oil_control": 0.0}),
     );
     assert_ok(&result);
     assert_close(&result["before"]["beauty"]["smooth"], 0.0);
@@ -177,7 +187,7 @@ fn execute_adjust_beauty_rejects_out_of_range() {
     let result = execute_tool(
         &session,
         "adjust_beauty",
-        &json!({"smooth": 1.5, "whiten": 0.0, "tone": 0.0, "blemish": 0.0}),
+        &json!({"smooth": 1.5, "whiten": 0.0, "tone": 0.0, "blemish": 0.0, "dark_circles": 0.0, "nasolabial": 0.0, "neck_lines": 0.0, "even_tone": 0.0, "oil_control": 0.0}),
     );
     let error = error_text(&result);
     assert!(error.starts_with("美颜调整失败："), "{error}");
@@ -187,7 +197,7 @@ fn execute_adjust_beauty_rejects_out_of_range() {
     let tone_result = execute_tool(
         &session,
         "adjust_beauty",
-        &json!({"smooth": 0.0, "whiten": 0.0, "tone": 2.0, "blemish": 0.0}),
+        &json!({"smooth": 0.0, "whiten": 0.0, "tone": 2.0, "blemish": 0.0, "dark_circles": 0.0, "nasolabial": 0.0, "neck_lines": 0.0, "even_tone": 0.0, "oil_control": 0.0}),
     );
     let tone_error = error_text(&tone_result);
     assert!(tone_error.starts_with("美颜调整失败："), "{tone_error}");
@@ -216,7 +226,7 @@ fn execute_adjust_beauty_requires_open_image() {
     let result = execute_tool(
         &session,
         "adjust_beauty",
-        &json!({"smooth": 0.5, "whiten": 0.3, "tone": 0.1, "blemish": 0.4}),
+        &json!({"smooth": 0.5, "whiten": 0.3, "tone": 0.1, "blemish": 0.4, "dark_circles": 0.0, "nasolabial": 0.0, "neck_lines": 0.0, "even_tone": 0.0, "oil_control": 0.0}),
     );
     assert_eq!(
         error_text(&result),

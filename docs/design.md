@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.21 | 最后更新：2027-01-02
+> 版本：v0.2.22 | 最后更新：2027-01-02
 
 ## 一、总体架构
 
@@ -1700,6 +1700,34 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 眉毛与美瞳的门控 | 暗像素权重 `dark = clamp((150 − luma)/80, 0, 1)`；眉毛 `max(skin, dark)`、美瞳仅 `dark` | 眉毛与虹膜是暗像素，纯皮肤门控会把真实眉毛/美瞳全部跳过；用暗像素权重既保留皮肤柔边又能覆盖毛发/虹膜 |
 | 像素循环门控 | 取消 `skin <= 0` 提前跳过，仅当十项有效权重全为 0 才跳过 | 美瞳/眉毛需要在非皮肤暗像素上生效，提前跳过会让新功能失效 |
 | 妆效幅度 | 双眼皮 0.45、眉毛 0.50、鼻影 0.35、发际线阴影 0.35、美瞳 0.55 混色 | 与既有口红 0.65 / 腮红 0.45 / 眼影 0.45 同量级；强档可见、预设档自然 |
+
+### 3.47 皮肤细节（v0.2.22）
+
+- **引擎（`src/engine/beauty.rs`）**：`SkinBeauty` 新增 `dark_circles`、`nasolabial`、`neck_lines`、`even_tone`、`oil_control` 五个 `f32` 字段（`[0, 1]`，默认 0，`#[serde(default)]`），共 9 项；`is_identity` 与 `validate_beauty` 覆盖 9 项（越界文案 `{name} {value} 超出允许范围 [0, 1]`，名称「黑眼圈强度」「法令纹强度」「颈纹强度」「肤色均匀强度」「油光控制强度」；非有限值仍为「美颜参数必须是有限数值」）；新增 `SkinBeauty::needs_faces()`：`dark_circles`/`nasolabial`/`neck_lines` 任一非 0 时为 `true`。
+- **预设**：新增 `PRESET_DARK_CIRCLES = 0.35`、`PRESET_NASOLABIAL = 0.30`、`PRESET_NECK_LINES = 0.25`、`PRESET_EVEN_TONE = 0.30`、`PRESET_OIL_CONTROL = 0.25`，`SkinBeauty::preset()` 返回 9 项；内置配方的五项新字段为 0.0，既有配方不变。
+- **签名与顺序**：`pub fn apply_beauty(image: &RgbaImage, beauty: &SkinBeauty, faces: &[Face]) -> RgbaImage`（`use super::face::Face`）；既有 smooth → blemish → whiten → tone 之后依次 dark_circles → nasolabial → neck_lines → even_tone → oil_control；`faces` 为空时三项人脸特征跳过，其余照常；新五项为 0 时与 v0.2.21 输出逐字节一致。`session.rs` 的 beauty 步骤在 `needs_faces()` 时先 `detect_faces`（失败用空列表），仅此时多一次人脸检测；既有 makeup/face_shape 的检测块不动。
+- **几何与常量**（基准 `FACE x=16,y=8,w=32,h=40`，眼 `(24,20)/(40,20)`、`d=16`、鼻 `(32,26)`、嘴 `(26,38)/(38,38)`）：暗区门控 `DETAIL_DARK_LOW = 70.0`、`DETAIL_DARK_HIGH = 170.0`，`dark = clamp((170 − luma)/100, 0, 1)`；黑眼圈每眼 `[e.x, e.y + 0.25·d, 0.30·d, 0.14·d]`（`DARK_CIRCLE_OFFSET_Y=0.25`、`RX=0.30`、`RY=0.14`、`FACTOR=0.35`）；法令纹两侧中心为鼻尖与各嘴角中点（基准 `(29,32)`、`(35,32)`），`[cx, cy, 0.18·d, 0.24·d]`（`NASOLABIAL_RX=0.18`、`RY=0.24`、`FACTOR=0.30`）；颈纹 `[face.x + 0.50·w, face.y + 1.25·h, 0.42·w, 0.18·h]`（基准中心 `(32,58)`；`NECK_LINES_CENTER_X=0.50`、`CENTER_Y=1.25`、`RX=0.42`、`RY=0.18`、`FACTOR=0.25`）；肤色均匀 `EVEN_TONE_FACTOR = 0.50`；油光控制 `OIL_THRESHOLD = 190.0`、`OIL_FACTOR = 0.60`。
+- **公式**：提亮型三项 `mix = clamp(strength × ellipse_weight × mask × dark × FACTOR, 0, 1)`、`new_l = l + (255 − l) × mix`、Cb/Cr 按 `new_l/l` 缩放；肤色均匀按蒙版加权平均 `mean_cb = Σ(mask·cb)/Σmask`（Cr 同），`new_cb = cb + (mean_cb − cb) × strength × mask × 0.50`（Cr 同），亮度不变，`Σmask == 0` 时跳过；油光控制仅 `l > 190` 时 `new_l = l − (l − 190) × strength × mask × 0.60`、Cb/Cr 按 `new_l/l` 缩放；三处均保持 alpha、非皮肤像素不变。
+- **数值约定**（`SKIN_DARK = [160,120,100]`，`y = 129.68`、`dark = 0.4032`、`soft_skin_weight = 1`；`SKIN = [210,160,140]`，`luma = 172.67`）：黑眼圈 `+1` 在 `(24,24)` → `[182,136,114]`、`(24,25)`（权重 0.641123）→ `[174,130,109]`、`+0.5` 中心 → `[171,128,107]`；法令纹 `+1` 在 `(29,32)`/`(35,32)` → `[179,134,112]`、`(29,33)`（0.868965）→ `[176,132,110]`、`(29,34)`（0.531051）→ `[170,127,106]`；颈纹 `+1` 在 `(32,58)` → `[176,132,110]`、`(32,56)/(32,60)`（0.851633）→ `[173,130,108]`、`(24,58)`（0.416918）→ `[166,125,104]`；肤色均匀 `+1` 左右两半 `[210,160,140]`/`[200,150,120]` → `[210,160,138]`/`[200,150,122]`（Cb 差 5.0→2.5，Cr 差 0.8131→0.4066）；油光控制 `+1` `[250,220,205]`（`l = 227.26`）→ `[225,198,185]`、`+0.5` → `[238,209,195]`，`[220,180,160]`（`l = 189.68`）不变。
+- **质量不变量**：新五项为 0 时既有四项输出不变；三项人脸特征椭圆支撑内生效、支撑外零变化、三者互不牵动；提亮项 `new_l >= l`、油光项 `new_l <= l`；非皮肤像素逐字节不变、alpha 保持；无人脸时三项人脸特征跳过且不报错；空图与恒等参数原样返回。
+- **测试契约**：
+  - 新增 `tests/skin_detail_test.rs` 覆盖：9 字段默认/预设/serde 缺省、校验越界与 NaN、黑眼圈/法令纹/颈纹/肤色均匀/油光控制的目标点与隔离点、无人脸跳过三项、非皮肤与 alpha 保持、新五项互不牵动。
+  - 新增 `tests/mcp_skin_detail_test.rs` 覆盖：schema 九字段的 `minimum`/`maximum`/`required`、九字段应用后状态与油光控制渲染、越界与缺字段。
+  - 新增 `tests/ui_skin_detail_test.rs` 覆盖：五控件 id/label/range/顺序（紧跟 `BeautyBlemish`）、滑块换算复用、9 行面板高度与宽度不变式。
+  - 既有测试同步预改：`tests/beauty_engine_test.rs`（8 处 `apply_beauty` 加 `&[]`、全字段字面量与预设断言）、`tests/beauty_mask_repair_test.rs`（3 处调用与全字段字面量）、`tests/recipe_test.rs`、`tests/drafts_test.rs`、`tests/mcp_beauty_test.rs`（九字段 JSON 与字段循环）、`tests/ui_beauty_bar_test.rs`（`panel_height(9)`）。测试基线由 827 增至 843。
+
+### 4.36 美颜页签扩展（v0.2.22）
+
+- `src/ui/beauty_bar.rs` 的 `render` 在既有四行（磨皮/美白/肤色/祛斑）之后追加五行（黑眼圈/法令纹/颈纹/肤色均匀/油光控制，均为无符号 0–1，复用 `fraction_from_beauty`/`beauty_from_fraction`/`format_beauty`），末尾「一键美颜」与「重置」按钮行不变。
+- `src/ui/control_row.rs`：`ValueField` 新增 `BeautyDarkCircles`、`BeautyNasolabial`、`BeautyNeckLines`、`BeautyEvenTone`、`BeautyOilControl`（插在 `BeautyBlemish` 之后、`FaceSlim` 之前），`ALL` 同步；id 为 `beauty-dark-circles`、`beauty-nasolabial`、`beauty-neck-lines`、`beauty-even-tone`、`beauty-oil-control`；label 为「黑眼圈」「法令纹」「颈纹」「肤色均匀」「油光控制」；`value_range` 返回 `(0.0, 1.0, 0.05)`。
+- 面板高度由 `panel_height(4)` 增至 `panel_height(9)`（`9·32 + 8·8 = 352`），仍小于窗口高度上限 644，走既有类别面板滚动容器。
+- `src/app.rs`：`field_value` 读 `params.beauty.*`、`value_from_fraction` 走 `beauty_from_fraction`、`apply_field` 写回对应字段后调用 `App::set_beauty`（历史标签仍为「美颜」）。
+
+| 皮肤细节参数归属 | 黑眼圈/法令纹/颈纹/肤色均匀/油光控制并入 `SkinBeauty`（`adjust_beauty` 工具与「美颜」页签），不新建工具与页签 | 同属皮肤层的美颜处理，已有软皮肤蒙版、YCbCr 分离与预设/配方/序列化链路，扩字段即可复用全部交互 |
+| 人脸锚点特征 | 黑眼圈/法令纹/颈纹按人脸 5 关键点椭圆做门控，`apply_beauty` 增加 `faces` 参数，`session` 仅 `needs_faces` 时检测人脸；无脸跳过不报错 | 皮肤细节定位依赖眼/鼻/嘴/脸框，不能靠蒙版包围框；无脸照片仍可享受其余美颜，且新字段为 0 时不增加检测开销 |
+| 暗区提亮门控 | `dark = clamp((170 − luma)/100, 0, 1)` 只提亮偏暗皮肤，Cb/Cr 按 `new_l/l` 缩放 | 黑眼圈/法令纹/颈纹是暗带，亮皮肤不应被过曝；与美白同一套亮度缩放保持色相 |
+| 肤色均匀与油光控制 | 均匀按蒙版加权平均色度向均值混合（亮度不变）；油光仅 `l > 190` 时压缩亮度并按比例缩放色度 | 均匀只调平色度差而不改明暗；油光只作用于高光区，普通皮肤不受影响 |
+| 测试与基线 | 新增 10+3+3 个测试，预改 6 个既有测试文件；基线 827 → 843 | 引擎数值点与门控、MCP 九字段与 UI 行数均需独立契约测试 |
 
 ## 六、开发约定
 

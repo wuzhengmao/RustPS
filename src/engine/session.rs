@@ -618,7 +618,12 @@ impl EditSession {
             rendered.pixels = apply_detail(&rendered.pixels, &self.params.detail);
         }
         if !self.params.beauty.is_identity() {
-            rendered.pixels = apply_beauty(&rendered.pixels, &self.params.beauty);
+            let faces = if self.params.beauty.needs_faces() {
+                detect_faces(&rendered.pixels).unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            rendered.pixels = apply_beauty(&rendered.pixels, &self.params.beauty, &faces);
         }
         if !self.params.makeup.is_identity() || !self.params.face_shape.is_identity() {
             // 人脸检测失败或未检测到人脸时跳过妆容与变形，不报错。

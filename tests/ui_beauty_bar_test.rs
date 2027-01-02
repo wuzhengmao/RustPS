@@ -16,9 +16,9 @@ fn beauty_tab_fits_minimum_window() {
         ROW_LABEL_WIDTH + ROW_GAP * 2.0 + ROW_TRACK_WIDTH + ROW_VALUE_WIDTH,
         PANEL_INNER_WIDTH
     );
-    // 4 行参数各占一行，高度由行数推导
-    assert_eq!(panel_height(4), 4.0 * ROW_HEIGHT + 3.0 * ROW_GAP);
-    assert!(panel_height(4) < 644.0, "panel height must fit window");
+    // 9 行参数各占一行，高度由行数推导
+    assert_eq!(panel_height(9), 9.0 * ROW_HEIGHT + 8.0 * ROW_GAP);
+    assert!(panel_height(9) < 644.0, "panel height must fit window");
 }
 
 #[test]

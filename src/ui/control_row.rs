@@ -104,6 +104,11 @@ pub enum ValueField {
     BeautyWhiten,
     BeautyTone,
     BeautyBlemish,
+    BeautyDarkCircles,
+    BeautyNasolabial,
+    BeautyNeckLines,
+    BeautyEvenTone,
+    BeautyOilControl,
     FaceSlim,
     FaceEyes,
     FaceNose,
@@ -171,6 +176,11 @@ impl ValueField {
         ValueField::BeautyWhiten,
         ValueField::BeautyTone,
         ValueField::BeautyBlemish,
+        ValueField::BeautyDarkCircles,
+        ValueField::BeautyNasolabial,
+        ValueField::BeautyNeckLines,
+        ValueField::BeautyEvenTone,
+        ValueField::BeautyOilControl,
         ValueField::FaceSlim,
         ValueField::FaceEyes,
         ValueField::FaceNose,
@@ -238,6 +248,11 @@ impl ValueField {
             ValueField::BeautyWhiten => "beauty-whiten",
             ValueField::BeautyTone => "beauty-tone",
             ValueField::BeautyBlemish => "beauty-blemish",
+            ValueField::BeautyDarkCircles => "beauty-dark-circles",
+            ValueField::BeautyNasolabial => "beauty-nasolabial",
+            ValueField::BeautyNeckLines => "beauty-neck-lines",
+            ValueField::BeautyEvenTone => "beauty-even-tone",
+            ValueField::BeautyOilControl => "beauty-oil-control",
             ValueField::FaceSlim => "face-slim",
             ValueField::FaceEyes => "face-eyes",
             ValueField::FaceNose => "face-nose",
@@ -314,6 +329,11 @@ impl ValueField {
             ValueField::BeautyWhiten => "美白",
             ValueField::BeautyTone => "肤色",
             ValueField::BeautyBlemish => "祛斑",
+            ValueField::BeautyDarkCircles => "黑眼圈",
+            ValueField::BeautyNasolabial => "法令纹",
+            ValueField::BeautyNeckLines => "颈纹",
+            ValueField::BeautyEvenTone => "肤色均匀",
+            ValueField::BeautyOilControl => "油光控制",
             ValueField::FaceSlim => "瘦脸",
             ValueField::FaceEyes => "大眼",
             ValueField::FaceNose => "瘦鼻",
@@ -381,7 +401,12 @@ pub fn value_range(field: ValueField) -> (f32, f32, f32) {
         ValueField::BeautySmooth
         | ValueField::BeautyWhiten
         | ValueField::BeautyTone
-        | ValueField::BeautyBlemish => (0.0, 1.0, 0.05),
+        | ValueField::BeautyBlemish
+        | ValueField::BeautyDarkCircles
+        | ValueField::BeautyNasolabial
+        | ValueField::BeautyNeckLines
+        | ValueField::BeautyEvenTone
+        | ValueField::BeautyOilControl => (0.0, 1.0, 0.05),
         ValueField::FaceSlim | ValueField::FaceEyes | ValueField::FaceNose => (0.0, 1.0, 0.05),
         ValueField::FaceChin
         | ValueField::FaceCheekbones

@@ -112,6 +112,11 @@ fn params_json(params: EditParams) -> Value {
             "whiten": params.beauty.whiten,
             "tone": params.beauty.tone,
             "blemish": params.beauty.blemish,
+            "dark_circles": params.beauty.dark_circles,
+            "nasolabial": params.beauty.nasolabial,
+            "neck_lines": params.beauty.neck_lines,
+            "even_tone": params.beauty.even_tone,
+            "oil_control": params.beauty.oil_control,
         },
         "face_shape": {
             "slim_face": params.face_shape.slim_face,
@@ -651,6 +656,11 @@ fn execute_adjust_beauty(session: &SharedSession, arguments: &Value) -> Value {
         whiten: params.whiten,
         tone: params.tone,
         blemish: params.blemish,
+        dark_circles: params.dark_circles,
+        nasolabial: params.nasolabial,
+        neck_lines: params.neck_lines,
+        even_tone: params.even_tone,
+        oil_control: params.oil_control,
     };
     let before = params_json(edit_session.params());
     if let Err(error) = edit_session.set_beauty(beauty) {

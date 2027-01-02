@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.21 | 状态：MVP 定义 | 最后更新：2027-01-02
+> 版本：v0.2.22 | 状态：MVP 定义 | 最后更新：2027-01-02
 
 ## 一、产品定位
 
@@ -1602,6 +1602,72 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 - `get_image_state` 与 `adjust_makeup` 的 `before`/`after` 中 `makeup` 对象包含全部 10 个键（新键默认 0.0）；旧草稿/旧配方 JSON 缺少新字段时按 0 恢复。
 
+### 2.48 皮肤细节（v0.2.22）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-SKIN-01 | 黑眼圈 | 美颜新增「黑眼圈」绝对参数（0–1，双眼下方椭圆内偏暗皮肤提亮） | P0 |
+| F-SKIN-02 | 法令纹 | 新增「法令纹」绝对参数（0–1，鼻尖至左右嘴角连线中点的成对椭圆内偏暗皮肤提亮） | P0 |
+| F-SKIN-03 | 颈纹 | 新增「颈纹」绝对参数（0–1，下巴下方颈部椭圆内偏暗皮肤提亮） | P0 |
+| F-SKIN-04 | 肤色均匀 | 新增「肤色均匀」绝对参数（0–1，全图皮肤蒙版加权平均色度向均值混合） | P0 |
+| F-SKIN-05 | 油光控制 | 新增「油光控制」绝对参数（0–1，高亮度皮肤压暗） | P0 |
+| F-SKIN-06 | 界面与 MCP | 美颜页签扩到 9 行滑块；`adjust_beauty` 扩到 9 个必填字段；一键美颜预设包含新五项；旧草稿/旧参数缺省为 0 | P0 |
+
+**引擎（`src/engine/beauty.rs`）**
+
+- `SkinBeauty` 新增 5 个公开字段：`dark_circles`（黑眼圈）、`nasolabial`（法令纹）、`neck_lines`（颈纹）、`even_tone`（肤色均匀）、`oil_control`（油光控制），均为 `f32`，允许范围 `[0, 1]`，默认 `0.0`；结构继续带 `#[serde(default)]`，`is_identity()` 与 `validate_beauty` 覆盖全部 9 个字段。
+- 新增 `SkinBeauty::needs_faces(&self) -> bool`：`dark_circles`、`nasolabial`、`neck_lines` 任一非 0 时返回 `true`；其余字段不需要人脸。
+- 新增 5 个预设常量：`PRESET_DARK_CIRCLES = 0.35`、`PRESET_NASOLABIAL = 0.30`、`PRESET_NECK_LINES = 0.25`、`PRESET_EVEN_TONE = 0.30`、`PRESET_OIL_CONTROL = 0.25`；`SkinBeauty::preset()` 的既有四项不变，并纳入这五项。内置配方的 `SkinBeauty` 五项新字段保持 `0.0`，既有配方效果不变。
+- `apply_beauty` 签名改为 `apply_beauty(image: &RgbaImage, beauty: &SkinBeauty, faces: &[Face]) -> RgbaImage`；新增五项在既有 smooth → blemish → whiten → tone 之后依次执行：dark_circles → nasolabial → neck_lines → even_tone → oil_control。`faces` 为空时三项基于人脸的特征跳过（不报错），其余照常。
+- `src/engine/session.rs` 的 beauty 步骤仅在 `beauty.needs_faces()` 时先调用 `detect_faces` 并把结果传入（检测失败按无人脸处理）；既有妆容/脸型的人脸检测位置与行为不变。
+
+**常量与几何（`d` 为眼距，`w`/`h` 为人脸框宽高；基准 `FACE`：`x=16,y=8,w=32,h=40`、眼 `(24,20)/(40,20)`、`d=16`、鼻 `(32,26)`、嘴 `(26,38)/(38,38)`）**
+
+- 暗区门控：`DETAIL_DARK_LOW = 70.0`、`DETAIL_DARK_HIGH = 170.0`，`dark = ((170 − luma) / (170 − 70)).clamp(0, 1)`（`luma` 为像素 BT.601 亮度）。
+- 提亮型三项（`l` 为 YCbCr 亮度，`mask` 为羽化后的皮肤蒙版权重）：`mix = (strength × ellipse_weight × mask × dark × FACTOR).clamp(0, 1)`，`new_l = l + (255 − l) × mix`，Cb/Cr 按 `new_l / l` 等比缩放（同美白），alpha 保持。
+- 黑眼圈：每眼椭圆 `[e.x, e.y + 0.25·d, 0.30·d, 0.14·d]`（`DARK_CIRCLE_OFFSET_Y = 0.25`、`DARK_CIRCLE_RX = 0.30`、`DARK_CIRCLE_RY = 0.14`、`DARK_CIRCLE_FACTOR = 0.35`）；两侧取最大权重。
+- 法令纹：两侧中心为鼻尖与左右嘴角连线中点（基准 `(29,32)` 与 `(35,32)`），椭圆 `[cx, cy, 0.18·d, 0.24·d]`（`NASOLABIAL_RX = 0.18`、`NASOLABIAL_RY = 0.24`、`NASOLABIAL_FACTOR = 0.30`）。
+- 颈纹：椭圆 `[face.x + 0.50·w, face.y + 1.25·h, 0.42·w, 0.18·h]`（基准中心 `(32,58)`；`NECK_LINES_CENTER_X = 0.50`、`NECK_LINES_CENTER_Y = 1.25`、`NECK_LINES_RX = 0.42`、`NECK_LINES_RY = 0.18`、`NECK_LINES_FACTOR = 0.25`）。
+- 肤色均匀：`EVEN_TONE_FACTOR = 0.50`；在全图皮肤蒙版上按 `mask` 加权求平均 Cb/Cr（`mean_cb = Σ(mask·cb) / Σmask`，`mean_cr` 同；`Σmask` 为 0 时跳过），逐像素 `new_cb = cb + (mean_cb − cb) × strength × mask × 0.50`（Cr 同），亮度不变。
+- 油光控制：`OIL_THRESHOLD = 190.0`、`OIL_FACTOR = 0.60`；仅当 `l > 190` 时 `new_l = l − (l − 190) × strength × mask × 0.60`，Cb/Cr 按 `new_l / l` 等比缩放，`l <= 190` 不变。
+
+**数值约定（`SKIN_DARK = [160,120,100]`，`y = 129.68`、`dark = 0.4032`、`soft_skin_weight = 1`；`SKIN = [210,160,140]`、`luma = 172.67`）**
+
+- 黑眼圈 `+1`：`(24,24)`（中心）→ `[182,136,114]`；`(24,25)` 权重 0.641123 → `[174,130,109]`；`+0.5` 中心 → `[171,128,107]`；眼中心 `(24,20)/(40,20)`、鼻尖 `(32,26)`、嘴角 `(26,38)/(38,38)`、嘴中点 `(32,38)`、下巴 `(32,48)` 不变；亮皮肤 `[210,160,140]`（`dark = 0`）不变。
+- 法令纹 `+1`：`(29,32)` 与 `(35,32)` → `[179,134,112]`；`(29,33)` 权重 0.868965 → `[176,132,110]`；`(29,34)` 权重 0.531051 → `[170,127,106]`；`(29,35)` 权重 0.151826 → `[163,122,102]`；鼻尖 `(32,26)`、嘴角 `(26,38)/(38,38)`、嘴中点 `(32,38)` 不变。
+- 颈纹 `+1`：`(32,58)` → `[176,132,110]`；`(32,56)/(32,60)` 权重 0.851633 → `[173,130,108]`；`(24,58)` 权重 0.416918 → `[166,125,104]`；`(32,61)` 权重 0.682919 → `[171,128,107]`；下巴 `(32,48)`、嘴 `(32,38)` 不变。
+- 肤色均匀 `+1`：8×8 左右两半 `[210,160,140,255]` 与 `[200,150,120,255]` → 左 `[210,160,138]`、右 `[200,150,122]`；Cb 差 5.0000 → 2.5000，Cr 差 0.8131 → 0.4066，亮度不变。
+- 油光控制 `+1`：`[250,220,205]`（`l = 227.26`）→ `[225,198,185]`；`+0.5` → `[238,209,195]`；`[210,160,140]`（`l = 172.67`）与 `[220,180,160]`（`l = 189.68`）不变；灰 `[220,220,220]` 非皮肤不变。
+
+**质量不变量**
+
+- 新五项为 0 时，既有四项（磨皮/祛斑/美白/肤色）输出与 v0.2.21 完全一致；`needs_faces()` 为 false 时不触发人脸检测。
+- 三项人脸特征只在各自椭圆内生效、互不牵动（隔离点：黑眼圈中心 `(24,24)`、法令纹中心 `(29,32)`、颈纹中心 `(32,58)` 在其余两项 `+1` 时不变）；支撑外像素零变化。
+- 提亮三项 `new_l >= l`、油光控制 `new_l <= l`，Cb/Cr 按亮度比例缩放；非皮肤像素逐字节不变，所有 alpha 保持。
+- 无人脸（`faces` 为空）时黑眼圈/法令纹/颈纹零变化，其余五项（含肤色均匀、油光控制）照常生效；图像为空或恒等参数时原样返回。
+
+**界面（`src/ui/beauty_bar.rs`、`src/ui/control_row.rs`、`src/app.rs`）**
+
+- `ValueField` 新增五个变体 `BeautyDarkCircles`、`BeautyNasolabial`、`BeautyNeckLines`、`BeautyEvenTone`、`BeautyOilControl`，顺序排在 `BeautyBlemish` 之后、`FaceSlim` 之前；id 分别为 `beauty-dark-circles`、`beauty-nasolabial`、`beauty-neck-lines`、`beauty-even-tone`、`beauty-oil-control`；label 为「黑眼圈」「法令纹」「颈纹」「肤色均匀」「油光控制」；`value_range` 均为 `(0.0, 1.0, 0.05)`。
+- 美颜页签从上到下依次渲染 9 行滑块：磨皮、美白、肤色、祛斑、黑眼圈、法令纹、颈纹、肤色均匀、油光控制，末尾「一键美颜」（`beauty-preset`）与「重置」（`beauty-reset`）按钮保持独占一行；新五行复用 `fraction_from_beauty` / `beauty_from_fraction` / `format_beauty`。
+- `App::field_value`、`App::value_from_fraction`、`App::apply_field` 同步映射新字段，`apply_field` 仍走 `App::set_beauty`。
+
+**MCP（`src/mcp/tools.rs`、`src/mcp/executor.rs`）**
+
+- `AdjustBeautyParams` 新增 `dark_circles`、`nasolabial`、`neck_lines`、`even_tone`、`oil_control: f32`，全部必填（不加 `#[serde(default)]`），并带 `#[schemars(range(min = 0.0, max = 1.0))]` 范围标注；`params_json` 的 `beauty` 对象与 `execute_adjust_beauty` 构造同步输出/写入 9 个字段。
+- `adjust_beauty` 工具描述补充五项新参数：黑眼圈（0–1）、法令纹（0–1）、颈纹（0–1）、肤色均匀（0–1）、油光控制（0–1）；九个参数均为必填的绝对参数。工具数量保持 23；错误前缀「美颜调整失败：」不变；缺字段仍报「参数解析失败」。
+
+**参数序列化**
+
+- `get_image_state` 与 `adjust_beauty` 的 `before`/`after` 中 `beauty` 对象包含全部 9 个键（新键默认 0.0）；旧草稿/旧配方 JSON 缺少新字段时按 0 恢复。
+
+**测试契约**
+
+- 新增 `tests/skin_detail_test.rs`（10 个测试）：默认/预设/serde 缺省、越界与 NaN 校验、黑眼圈/法令纹/颈纹/肤色均匀/油光控制各自的目标点与隔离点、无人脸跳过三项、非皮肤与 alpha 保持、新五项互不牵动。
+- 新增 `tests/mcp_skin_detail_test.rs`（3 个测试）：九字段 schema（含 `minimum`/`maximum` 与 `required`）、九字段应用后状态一致且油光控制渲染可见、越界拒绝且参数不变、缺字段报解析失败。
+- 新增 `tests/ui_skin_detail_test.rs`（3 个测试）：五控件 id/label/range/顺序（紧跟 `BeautyBlemish`）、滑块换算复用、9 行面板高度与宽度不变式。
+- 既有测试同步预改：`tests/beauty_engine_test.rs` 的 8 处 `apply_beauty` 调用补 `&[]`、默认/边界字面量与预设断言；`tests/beauty_mask_repair_test.rs` 的 3 处调用补 `&[]` 与全字段字面量；`tests/recipe_test.rs`、`tests/drafts_test.rs` 的全字段字面量；`tests/mcp_beauty_test.rs` 的九字段 JSON 与字段循环；`tests/ui_beauty_bar_test.rs` 的 `panel_height(4)` 改 `panel_height(9)`。测试基线由 827 增至 843。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -1714,6 +1780,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.19 | 发际线与额头（额头高度、发际线、太阳穴、颅顶高度；脸型页签与 adjust_face_shape 扩到二十二字段） | 已完成 |
 | v0.2.20 | 颈肩体态（颈部粗细、肩宽收放、直角肩、手臂粗细；美体页签与 adjust_body 扩到八字段） | 已完成 |
 | v0.2.21 | 妆容增强（双眼皮、眉毛、鼻影、发际线阴影、美瞳；妆容页签与 adjust_makeup 扩到十字段） | 已完成 |
+| v0.2.22 | 皮肤细节（黑眼圈、法令纹、颈纹、肤色均匀、油光控制；美颜页签与 adjust_beauty 扩到九字段） | 已完成 |
 | v0.3.0 | 收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |
 

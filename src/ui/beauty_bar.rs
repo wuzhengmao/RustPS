@@ -1,4 +1,4 @@
-//! 类别面板美颜页签：磨皮/美白/肤色/祛斑各一行滑块，一键美颜与重置独占一行。
+//! 类别面板美颜页签：磨皮/美白/肤色/祛斑/黑眼圈/法令纹/颈纹/肤色均匀/油光控制各一行滑块，一键美颜与重置独占一行。
 
 use gpui::prelude::*;
 use gpui::{IntoElement, div, px};
@@ -46,7 +46,7 @@ pub fn format_tone(value: f32) -> String {
     }
 }
 
-/// 渲染美颜页签：四行参数 + 一行按钮。
+/// 渲染美颜页签：九行参数 + 一行按钮。
 pub fn render(
     beauty: SkinBeauty,
     palette: &'static Theme,
@@ -87,6 +87,46 @@ pub fn render(
             ValueField::BeautyBlemish,
             fraction_from_beauty(beauty.blemish),
             format_beauty(beauty.blemish),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::BeautyDarkCircles,
+            fraction_from_beauty(beauty.dark_circles),
+            format_beauty(beauty.dark_circles),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::BeautyNasolabial,
+            fraction_from_beauty(beauty.nasolabial),
+            format_beauty(beauty.nasolabial),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::BeautyNeckLines,
+            fraction_from_beauty(beauty.neck_lines),
+            format_beauty(beauty.neck_lines),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::BeautyEvenTone,
+            fraction_from_beauty(beauty.even_tone),
+            format_beauty(beauty.even_tone),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::BeautyOilControl,
+            fraction_from_beauty(beauty.oil_control),
+            format_beauty(beauty.oil_control),
             row,
             palette,
             cx,
