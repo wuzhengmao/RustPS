@@ -48,9 +48,23 @@ fn contour_value_fields_are_signed_and_follow_face_group() {
             "{field:?} 顺序不符"
         );
     }
+    // v0.2.19 再追加 4 个发际线与额头控件，位于鼻唇之后、瘦身之前。
+    let head = [
+        ValueField::FaceForeheadHeight,
+        ValueField::FaceHairline,
+        ValueField::FaceTemples,
+        ValueField::FaceCrown,
+    ];
+    for (offset, field) in head.iter().enumerate() {
+        assert_eq!(
+            field.index(),
+            chin + 1 + contour.len() + eye.len() + nose_lip.len() + offset,
+            "{field:?} 顺序不符"
+        );
+    }
     assert_eq!(
         ValueField::BodySlim.index(),
-        chin + 1 + contour.len() + eye.len() + nose_lip.len(),
+        chin + 1 + contour.len() + eye.len() + nose_lip.len() + head.len(),
         "脸型字段全部位于瘦身之前"
     );
 
@@ -111,5 +125,8 @@ fn contour_format_shows_sign_and_panel_fits_window() {
     assert!(panel_height(14) < 644.0, "14 行面板必须能放进窗口");
     assert!(panel_height(18) > panel_height(14));
     assert_eq!(panel_height(18), 18.0 * 32.0 + 17.0 * 8.0);
+    // v0.2.19 再扩到 22 行（新增 4 个发际线与额头控件），同样依赖滚动。
+    assert_eq!(panel_height(22), 22.0 * 32.0 + 21.0 * 8.0);
+    assert!(panel_height(22) > panel_height(18));
     assert_eq!(row_total_width(), PANEL_INNER_WIDTH);
 }

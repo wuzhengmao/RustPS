@@ -89,6 +89,10 @@ fn nose_lip_payload(field: &str, value: f64) -> Value {
         "nose_length": pick("nose_length"),
         "mouth_corner": pick("mouth_corner"),
         "lips": pick("lips"),
+        "forehead_height": pick("forehead_height"),
+        "hairline": pick("hairline"),
+        "temples": pick("temples"),
+        "crown": pick("crown"),
     })
 }
 
@@ -153,6 +157,10 @@ fn execute_adjust_face_shape_applies_nose_lip_fields() {
             "nose_length": -0.4,
             "mouth_corner": 0.3,
             "lips": 0.65,
+            "forehead_height": 0.0,
+            "hairline": 0.0,
+            "temples": 0.0,
+            "crown": 0.0,
         }),
     );
     assert_eq!(result["ok"], true, "adjust_face_shape failed: {result}");

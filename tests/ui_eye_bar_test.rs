@@ -25,7 +25,7 @@ fn eye_value_fields_follow_brows_and_keep_all() {
         assert_eq!((min, max, step), (-1.0, 1.0, 0.05), "{field:?} 范围不符");
         assert!(ValueField::ALL.contains(field), "{field:?} 应包含在 ALL 中");
     }
-    // 眉形之后依次是 6 个眼部字段与 4 个鼻唇字段（v0.2.18），其后才是瘦身。
+    // 眉形之后依次是 6 个眼部字段、4 个鼻唇字段（v0.2.18）与 4 个发际线与额头字段（v0.2.19），其后才是瘦身。
     let nose_lip = [
         ValueField::FaceNoseWidth,
         ValueField::FaceNoseLength,
@@ -39,10 +39,23 @@ fn eye_value_fields_follow_brows_and_keep_all() {
             "{field:?} 顺序不符"
         );
     }
+    let head = [
+        ValueField::FaceForeheadHeight,
+        ValueField::FaceHairline,
+        ValueField::FaceTemples,
+        ValueField::FaceCrown,
+    ];
+    for (offset, field) in head.iter().enumerate() {
+        assert_eq!(
+            field.index(),
+            brows + 1 + EYE_FIELDS.len() + nose_lip.len() + offset,
+            "{field:?} 顺序不符"
+        );
+    }
     assert_eq!(
         ValueField::BodySlim.index(),
-        brows + 1 + EYE_FIELDS.len() + nose_lip.len(),
-        "眼部与鼻唇字段应插在眉形之后、瘦身之前"
+        brows + 1 + EYE_FIELDS.len() + nose_lip.len() + head.len(),
+        "眼部、鼻唇与发际线额头字段应插在眉形之后、瘦身之前"
     );
 }
 
@@ -93,5 +106,8 @@ fn eye_panel_fits_window_and_keeps_width() {
     assert_eq!(panel_height(18), 18.0 * ROW_HEIGHT + 17.0 * ROW_GAP);
     assert!(panel_height(18) > panel_height(14));
     assert!(panel_height(18) < 768.0, "18 行内容高度应小于最小窗口高度");
+    // 22 行面板（v0.2.19 追加 4 个发际线与额头控件）同样超出窗口，由 adjust-panel-scroll 滚动。
+    assert_eq!(panel_height(22), 22.0 * ROW_HEIGHT + 21.0 * ROW_GAP);
+    assert!(panel_height(22) > panel_height(18));
     assert_eq!(row_total_width(), PANEL_INNER_WIDTH);
 }

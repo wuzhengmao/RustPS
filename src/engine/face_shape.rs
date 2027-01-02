@@ -153,6 +153,48 @@ pub const LIPS_RADIUS_Y: f32 = 0.14;
 /// 唇部最大径向伸缩系数。
 pub const LIPS_AMOUNT: f32 = 0.35;
 
+/// 额头纵向门峰值位置（相对脸框顶部，占脸高比例）。
+pub const FOREHEAD_PEAK: f32 = 0.04;
+/// 额头纵向门下缘位置（相对脸框顶部，占脸高比例）。
+pub const FOREHEAD_BOTTOM: f32 = 0.20;
+/// 额头纵向门上缘相对脸框顶部的向上偏移（占脸高比例）。
+pub const FOREHEAD_TOP: f32 = 0.35;
+/// 额头横向门半宽（相对脸宽）。
+pub const FOREHEAD_HALF_WIDTH: f32 = 0.80;
+/// 额头最大纵向位移系数（相对脸高）。
+pub const FOREHEAD_AMOUNT: f32 = 0.04;
+
+/// 发际线窄带中心相对脸框顶部的纵向位置（占脸高比例）。
+pub const HAIRLINE_CENTER_Y: f32 = 0.06;
+/// 发际线窄带半高（相对脸高）。
+pub const HAIRLINE_HALF_HEIGHT: f32 = 0.10;
+/// 发际线横向门半宽（相对脸宽）。
+pub const HAIRLINE_HALF_WIDTH: f32 = 0.70;
+/// 发际线最大纵向位移系数（相对脸高）。
+pub const HAIRLINE_AMOUNT: f32 = 0.02;
+
+/// 太阳穴椭圆中心相对脸框左右边界的横向外移量（相对脸宽）。
+pub const TEMPLE_OFFSET: f32 = 0.06;
+/// 太阳穴椭圆中心相对脸框顶部的纵向位置（占脸高比例）。
+pub const TEMPLE_CENTER_Y: f32 = 0.24;
+/// 太阳穴椭圆支撑的横向半径（相对脸宽）。
+pub const TEMPLE_RADIUS_X: f32 = 0.20;
+/// 太阳穴椭圆支撑的纵向半径（相对脸高）。
+pub const TEMPLE_RADIUS_Y: f32 = 0.14;
+/// 太阳穴最大横向内收系数（相对脸宽）。
+pub const TEMPLE_AMOUNT: f32 = 0.04;
+
+/// 颅顶纵向门峰值位置（相对脸框顶部，占脸高比例）。
+pub const CROWN_PEAK: f32 = 0.18;
+/// 颅顶纵向门下缘位置（相对脸框顶部，占脸高比例）。
+pub const CROWN_BOTTOM: f32 = 0.02;
+/// 颅顶纵向门上缘相对脸框顶部的向上偏移（占脸高比例）。
+pub const CROWN_TOP: f32 = 0.50;
+/// 颅顶横向门半宽（相对脸宽）。
+pub const CROWN_HALF_WIDTH: f32 = 0.70;
+/// 颅顶最大纵向位移系数（相对脸高）。
+pub const CROWN_AMOUNT: f32 = 0.045;
+
 /// 脸型五官参数（绝对参数，不累加）。
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -193,10 +235,18 @@ pub struct FaceShape {
     pub mouth_corner: f32,
     /// 唇厚，范围 -1.0..=1.0，默认 0.0（正值加厚、负值减薄）。
     pub lips: f32,
+    /// 额头高度，范围 -1.0..=1.0，默认 0.0（正值抬高前额、负值压低）。
+    pub forehead_height: f32,
+    /// 发际线，范围 -1.0..=1.0，默认 0.0（正值上移、负值下移）。
+    pub hairline: f32,
+    /// 太阳穴，范围 -1.0..=1.0，默认 0.0（正值内收、负值外扩）。
+    pub temples: f32,
+    /// 颅顶高度，范围 -1.0..=1.0，默认 0.0（正值抬高、负值压低）。
+    pub crown: f32,
 }
 
 impl FaceShape {
-    /// 十八个参数均为 0 时为恒等操作。
+    /// 二十二个参数均为 0 时为恒等操作。
     pub fn is_identity(&self) -> bool {
         self.slim_face == 0.0
             && self.big_eyes == 0.0
@@ -216,6 +266,10 @@ impl FaceShape {
             && self.nose_length == 0.0
             && self.mouth_corner == 0.0
             && self.lips == 0.0
+            && self.forehead_height == 0.0
+            && self.hairline == 0.0
+            && self.temples == 0.0
+            && self.crown == 0.0
     }
 }
 
@@ -239,6 +293,10 @@ pub fn validate_face_shape(shape: &FaceShape) -> Result<(), String> {
         || !shape.nose_length.is_finite()
         || !shape.mouth_corner.is_finite()
         || !shape.lips.is_finite()
+        || !shape.forehead_height.is_finite()
+        || !shape.hairline.is_finite()
+        || !shape.temples.is_finite()
+        || !shape.crown.is_finite()
     {
         return Err("脸型参数必须是有限数值".to_string());
     }
@@ -267,6 +325,10 @@ pub fn validate_face_shape(shape: &FaceShape) -> Result<(), String> {
         ("鼻梁强度", shape.nose_length),
         ("嘴角强度", shape.mouth_corner),
         ("唇厚强度", shape.lips),
+        ("额头高度强度", shape.forehead_height),
+        ("发际线强度", shape.hairline),
+        ("太阳穴强度", shape.temples),
+        ("颅顶高度强度", shape.crown),
     ] {
         if !(-1.0..=1.0).contains(&value) {
             return Err(format!("{name} {value} 超出允许范围 [-1, 1]"));
@@ -291,7 +353,7 @@ fn smoothstep(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// 把单张脸的十八个特征位移累加到像素 `(px, py)` 的位移场 `out`。
+/// 把单张脸的二十二个特征位移累加到像素 `(px, py)` 的位移场 `out`。
 fn face_displacement(px: f32, py: f32, shape: &FaceShape, face: &Face, out: &mut [f32; 2]) {
     let w = face.width;
     let h = face.height;
@@ -567,6 +629,72 @@ fn face_displacement(px: f32, py: f32, shape: &FaceShape, face: &Face, out: &mut
         let ox = px - right_x;
         let v = (ox / rx).powi(2) + (oy / ry).powi(2);
         out[0] -= amount * falloff(v);
+    }
+
+    // 额头高度：横向门 × 纵向门，仅在前额区域上移/下移。
+    if shape.forehead_height != 0.0 {
+        let cx = face.x + 0.5 * w;
+        let horizontal = falloff(((px - cx) / (FOREHEAD_HALF_WIDTH * w)).powi(2));
+        let y_top = face.y - FOREHEAD_TOP * h;
+        let y_peak = face.y + FOREHEAD_PEAK * h;
+        let y_bottom = face.y + FOREHEAD_BOTTOM * h;
+        let vertical = if py <= y_top || py >= y_bottom {
+            0.0
+        } else if py <= y_peak {
+            smoothstep((py - y_top) / (y_peak - y_top))
+        } else {
+            1.0 - smoothstep((py - y_peak) / (y_bottom - y_peak))
+        };
+        out[1] += -shape.forehead_height * FOREHEAD_AMOUNT * h * vertical * horizontal;
+    }
+
+    // 发际线：横向门 × 窄带纵向门，沿发际线窄带上下移动。
+    if shape.hairline != 0.0 {
+        let cx = face.x + 0.5 * w;
+        let horizontal = falloff(((px - cx) / (HAIRLINE_HALF_WIDTH * w)).powi(2));
+        let cy = face.y + HAIRLINE_CENTER_Y * h;
+        let half = HAIRLINE_HALF_HEIGHT * h;
+        let d = (py - cy).abs();
+        let vertical = if d >= half {
+            0.0
+        } else {
+            smoothstep(1.0 - d / half)
+        };
+        out[1] += -shape.hairline * HAIRLINE_AMOUNT * h * vertical * horizontal;
+    }
+
+    // 太阳穴：左右太阳穴各一个椭圆支撑，正值向脸中心内收。
+    if shape.temples != 0.0 {
+        let rx = TEMPLE_RADIUS_X * w;
+        let ry = TEMPLE_RADIUS_Y * h;
+        let amount = TEMPLE_AMOUNT * w * shape.temples;
+        let y_center = face.y + TEMPLE_CENTER_Y * h;
+        let left_x = face.x - TEMPLE_OFFSET * w;
+        let ox = px - left_x;
+        let oy = py - y_center;
+        let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+        out[0] += amount * falloff(v);
+        let right_x = face.x + (1.0 + TEMPLE_OFFSET) * w;
+        let ox = px - right_x;
+        let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+        out[0] -= amount * falloff(v);
+    }
+
+    // 颅顶高度：横向门 × 头顶纵向门，仅在头顶区域上移/下移。
+    if shape.crown != 0.0 {
+        let cx = face.x + 0.5 * w;
+        let horizontal = falloff(((px - cx) / (CROWN_HALF_WIDTH * w)).powi(2));
+        let y_top = face.y - CROWN_TOP * h;
+        let y_peak = face.y - CROWN_PEAK * h;
+        let y_bottom = face.y - CROWN_BOTTOM * h;
+        let vertical = if py <= y_top || py >= y_bottom {
+            0.0
+        } else if py <= y_peak {
+            smoothstep((py - y_top) / (y_peak - y_top))
+        } else {
+            1.0 - smoothstep((py - y_peak) / (y_bottom - y_peak))
+        };
+        out[1] += -shape.crown * CROWN_AMOUNT * h * vertical * horizontal;
     }
 }
 

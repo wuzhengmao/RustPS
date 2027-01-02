@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.18 | 状态：MVP 定义 | 最后更新：2027-01-02
+> 版本：v0.2.19 | 状态：MVP 定义 | 最后更新：2027-01-02
 
 ## 一、产品定位
 
@@ -1434,6 +1434,61 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 - `get_image_state` 与 `adjust_face_shape` 的 `before`/`after` 中 `face_shape` 对象包含全部 18 个键（新键默认 0.0）。
 
+
+### 2.45 发际线与额头（v0.2.19）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-HEAD-01 | 额头高度 | 脸型新增「额头高度」绝对参数（-1..1，正值抬高前额、负值压低），前额区域纵向位移 | P0 |
+| F-HEAD-02 | 发际线 | 新增「发际线」绝对参数（-1..1，正值上移、负值下移），发际线窄带纵向位移 | P0 |
+| F-HEAD-03 | 太阳穴 | 新增「太阳穴」绝对参数（-1..1，正值内收、负值外扩），左右太阳穴椭圆横向位移 | P0 |
+| F-HEAD-04 | 颅顶高度 | 新增「颅顶高度」绝对参数（-1..1，正值抬高、负值压低），头顶区域纵向位移 | P0 |
+| F-HEAD-05 | 界面与 MCP | 脸型页签扩到 22 行滑块；`adjust_face_shape` 扩到 22 个必填字段；旧草稿/旧参数缺省为 0 | P0 |
+
+**引擎（`src/engine/face_shape.rs`）**
+
+- `FaceShape` 再新增 4 个公开字段：`forehead_height`（额头高度）、`hairline`（发际线）、`temples`（太阳穴）、`crown`（颅顶高度），均为 `f32`，允许范围 `[-1, 1]`，默认 `0.0`；结构继续带 `#[serde(default)]`，`is_identity()` 覆盖全部 22 个字段。
+- 新增公开常量（`w`/`h` 为人脸框宽高）：
+  - 额头：`FOREHEAD_PEAK = 0.04`（h）、`FOREHEAD_BOTTOM = 0.20`（h）、`FOREHEAD_TOP = 0.35`（h）、`FOREHEAD_HALF_WIDTH = 0.80`（w）、`FOREHEAD_AMOUNT = 0.04`（h）。
+  - 发际线：`HAIRLINE_CENTER_Y = 0.06`（h）、`HAIRLINE_HALF_HEIGHT = 0.10`（h）、`HAIRLINE_HALF_WIDTH = 0.70`（w）、`HAIRLINE_AMOUNT = 0.02`（h）。
+  - 太阳穴：`TEMPLE_OFFSET = 0.06`（w）、`TEMPLE_CENTER_Y = 0.24`（h）、`TEMPLE_RADIUS_X = 0.20`（w）、`TEMPLE_RADIUS_Y = 0.14`（h）、`TEMPLE_AMOUNT = 0.04`（w）。
+  - 颅顶：`CROWN_PEAK = 0.18`（h）、`CROWN_BOTTOM = 0.02`（h）、`CROWN_TOP = 0.50`（h）、`CROWN_HALF_WIDTH = 0.70`（w）、`CROWN_AMOUNT = 0.045`（h）。
+- 位移规则（在既有 18 项位移之外按脸累加，均以原始像素坐标求值，共用 `falloff(v) = (1 - v)^2`；四项不依赖眼距，位于 `eye_distance > 1e-3` 块外，沿用 `smoothstep(t)`，`t` 钳制到 0..1 为 `t^2(3-2t)`）：
+  - 额头：`cx = face.x + 0.5·w`；`horizontal = falloff(((px - cx) / (FOREHEAD_HALF_WIDTH·w))^2)`；`y_top = face.y - FOREHEAD_TOP·h`、`y_peak = face.y + FOREHEAD_PEAK·h`、`y_bottom = face.y + FOREHEAD_BOTTOM·h`；`vertical`：`py <= y_top || py >= y_bottom` 取 0，`py <= y_peak` 取 `smoothstep((py - y_top) / (y_peak - y_top))`，否则取 `1 - smoothstep((py - y_peak) / (y_bottom - y_peak))`；`out.y += -forehead_height·FOREHEAD_AMOUNT·h·vertical·horizontal`（正值上移 → 前额抬高）。
+  - 发际线：`cx` 同额头；`horizontal = falloff(((px - cx) / (HAIRLINE_HALF_WIDTH·w))^2)`；`cy = face.y + HAIRLINE_CENTER_Y·h`、`half = HAIRLINE_HALF_HEIGHT·h`、`d = |py - cy|`；`vertical = if d >= half { 0 } else { smoothstep(1 - d / half) }`；`out.y += -hairline·HAIRLINE_AMOUNT·h·vertical·horizontal`（正值上移 → 发际线抬高）。
+  - 太阳穴：左右椭圆中心 `(face.x - TEMPLE_OFFSET·w, face.y + TEMPLE_CENTER_Y·h)` 与 `(face.x + (1 + TEMPLE_OFFSET)·w, face.y + TEMPLE_CENTER_Y·h)`，半径 `rx = TEMPLE_RADIUS_X·w`、`ry = TEMPLE_RADIUS_Y·h`；`amount = TEMPLE_AMOUNT·w·temples`；左 `out.x += amount·falloff(v_L)`，右 `out.x += -amount·falloff(v_R)`（正值内收 → 太阳穴收窄）。
+  - 颅顶：`cx` 同额头；`horizontal = falloff(((px - cx) / (CROWN_HALF_WIDTH·w))^2)`；`y_top = face.y - CROWN_TOP·h`、`y_peak = face.y - CROWN_PEAK·h`、`y_bottom = face.y - CROWN_BOTTOM·h`；`vertical` 与额头同构；`out.y += -crown·CROWN_AMOUNT·h·vertical·horizontal`（正值上移 → 头顶抬高）。
+- 校验（`validate_face_shape`）：非有限值仍返回「脸型参数必须是有限数值」；新增字段越界时分别返回「额头高度强度 / 发际线强度 / 太阳穴强度 / 颅顶高度强度 {value} 超出允许范围 [-1, 1]」。
+- 质量不变量（基准脸 `x=16,y=8,w=32,h=40`、`eL=(24,20)`、`eR=(40,20)`、鼻 `(32,26)`、嘴 `(26,38)/(38,38)`）：
+  - 新 4 项同时取 `+1` 或 `-1` 的 64×64 网格最大分量 `2.4722`（`(32,1)`，额头与颅顶叠加），小于 `0.08·max(w,h)=3.2`；逆映射 0.5 网格最小步长：`+1` 横向 `0.3479`（`(10.5,18)`）、纵向 `0.1683`（`(32,13)`）；`-1` 横向 `0.3476`（`(46.5,18)`）、纵向 `0.3273`（`(32,8.5)`），均大于 `0.05`（单调性按参数组校验：既有四项、轮廓四项、眼部六项、鼻唇四项、发际线与额头四项各自成立）。
+  - 全部 22 项同时取 `±1` 时最大分量 `2.8485`（`(14,37)`，与 18 项相同），上界仍成立（跨组叠加仅保证上界，不保证严格单调）；无脸 / 零尺寸 / 恒等返回原图，alpha 保持。
+  - 特征隔离：额头只影响前额（眼中心、鼻尖、嘴角、嘴中点、下巴、眉中心位移为 0）；发际线只影响发际线窄带（同上各点为 0）；太阳穴只影响左右太阳穴（同上各点为 0，且只产生横向位移）；颅顶只影响头顶（同上各点为 0）。新字段为 0 时旧参数结果不变。
+  - 位移为纯纵/纯横（太阳穴 `out.y = 0`，额头/发际线/颅顶 `out.x = 0`）。
+  - 幅度参考（脸宽 465px 的自拍照，基准脸宽 32px，缩放约 14.5×）：额头约 23px、发际线约 12px、太阳穴约 19px、颅顶约 26px。
+- 无眼距退化影响（`eye_distance <= 1e-3`：四项仍生效，不产生 NaN；依赖眼距的既有项目仍为 0）。
+- 公开 API：`face_warp_displacement`、`apply_face_shape`、`validate_face_shape` 签名不变；`src/engine/mod.rs` 既有导出保持可用。
+
+**会话与历史**
+
+- `EditSession::set_face_shape` 校验全部 22 项；值完全相同时不记历史；历史标签仍为「脸型」。
+- 草稿、配方、批量参数经 serde 序列化：缺少新字段的旧数据按默认 0 处理；5 个内置配方的新字段保持 0。
+
+**界面（`src/ui/face_shape_bar.rs`、`src/ui/control_row.rs`、`src/app.rs`）**
+
+- `ValueField` 新增 `FaceForeheadHeight`、`FaceHairline`、`FaceTemples`、`FaceCrown`，顺序排在 `FaceLips` 之后、`BodySlim` 之前；id 分别为 `face-forehead-height`、`face-hairline`、`face-temples`、`face-crown`；label 为「额头高度」「发际线」「太阳穴」「颅顶高度」；`value_range` 均为 `(-1.0, 1.0, 0.05)`。
+- 脸型页签从上到下依次渲染 22 行滑块：瘦脸、大眼、瘦鼻、下巴、颧骨、人中、下颌线、眉形、眼距、开眼角、眼尾、眼睑下至、卧蚕、眼袋、鼻翼、鼻梁、嘴角、唇厚、额头高度、发际线、太阳穴、颅顶高度，末尾「重置」按钮（`face-reset`）不变；新 4 行使用既有的有符号格式。
+- `App::field_value`、`App::value_from_fraction`、`App::apply_field` 同步映射新字段，`apply_field` 仍走 `App::set_face_shape`。
+
+**MCP（`src/mcp/tools.rs`、`src/mcp/executor.rs`）**
+
+- `AdjustFaceShapeParams` 新增 `forehead_height`、`hairline`、`temples`、`crown: f32`，全部必填（不加 `#[serde(default)]`）；`params_json` 的 `face_shape` 对象与 `execute_adjust_face_shape` 构造同步输出/写入 22 个字段。
+- `adjust_face_shape` 工具描述补充四参数的方向说明（含范围 -1–1 与正负含义）；18 个旧字段描述不变。
+- 工具数量保持 23；错误前缀「脸型调整失败：」不变；缺字段仍报「参数解析失败」。
+
+**参数序列化**
+
+- `get_image_state` 与 `adjust_face_shape` 的 `before`/`after` 中 `face_shape` 对象包含全部 22 个键（新键默认 0.0）。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -1543,6 +1598,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.16 | 面部轮廓精修（颧骨、人中、下颌线、眉形；脸型页签扩展与 adjust_face_shape 八字段） | 已完成 |
 | v0.2.17 | 眼部精修（眼距、开眼角、眼尾、眼睑下至、卧蚕、眼袋；眉形位移支撑上移与增幅；脸型页签与 adjust_face_shape 扩到十四字段） | 已完成 |
 | v0.2.18 | 鼻唇精修（鼻翼、鼻梁、嘴角、唇厚；脸型页签与 adjust_face_shape 扩到十八字段） | 已完成 |
+| v0.2.19 | 发际线与额头（额头高度、发际线、太阳穴、颅顶高度；脸型页签与 adjust_face_shape 扩到二十二字段） | 已完成 |
 | v0.3.0 | 收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |
 

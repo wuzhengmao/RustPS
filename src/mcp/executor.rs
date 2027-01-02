@@ -132,6 +132,10 @@ fn params_json(params: EditParams) -> Value {
             "nose_length": params.face_shape.nose_length,
             "mouth_corner": params.face_shape.mouth_corner,
             "lips": params.face_shape.lips,
+            "forehead_height": params.face_shape.forehead_height,
+            "hairline": params.face_shape.hairline,
+            "temples": params.face_shape.temples,
+            "crown": params.face_shape.crown,
         },
         "body": {
             "slim_body": params.body.slim_body,
@@ -675,6 +679,10 @@ fn execute_adjust_face_shape(session: &SharedSession, arguments: &Value) -> Valu
         nose_length: params.nose_length,
         mouth_corner: params.mouth_corner,
         lips: params.lips,
+        forehead_height: params.forehead_height,
+        hairline: params.hairline,
+        temples: params.temples,
+        crown: params.crown,
     };
     let before = params_json(edit_session.params());
     if let Err(error) = edit_session.set_face_shape(shape) {

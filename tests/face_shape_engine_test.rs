@@ -95,6 +95,10 @@ fn face_shape_default_is_identity() {
             nose_length: 0.0,
             mouth_corner: 0.0,
             lips: 0.0,
+            forehead_height: 0.0,
+            hairline: 0.0,
+            temples: 0.0,
+            crown: 0.0,
         }
     );
 
@@ -181,6 +185,10 @@ fn face_shape_no_faces_returns_clone() {
         nose_length: 0.0,
         mouth_corner: 0.0,
         lips: 0.0,
+        forehead_height: 0.0,
+        hairline: 0.0,
+        temples: 0.0,
+        crown: 0.0,
     };
     let output = apply_face_shape(&image, &shape, &[]);
     assert_eq!(output.dimensions(), image.dimensions());

@@ -122,6 +122,10 @@ pub enum ValueField {
     FaceNoseLength,
     FaceMouthCorner,
     FaceLips,
+    FaceForeheadHeight,
+    FaceHairline,
+    FaceTemples,
+    FaceCrown,
     BodySlim,
     BodyWaist,
     BodyLegs,
@@ -176,6 +180,10 @@ impl ValueField {
         ValueField::FaceNoseLength,
         ValueField::FaceMouthCorner,
         ValueField::FaceLips,
+        ValueField::FaceForeheadHeight,
+        ValueField::FaceHairline,
+        ValueField::FaceTemples,
+        ValueField::FaceCrown,
         ValueField::BodySlim,
         ValueField::BodyWaist,
         ValueField::BodyLegs,
@@ -230,6 +238,10 @@ impl ValueField {
             ValueField::FaceNoseLength => "face-nose-length",
             ValueField::FaceMouthCorner => "face-mouth-corner",
             ValueField::FaceLips => "face-lips",
+            ValueField::FaceForeheadHeight => "face-forehead-height",
+            ValueField::FaceHairline => "face-hairline",
+            ValueField::FaceTemples => "face-temples",
+            ValueField::FaceCrown => "face-crown",
             ValueField::BodySlim => "body-slim",
             ValueField::BodyWaist => "body-waist",
             ValueField::BodyLegs => "body-legs",
@@ -293,6 +305,10 @@ impl ValueField {
             ValueField::FaceNoseLength => "鼻梁",
             ValueField::FaceMouthCorner => "嘴角",
             ValueField::FaceLips => "唇厚",
+            ValueField::FaceForeheadHeight => "额头高度",
+            ValueField::FaceHairline => "发际线",
+            ValueField::FaceTemples => "太阳穴",
+            ValueField::FaceCrown => "颅顶高度",
             ValueField::BodySlim => "瘦身",
             ValueField::BodyWaist => "瘦腰",
             ValueField::BodyLegs => "瘦腿",
@@ -345,7 +361,11 @@ pub fn value_range(field: ValueField) -> (f32, f32, f32) {
         | ValueField::FaceNoseWidth
         | ValueField::FaceNoseLength
         | ValueField::FaceMouthCorner
-        | ValueField::FaceLips => (-1.0, 1.0, 0.05),
+        | ValueField::FaceLips
+        | ValueField::FaceForeheadHeight
+        | ValueField::FaceHairline
+        | ValueField::FaceTemples
+        | ValueField::FaceCrown => (-1.0, 1.0, 0.05),
         ValueField::BodySlim
         | ValueField::BodyWaist
         | ValueField::BodyLegs

@@ -148,6 +148,10 @@ fn execute_adjust_face_shape_returns_before_after() {
             "nose_length": 0.0,
             "mouth_corner": 0.0,
             "lips": 0.0,
+            "forehead_height": 0.0,
+            "hairline": 0.0,
+            "temples": 0.0,
+            "crown": 0.0,
         }),
     );
     assert_ok(&result);
@@ -210,6 +214,10 @@ fn execute_adjust_face_shape_rejects_out_of_range() {
             "nose_length": 0.0,
             "mouth_corner": 0.0,
             "lips": 0.0,
+            "forehead_height": 0.0,
+            "hairline": 0.0,
+            "temples": 0.0,
+            "crown": 0.0,
         }),
     );
     let error = error_text(&result);
@@ -267,6 +275,10 @@ fn execute_adjust_face_shape_requires_open_image() {
             "nose_length": 0.0,
             "mouth_corner": 0.0,
             "lips": 0.0,
+            "forehead_height": 0.0,
+            "hairline": 0.0,
+            "temples": 0.0,
+            "crown": 0.0,
         }),
     );
     let error = error_text(&result);

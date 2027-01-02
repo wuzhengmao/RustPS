@@ -213,6 +213,10 @@ fn draft_params_serde_roundtrip() {
             nose_length: 0.0,
             mouth_corner: 0.0,
             lips: 0.0,
+            forehead_height: 0.0,
+            hairline: 0.0,
+            temples: 0.0,
+            crown: 0.0,
         },
         body: BodyShape {
             slim_body: 0.25,

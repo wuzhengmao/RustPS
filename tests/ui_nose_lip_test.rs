@@ -23,10 +23,24 @@ fn nose_lip_value_fields_follow_eye_group_and_keep_all() {
         assert_eq!((min, max, step), (-1.0, 1.0, 0.05), "{field:?} 范围不符");
         assert!(ValueField::ALL.contains(field), "{field:?} 应包含在 ALL 中");
     }
+    // v0.2.19 在鼻唇之后追加 4 个发际线与额头字段，其后才是瘦身。
+    let head = [
+        ValueField::FaceForeheadHeight,
+        ValueField::FaceHairline,
+        ValueField::FaceTemples,
+        ValueField::FaceCrown,
+    ];
+    for (offset, field) in head.iter().enumerate() {
+        assert_eq!(
+            field.index(),
+            eye_bags + 1 + NOSE_LIP_FIELDS.len() + offset,
+            "{field:?} 顺序不符"
+        );
+    }
     assert_eq!(
         ValueField::BodySlim.index(),
-        eye_bags + 1 + NOSE_LIP_FIELDS.len(),
-        "4 个鼻唇字段应插在眼袋之后、瘦身之前"
+        eye_bags + 1 + NOSE_LIP_FIELDS.len() + head.len(),
+        "鼻唇与发际线额头字段应插在眼袋之后、瘦身之前"
     );
 }
 
@@ -64,5 +78,8 @@ fn nose_lip_panel_height_and_width() {
         panel_height(18) > 644.0,
         "18 行面板应超出最小窗口高度，依赖滚动"
     );
+    // v0.2.19 扩到 22 行（新增 4 个发际线与额头控件），面板更高、仍由滚动承载。
+    assert_eq!(panel_height(22), 22.0 * ROW_HEIGHT + 21.0 * ROW_GAP);
+    assert!(panel_height(22) > panel_height(18));
     assert_eq!(row_total_width(), PANEL_INNER_WIDTH);
 }

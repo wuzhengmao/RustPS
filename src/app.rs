@@ -2527,6 +2527,10 @@ impl App {
             ValueField::FaceNoseLength => params.face_shape.nose_length,
             ValueField::FaceMouthCorner => params.face_shape.mouth_corner,
             ValueField::FaceLips => params.face_shape.lips,
+            ValueField::FaceForeheadHeight => params.face_shape.forehead_height,
+            ValueField::FaceHairline => params.face_shape.hairline,
+            ValueField::FaceTemples => params.face_shape.temples,
+            ValueField::FaceCrown => params.face_shape.crown,
             ValueField::BodySlim => params.body.slim_body,
             ValueField::BodyWaist => params.body.slim_waist,
             ValueField::BodyLegs => params.body.slim_legs,
@@ -2582,7 +2586,11 @@ impl App {
             | ValueField::FaceNoseWidth
             | ValueField::FaceNoseLength
             | ValueField::FaceMouthCorner
-            | ValueField::FaceLips => face_shape_bar::signed_from_fraction(fraction),
+            | ValueField::FaceLips
+            | ValueField::FaceForeheadHeight
+            | ValueField::FaceHairline
+            | ValueField::FaceTemples
+            | ValueField::FaceCrown => face_shape_bar::signed_from_fraction(fraction),
             ValueField::BodySlim
             | ValueField::BodyWaist
             | ValueField::BodyLegs
@@ -2854,6 +2862,34 @@ impl App {
             ValueField::FaceLips => self.set_face_shape(
                 FaceShape {
                     lips: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::FaceForeheadHeight => self.set_face_shape(
+                FaceShape {
+                    forehead_height: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::FaceHairline => self.set_face_shape(
+                FaceShape {
+                    hairline: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::FaceTemples => self.set_face_shape(
+                FaceShape {
+                    temples: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::FaceCrown => self.set_face_shape(
+                FaceShape {
+                    crown: value,
                     ..params.face_shape
                 },
                 cx,

@@ -403,7 +403,7 @@ fn nose_lip_degenerate_eye_distance_is_zero() {
 #[test]
 fn nose_lip_warp_is_bounded_monotone_and_zero_outside_support() {
     let bound = 0.08 * FACE.width.max(FACE.height);
-    let all18 = |sign: f32| FaceShape {
+    let all22 = |sign: f32| FaceShape {
         slim_face: sign,
         big_eyes: sign,
         slim_nose: sign,
@@ -422,6 +422,10 @@ fn nose_lip_warp_is_bounded_monotone_and_zero_outside_support() {
         nose_length: sign,
         mouth_corner: sign,
         lips: sign,
+        forehead_height: sign,
+        hairline: sign,
+        temples: sign,
+        crown: sign,
     };
     let nose_lip4 = |sign: f32| FaceShape {
         nose_width: sign,
@@ -431,14 +435,14 @@ fn nose_lip_warp_is_bounded_monotone_and_zero_outside_support() {
         ..FaceShape::default()
     };
     for sign in [1.0_f32, -1.0] {
-        // 全部 18 项 ±1：只校验位移上界。
-        let shape = all18(sign);
+        // 全部 22 项 ±1：只校验位移上界。
+        let shape = all22(sign);
         for iy in 0..=64 {
             for ix in 0..=64 {
                 let [dx, dy] = disp(&shape, ix as f32, iy as f32);
                 assert!(
                     dx.abs() <= bound && dy.abs() <= bound,
-                    "18 项叠加位移超出上限 {bound}：({ix}, {iy}) -> ({dx}, {dy})"
+                    "22 项叠加位移超出上限 {bound}：({ix}, {iy}) -> ({dx}, {dy})"
                 );
             }
         }

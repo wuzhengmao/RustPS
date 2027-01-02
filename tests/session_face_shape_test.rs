@@ -91,6 +91,10 @@ fn describe_change_labels_face_shape() {
         nose_length: 0.0,
         mouth_corner: 0.0,
         lips: 0.0,
+        forehead_height: 0.0,
+        hairline: 0.0,
+        temples: 0.0,
+        crown: 0.0,
     };
     let before = EditParams::default();
     let after = EditParams {
