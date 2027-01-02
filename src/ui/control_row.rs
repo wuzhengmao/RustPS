@@ -742,13 +742,14 @@ pub fn panel_button(
 /// 带选中态与可选固定宽度的面板按钮。
 pub fn panel_button_selectable(
     id: impl Into<gpui::ElementId>,
-    label: &'static str,
+    label: impl AsRef<str>,
     selected: bool,
     width: Option<f32>,
     palette: &'static Theme,
     cx: &mut Context<App>,
     on_click: impl Fn(&mut App, &mut Context<App>) + 'static,
 ) -> impl IntoElement {
+    let label: gpui::SharedString = label.as_ref().to_string().into();
     let mut button = div()
         .id(id)
         .flex()

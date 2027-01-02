@@ -1,4 +1,4 @@
-//! 类别面板脸型页签：瘦脸/大眼/瘦鼻/下巴、四项轮廓、六项眼部、四项鼻唇与四项发际线额头滑块各一行，重置独占一行。
+//! 类别面板脸型页签：瘦脸/大眼/瘦鼻/下巴、四项轮廓、六项眼部、四项鼻唇与四项发际线额头滑块各一行，末尾为智能推荐与重置按钮行。
 
 use gpui::prelude::*;
 use gpui::{IntoElement, div, px};
@@ -9,6 +9,9 @@ use crate::ui::control_row::{
     ROW_GAP, RowContext, ValueField, button_row, panel_button, slider_row,
 };
 use crate::ui::theme::Theme;
+
+/// 「智能推荐」按钮的元素 id。
+pub const FACE_RECOMMEND_ID: &str = "face-recommend";
 
 /// 把 0..=1 的单位值映射到滑块位置比例。
 pub fn fraction_from_unit(value: f32) -> f32 {
@@ -256,11 +259,21 @@ pub fn render(
             palette,
             cx,
         ))
-        .child(button_row().child(panel_button(
-            "face-reset",
-            "重置",
-            palette,
-            cx,
-            App::reset_face_shape,
-        )))
+        .child(
+            button_row()
+                .child(panel_button(
+                    FACE_RECOMMEND_ID,
+                    "智能推荐",
+                    palette,
+                    cx,
+                    App::apply_face_recommendation,
+                ))
+                .child(panel_button(
+                    "face-reset",
+                    "重置",
+                    palette,
+                    cx,
+                    App::reset_face_shape,
+                )),
+        )
 }

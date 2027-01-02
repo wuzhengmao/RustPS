@@ -5,5 +5,6 @@ pub mod drafts;
 pub mod engine;
 pub mod llm;
 pub mod mcp;
+pub mod recipe_store;
 pub mod settings;
 pub mod ui;

@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.22 | 状态：MVP 定义 | 最后更新：2027-01-02
+> 版本：v0.2.23 | 状态：MVP 定义 | 最后更新：2027-01-02
 
 ## 一、产品定位
 
@@ -1668,6 +1668,83 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - 新增 `tests/ui_skin_detail_test.rs`（3 个测试）：五控件 id/label/range/顺序（紧跟 `BeautyBlemish`）、滑块换算复用、9 行面板高度与宽度不变式。
 - 既有测试同步预改：`tests/beauty_engine_test.rs` 的 8 处 `apply_beauty` 调用补 `&[]`、默认/边界字面量与预设断言；`tests/beauty_mask_repair_test.rs` 的 3 处调用补 `&[]` 与全字段字面量；`tests/recipe_test.rs`、`tests/drafts_test.rs` 的全字段字面量；`tests/mcp_beauty_test.rs` 的九字段 JSON 与字段循环；`tests/ui_beauty_bar_test.rs` 的 `panel_height(4)` 改 `panel_height(9)`。测试基线由 827 增至 843。
 
+### 2.49 智能与预设（v0.2.23）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-SMART-01 | 脸型五官推荐 | 引擎按人脸框与 5 关键点比例计算 7 项脸型参数建议值（slim_face、eye_spacing、forehead_height、chin、nose_length、philtrum、lips），量化到 0.05 并钳在允许范围内 | P0 |
+| F-SMART-02 | 推荐应用 | 脸型页签新增「智能推荐」按钮，对当前渲染结果中面积最大的人脸给出建议值并合并到当前脸型（只覆盖 7 个推荐字段，其余字段保留），一次历史可撤销 | P0 |
+| F-SMART-03 | MCP 推荐输出 | `detect_faces` 返回的每个 face 对象新增 `recommendation`（22 个脸型字段的完整建议值，推荐字段为建议值、其余 0.0），工具数量仍为 23 | P0 |
+| F-SMART-04 | 更多一键风格 | 内置配方新增「清新」（fresh）、「复古」（retro）、「冷艳」（cool）三个，`RecipeId::ALL` 扩到 8 个；配方页签、批量处理与 MCP `apply_recipe` 自动支持 | P0 |
+| F-SMART-05 | 自定义配方保存 | 配方页签新增配方名称输入、「保存当前配方」与自定义配方列表（套用/删除），持久化到 `recipes.json`（最多 50 条），文件缺失或损坏按空处理 | P0 |
+
+**引擎：脸型五官推荐（新增 `src/engine/recommend.rs`）**
+
+- 新增常量（`d` 为眼距，`w`/`h` 为人脸框宽高）：`RECOMMEND_STEP = 0.05`、`RECOMMEND_ASPECT_TARGET = 0.72`、`RECOMMEND_ASPECT_SPAN = 0.18`、`RECOMMEND_EYE_SPACING_TARGET = 0.42`、`RECOMMEND_EYE_SPACING_SPAN = 0.16`、`RECOMMEND_EYE_HEIGHT_TARGET = 0.36`、`RECOMMEND_EYE_HEIGHT_SPAN = 0.12`、`RECOMMEND_CHIN_TARGET = 0.26`、`RECOMMEND_CHIN_SPAN = 0.12`、`RECOMMEND_NOSE_RATIO_TARGET = 0.55`、`RECOMMEND_NOSE_RATIO_SPAN = 0.25`、`RECOMMEND_PHILTRUM_TARGET = 0.17`、`RECOMMEND_PHILTRUM_SPAN = 0.12`、`RECOMMEND_MOUTH_WIDTH_TARGET = 0.38`、`RECOMMEND_MOUTH_WIDTH_SPAN = 0.20`。
+- 测量（`e0/e1` 双眼、`nose` 鼻尖、`m0/m1` 两嘴角；`eye_y = (e0.y + e1.y)/2`、`mouth_y = (m0.y + m1.y)/2`）：`aspect = w/h`、`eye_spacing = d/w`、`eye_height = (eye_y − face.y)/h`、`nose_ratio = (nose.y − eye_y)/(mouth_y − eye_y)`、`philtrum = (mouth_y − nose.y)/h`、`chin = (face.y + h − mouth_y)/h`、`mouth_width = |m1 − m0|/w`。
+- 公式与钳制：`slim_face = clamp((aspect − 0.72)/0.18, 0, 1)`；`eye_spacing = clamp((0.42 − eye_spacing)/0.16, -1, 1)`；`forehead_height = clamp((0.36 − eye_height)/0.12, -1, 1)`；`chin = clamp((0.26 − chin)/0.12, -1, 1)`；`nose_length = clamp((0.55 − nose_ratio)/0.25, -1, 1)`；`philtrum = clamp((philtrum − 0.17)/0.12, -1, 1)`；`lips = clamp((0.38 − mouth_width)/0.20, -1, 1)`。所有结果按 `RECOMMEND_STEP` 就近取整（`(value/0.05).round() × 0.05`，再取两位小数，零值规范为 `0.0`）。
+- `pub fn recommend_face_shape(face: &Face) -> FaceShape`：只填充上述 7 项，其余 15 项为 0；`w <= 1e-3 || h <= 1e-3 || d <= 1e-3 || mouth_y − eye_y <= 1e-3` 时返回 `FaceShape::default()`（退化人脸全 0）。
+- `pub fn merge_recommendation(current: FaceShape, recommended: &FaceShape) -> FaceShape`：返回 `current` 的副本，仅用 `recommended` 覆盖 7 个推荐字段，其余 15 个字段保持 `current`。
+- `src/engine/mod.rs` 注册 `pub mod recommend;` 并导出 `recommend_face_shape`、`merge_recommendation` 及常量（测试可用 `rustps::engine::recommend::*` 或 `rustps::engine::recommend_face_shape`）。
+
+**推荐数值约定（基准 `FACE`：`x=20,y=10,w=40,h=48`、关键点 `[[30,30],[50,30],[40,38],[33,50],[47,50]]`，`d = 20`）**
+
+- 基准人脸：`slim_face = 0.65`、`eye_spacing = -0.50`、`forehead_height = -0.45`、`chin = 0.80`、`nose_length = 0.60`、`philtrum = 0.65`、`lips = 0.15`。
+- 宽脸 `w=48,h=40` → `slim_face = 1.00`；窄脸 `w=30,h=48` → `slim_face = 0.00`。
+- 宽眼距（眼 `(22,30)/(58,30)`，`d = 36`）→ `eye_spacing = -1.00`；窄眼距（眼 `(34,30)/(46,30)`，`d = 12`）→ `eye_spacing = 0.75`。
+- 眼线 `y=26`、嘴角 `y=46` → `forehead_height = 0.20`、`chin = 0.10`；鼻尖 `(40,44)` → `nose_length = -0.60`、`philtrum = -0.40`；嘴角 `(27,50)/(47,50)`（嘴宽 20）→ `lips = -0.60`。
+- 退化人脸（`width = 0`、眼距 0 或 `mouth_y <= eye_y`）→ 全部 0；极端比例（`w=400,h=10`）各项钳在 `[-1, 1]`：`slim_face = 1.00`、`eye_spacing = 1.00`、`forehead_height = -1.00`、`chin = 1.00`、`nose_length = 0.60`、`philtrum = 1.00`、`lips = 1.00`，且 `validate_face_shape` 通过。
+
+**引擎：内置配方扩展（`src/engine/recipe.rs`）**
+
+- `RecipeId` 新增 `Fresh`、`Retro`、`Cool`：id 为 `fresh`、`retro`、`cool`，label 为「清新」「复古」「冷艳」；`RecipeId::ALL` 顺序为 Natural、Refined、Sweet、Contour、Studio、Fresh、Retro、Cool（共 8 个）；`from_id` 同步识别三个新 id。
+- `Recipe` 增加 `Serialize, Deserialize` 与 `#[serde(default)]`（自定义配方 JSON 持久化需要；旧配方 JSON 缺字段按 0 恢复）。
+- 新配方数值（未列出的字段一律 0.0）：
+  - 清新（Fresh）：美颜 smooth 0.35、whiten 0.35、tone 0.05、blemish 0.25、even_tone 0.15、oil_control 0.10；脸型 slim_face 0.20、big_eyes 0.20、slim_nose 0.15、inner_corner 0.05、outer_corner 0.05、aegyo_sal 0.05、nose_width -0.05、mouth_corner 0.05、lips 0.05；美体 slim_body 0.15、slim_waist 0.15、slim_legs 0.10、long_legs 0.10；妆容 lipstick 0.35、blush 0.30、eyeshadow 0.15、contour 0.10、highlight 0.20、double_eyelid 0.20、brows 0.20、nose_shadow 0.10、hairline_shadow 0.05、contacts 0.10；虚化 strength 0.30。
+  - 复古（Retro）：美颜 smooth 0.40、whiten 0.10、tone 0.15、blemish 0.30、even_tone 0.10；脸型 slim_face 0.30、big_eyes 0.10、slim_nose 0.10、chin 0.05、brows 0.05、mouth_corner 0.10、lips 0.10；美体 slim_body 0.20、slim_waist 0.25、slim_legs 0.15、long_legs 0.10；妆容 lipstick 0.50、blush 0.25、eyeshadow 0.30、contour 0.35、highlight 0.25、brows 0.25、nose_shadow 0.15、hairline_shadow 0.10；虚化 strength 0.25。
+  - 冷艳（Cool）：美颜 smooth 0.45、whiten 0.30、tone -0.15、blemish 0.35、dark_circles 0.10、even_tone 0.10、oil_control 0.15；脸型 slim_face 0.45、big_eyes 0.20、slim_nose 0.25、chin 0.10、cheekbones 0.20、jawline 0.15、inner_corner 0.05、outer_corner 0.10、nose_width -0.10、mouth_corner -0.05、brows 0.10；美体 slim_body 0.25、slim_waist 0.30、slim_legs 0.20、long_legs 0.15；妆容 lipstick 0.60、blush 0.15、eyeshadow 0.45、contour 0.50、highlight 0.30、double_eyelid 0.30、brows 0.30、nose_shadow 0.30、hairline_shadow 0.15、contacts 0.25；虚化 strength 0.40。
+- 既有 5 个配方数值不变；新配方全部通过 `Recipe::validate`，且非恒等。
+
+**引擎：自定义配方存储（新增 `src/recipe_store.rs`）**
+
+- 常量：`RECIPES_FILE_NAME = "recipes.json"`、`MAX_CUSTOM_RECIPES = 50`、`DEFAULT_RECIPE_NAME_PREFIX = "自定义 "`、`MAX_RECIPE_NAME_CHARS = 24`。
+- `CustomRecipe { id: String, name: String, recipe: Recipe, updated_at: u64 }`（`Default`、`Serialize`、`Deserialize`，`#[serde(default)]`）；`CustomRecipeStore { recipes: Vec<CustomRecipe> }`（`Default`、`Serialize`、`Deserialize`，`#[serde(default)]`）。
+- 方法：`next_number() -> usize`（解析既有 `custom-<n>` 的最大 n + 1，无则 1）；`next_id() -> String`（`custom-{n}`）；`upsert(recipe)`（同 id 替换，否则追加；超过 50 条时丢弃 `updated_at` 最小、同时间按 id 升序最前的一条）；`get(id) -> Option<&CustomRecipe>`；`remove(id) -> bool`；`sorted() -> Vec<&CustomRecipe>`（`updated_at` 降序、同值按 id 升序）；`is_empty() -> bool`。
+- 自由函数：`default_recipe_name(number) -> String`（`"自定义 {number}"`）；`normalize_recipe_name(name, number) -> String`（去首尾空白、按字符截断到 24 个字符；结果为空则回退 `default_recipe_name(number)`）；`recipes_path_for(platform, env) -> Option<PathBuf>`（与 `drafts_path_for` 同规则：Windows `%APPDATA%/RustPS/recipes.json`；Other `$XDG_CONFIG_HOME/rustps/recipes.json`（须为绝对路径）否则 `$HOME/.config/rustps/recipes.json`；环境变量为空或缺失返回 `None`）；`recipes_path() -> Option<PathBuf>`；`load_from(path) -> CustomRecipeStore`（文件缺失、损坏或格式不符均返回空集合，不 panic）；`save_to(path, &store) -> io::Result<()>`（自动创建父目录，pretty JSON 写盘）。
+- `src/lib.rs` 注册 `pub mod recipe_store;`。
+
+**界面（`src/ui/face_shape_bar.rs`、`src/ui/recipe_bar.rs`、`src/ui/adjust_bar.rs`、`src/app.rs`）**
+
+- 脸型页签按钮行在「重置」前新增「智能推荐」按钮：`src/ui/face_shape_bar.rs` 新增公开常量 `FACE_RECOMMEND_ID = "face-recommend"`，点击调用 `App::apply_face_recommendation`；按钮顺序 智能推荐 → 重置（`face-reset`），尺寸沿用 `panel_button`；脸型面板行数与高度不变。
+- 配方页签：新增公开常量 `RECIPE_SAVE_CUSTOM_ID = "recipe-save-custom"`、`RECIPE_NAME_INPUT_ID = "recipe-name-input"`；函数 `custom_recipe_button_id(id) -> String`（`recipe-{id}`）、`custom_recipe_delete_id(id) -> String`（`recipe-delete-{id}`）；`RECIPE_PANEL_ROWS = RecipeId::ALL.len() + 3`（8 个内置按钮 + 名称输入行 + 保存按钮行 + 重置按钮行 = 11）；`recipe_panel_height(custom_count: usize) -> f32 = panel_height(RECIPE_PANEL_ROWS + custom_count)`；`render(custom: &CustomRecipeStore, name_input: &Entity<TextInput>, palette: &'static Theme, cx: &mut Context<App>)`。
+- 配方页签从上到下：8 个内置配方全宽按钮（id `recipe-{id}`，顺序同 `RecipeId::ALL`）→ 自定义配方行（仅当 `custom` 非空；按 `sorted()` 顺序，每行横向排列：套用按钮 id `recipe-{custom.id}`，文案为配方名称，+ 「删除」按钮 id `recipe-delete-{custom.id}`）→ 名称输入行（`name_input.clone()` 全宽，placeholder「配方名称（留空自动命名）」）→ 「保存当前配方」（`recipe-save-custom`）→ 「重置人像」（`recipe-reset`）。
+- `adjust_bar::render_panel` 增加参数 `custom_recipes: &CustomRecipeStore`、`recipe_name_input: &Entity<TextInput>`，`AdjustTab::Recipe` 分支传入；`app.rs` 调用处传 `&self.custom_recipes`、`&self.recipe_name_input`。
+- `App` 新增字段 `custom_recipes: CustomRecipeStore`、`recipe_name_input: Entity<TextInput>`（`App::new` 中 `recipe_store::recipes_path().map(|path| recipe_store::load_from(&path)).unwrap_or_default()` 载入）。
+- `App::apply_face_recommendation(&mut self, cx)`：无会话直接返回；对 `session.render()` 的结果调用 `detect_faces`（失败 → 状态「智能推荐失败：{error}」）；无脸或推荐参数全 0 → 状态「人脸比例无效，无法给出推荐」；取面积最大的人脸 → `recommend_face_shape` → `merge_recommendation(session.params().face_shape, &recommended)` → `session.set_face_shape(merged)`（失败 → 状态「智能推荐失败：{error}」）；有变化时写回预览、`document_revision` 递增并 `autosave_draft()`；成功状态「已应用智能推荐」。
+- `App::save_custom_recipe(&mut self, cx)`：无会话 → 状态「尚未打开图片」；从当前 params 构造 `Recipe { beauty, face_shape, body, makeup, background_blur }`，`is_identity()` → 状态「当前人像参数为空，无法保存配方」；编号 `next_number()`、名称 `normalize_recipe_name(输入框文本, number)`、id `next_id()`、`updated_at` 为当前 UNIX 秒；`upsert` 后 `save_to`（失败 → 状态「保存配方失败：{error}」）；清空输入框；成功状态「已保存自定义配方：{name}」。
+- `App::apply_custom_recipe(&mut self, id: String, cx)`：按 id 查 `custom_recipes`，不存在 → 状态「配方不存在」；存在则走与 `apply_recipe` 相同的套用流程（`session.apply_recipe(&recipe)`，有变化写回预览并自动保存），成功状态「已套用配方：{name}」，失败「配方设置失败：{error}」。
+- `App::delete_custom_recipe(&mut self, id: String, cx)`：`remove` 成功则持久化 `recipes.json` 并状态「已删除自定义配方：{name}」，不存在则忽略。
+
+**MCP（`src/mcp/tools.rs`、`src/mcp/executor.rs`）**
+
+- 工具数量保持 23，不新增工具。
+- `detect_faces` 工具描述更新为：「检测当前渲染结果中的人脸，返回人脸框、置信度、5 个关键点（右眼、左眼、鼻尖、右嘴角、左嘴角）与按人脸比例计算的推荐脸型参数（recommendation，七项 -1–1 建议值，其余脸型字段为 0）；坐标相对当前渲染结果像素。」
+- `src/mcp/executor.rs` 新增 `pub fn face_payload(face: &Face) -> Value`：返回 `x`、`y`、`width`、`height`、`confidence`、`landmarks` 与 `recommendation`（22 个脸型键的对象：7 项推荐值 + 其余 15 项 0.0，数值四舍五入到 4 位小数）；`execute_detect_faces` 改为对每个 face 调用 `face_payload`。
+- `execute_apply_recipe` 未知配方文案扩为：`未知配方：{recipe}（可选 natural、refined、sweet、contour、studio、fresh、retro、cool）`。
+
+**参数序列化与兼容性**
+
+- `Recipe` 新增 serde 后，`recipes.json` 以 pretty JSON 保存 `{"recipes":[{id,name,recipe,updated_at}]}`；旧文件缺少字段按 `#[serde(default)]` 恢复。
+- 新增 3 个内置配方不改既有 5 个 id 与数值；批量处理参数来源与配方页签自动出现新产品。
+
+**测试契约**
+
+- 新增 `tests/recommend_test.rs`（10 个测试）：基准人脸 7 项建议值、步长量化、宽/窄脸 `slim_face`、宽/窄眼距 `eye_spacing`、眼线与嘴角高度（`forehead_height`/`chin`）、鼻尖位置（`nose_length`/`philtrum`）、嘴宽（`lips`）、退化人脸返回全 0、极端比例钳制在 `[-1, 1]` 且 `validate_face_shape` 通过、`merge_recommendation` 只覆盖 7 项且保留其余字段。
+- 新增 `tests/recipe_store_test.rs`（10 个测试）：空 store `next_id`、upsert 替换与编号递增、50 条上限淘汰最旧、get/remove/sorted、默认与规范化名称、平台路径规则、保存/加载往返、缺失/损坏/`{}` 回落、`Recipe` JSON 往返与旧字段缺省。
+- 新增 `tests/mcp_recommend_test.rs`（3 个测试）：工具数仍 23 且 `detect_faces` 描述含 recommendation/推荐、`face_payload` 基准人脸的坐标/置信度/关键点与 7 项推荐值（22 键且其余为 0）、退化人脸推荐全 0 且关键点四舍五入。
+- 新增 `tests/ui_recipe_extend_test.rs`（4 个测试）：`FACE_RECOMMEND_ID`、自定义配方按钮与保存按钮 id、`RECIPE_NAME_INPUT_ID`、配方面板行数与高度（含自定义配方行）。
+- 既有测试同步预改：`tests/recipe_test.rs`（8 个 id/label；`tone` 单独断言 `[-1, 1]`）；`tests/ui_recipe_bar_test.rs`（8 个配方按钮 id；`RECIPE_PANEL_ROWS == 11`、`recipe_panel_height(0) == 432`、`recipe_panel_height(2) == 512`）。测试基线由 843 增至 870。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -1781,6 +1858,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.20 | 颈肩体态（颈部粗细、肩宽收放、直角肩、手臂粗细；美体页签与 adjust_body 扩到八字段） | 已完成 |
 | v0.2.21 | 妆容增强（双眼皮、眉毛、鼻影、发际线阴影、美瞳；妆容页签与 adjust_makeup 扩到十字段） | 已完成 |
 | v0.2.22 | 皮肤细节（黑眼圈、法令纹、颈纹、肤色均匀、油光控制；美颜页签与 adjust_beauty 扩到九字段） | 已完成 |
+| v0.2.23 | 智能与预设（脸型五官推荐、清新/复古/冷艳三个内置配方、自定义配方保存；脸型页签与配方页签扩展） | 已完成 |
 | v0.3.0 | 收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |
 

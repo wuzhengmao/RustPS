@@ -21,6 +21,9 @@ fn recipe_button_ids_follow_recipe_ids() {
             "recipe-sweet",
             "recipe-contour",
             "recipe-studio",
+            "recipe-fresh",
+            "recipe-retro",
+            "recipe-cool",
         ]
     );
 }
@@ -32,16 +35,18 @@ fn recipe_reset_button_id_matches_design() {
 
 #[test]
 fn recipe_panel_height_matches_rows() {
-    assert_eq!(RECIPE_PANEL_ROWS, RecipeId::ALL.len() + 1);
-    assert_eq!(RECIPE_PANEL_ROWS, 6);
-    assert_eq!(recipe_panel_height(), panel_height(RECIPE_PANEL_ROWS));
+    assert_eq!(RECIPE_PANEL_ROWS, RecipeId::ALL.len() + 3);
+    assert_eq!(RECIPE_PANEL_ROWS, 11);
+    assert_eq!(recipe_panel_height(0), panel_height(RECIPE_PANEL_ROWS));
     assert_eq!(
-        recipe_panel_height(),
-        6.0 * ROW_HEIGHT + 5.0 * ROW_GAP
+        recipe_panel_height(0),
+        11.0 * ROW_HEIGHT + 10.0 * ROW_GAP
     );
-    assert_eq!(recipe_panel_height(), 232.0);
+    assert_eq!(recipe_panel_height(0), 432.0);
+    assert_eq!(recipe_panel_height(2), panel_height(RECIPE_PANEL_ROWS + 2));
+    assert_eq!(recipe_panel_height(2), 512.0);
     assert!(
-        recipe_panel_height() < 644.0,
+        recipe_panel_height(0) < 644.0,
         "配方面板高度应能放进最小窗口"
     );
 }

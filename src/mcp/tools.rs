@@ -383,7 +383,7 @@ pub struct AdjustBackgroundBlurParams {
 /// Parameters for the `apply_recipe` tool.
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct ApplyRecipeParams {
-    /// 配方标识：natural（自然）、refined（精致）、sweet（甜美）、contour（立体）、studio（影棚）。
+    /// 配方标识：natural（自然）、refined（精致）、sweet（甜美）、contour（立体）、studio（影棚）、fresh（清新）、retro（复古）、cool（冷艳）。
     pub recipe: String,
 }
 
@@ -559,7 +559,7 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
             },
             ToolDefinition {
                 name: TOOL_DETECT_FACES,
-                description: "检测当前渲染结果中的人脸，返回人脸框、置信度与 5 个关键点（右眼、左眼、鼻尖、右嘴角、左嘴角），坐标相对当前渲染结果像素。",
+                description: "检测当前渲染结果中的人脸，返回人脸框、置信度、5 个关键点（右眼、左眼、鼻尖、右嘴角、左嘴角）与按人脸比例计算的推荐脸型参数（recommendation，七项 -1–1 建议值，其余脸型字段为 0）；坐标相对当前渲染结果像素。",
                 parameters: empty_object_schema(),
             },
             ToolDefinition {
@@ -589,7 +589,7 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
             },
             ToolDefinition {
                 name: TOOL_APPLY_RECIPE,
-                description: "一键套用内置美颜配方：一次性设置美颜、脸型、美体、妆容与背景虚化五项人像参数并记一条历史；配方标识可选 natural（自然）、refined（精致）、sweet（甜美）、contour（立体）、studio（影棚）。",
+                description: "一键套用内置美颜配方：一次性设置美颜、脸型、美体、妆容与背景虚化五项人像参数并记一条历史；配方标识可选 natural（自然）、refined（精致）、sweet（甜美）、contour（立体）、studio（影棚）、fresh（清新）、retro（复古）、cool（冷艳）。",
                 parameters: schema_for::<ApplyRecipeParams>(),
             },
         ]

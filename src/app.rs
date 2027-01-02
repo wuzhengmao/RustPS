@@ -21,6 +21,7 @@ use crate::chat_sessions::{
     session_messages_from_chat,
 };
 use crate::drafts::{self, Draft, DraftStore};
+use crate::engine::recommend::{merge_recommendation, recommend_face_shape};
 use crate::engine::{
     BackgroundBlur, BodyShape, Crop, Curve, Cutout, Detail, EditCheckpoint, EditParams,
     EditSession, EraseRegion, FaceShape, FilterPreset, ImageDocument, Levels, MAX_REGION_LAYERS,
@@ -31,6 +32,7 @@ use crate::llm::{
     load_skills, memory, vision,
 };
 use crate::mcp::{SharedImage, SharedSession};
+use crate::recipe_store::{self, CustomRecipe, CustomRecipeStore};
 use crate::settings::{
     self, LlmConfig, ModelProfile, ModelSettings, Settings, ThemeMode, validate_profile_name,
 };
@@ -46,8 +48,8 @@ use crate::ui::text_input::TextInput;
 use crate::ui::theme::{self, Theme};
 use crate::ui::{
     adjust_bar, background_blur_bar, batch_ui, beauty_bar, body_bar, curve_bar, cutout_bar,
-    detail_bar, drafts_ui, face_shape_bar, levels_bar, makeup_bar, preview, region_bar, status_bar,
-    title_bar, tone_bar, toolbar, white_balance_bar,
+    detail_bar, drafts_ui, face_shape_bar, levels_bar, makeup_bar, preview, recipe_bar, region_bar,
+    status_bar, title_bar, tone_bar, toolbar, white_balance_bar,
 };
 
 actions!(
@@ -191,6 +193,10 @@ pub struct App {
     pub batch_source: BatchSource,
     /// 批量文件名后缀输入框。
     pub batch_suffix_input: Entity<TextInput>,
+    /// 自定义配方存储。
+    pub custom_recipes: CustomRecipeStore,
+    /// 配方名称输入框。
+    pub recipe_name_input: Entity<TextInput>,
     /// 批量处理是否正在运行。
     pub batch_running: bool,
     /// 批量处理进度（已完成张数, 总张数）。
@@ -412,6 +418,17 @@ impl App {
             input
         });
 
+        let recipe_name_input = cx.new(|cx| {
+            let mut input = TextInput::new(
+                cx,
+                recipe_bar::RECIPE_NAME_INPUT_ID,
+                "配方名称（留空自动命名）",
+                |_window, _cx| {},
+            );
+            input.set_palette(palette, cx);
+            input
+        });
+
         Self {
             image,
             session,
@@ -481,6 +498,10 @@ impl App {
             batch_output_dir: None,
             batch_source: BatchSource::Current,
             batch_suffix_input,
+            custom_recipes: recipe_store::recipes_path()
+                .map(|path| recipe_store::load_from(&path))
+                .unwrap_or_default(),
+            recipe_name_input,
             batch_running: false,
             batch_progress: (0, 0),
             batch_report: None,
@@ -534,6 +555,8 @@ impl App {
         self.ai_max_requests_input
             .update(cx, |input, cx| input.set_palette(palette, cx));
         self.batch_suffix_input
+            .update(cx, |input, cx| input.set_palette(palette, cx));
+        self.recipe_name_input
             .update(cx, |input, cx| input.set_palette(palette, cx));
     }
 
@@ -4127,6 +4150,198 @@ impl App {
         }
     }
 
+    /// 按当前渲染结果中面积最大的人脸推荐脸型参数，只覆盖 7 个推荐字段并刷新预览。
+    pub(crate) fn apply_face_recommendation(&mut self, cx: &mut Context<Self>) {
+        let rendered = {
+            let guard = self.lock_session();
+            let Some(session) = guard.as_ref() else {
+                return;
+            };
+            session.render()
+        };
+        let faces = match crate::engine::face::detect_faces(&rendered.pixels) {
+            Ok(faces) => faces,
+            Err(error) => {
+                self.status_message = Some(format!("智能推荐失败：{error}"));
+                cx.notify();
+                return;
+            }
+        };
+        let Some(face) = faces
+            .iter()
+            .max_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height)))
+        else {
+            self.status_message = Some("人脸比例无效，无法给出推荐".to_string());
+            cx.notify();
+            return;
+        };
+        let recommended = recommend_face_shape(face);
+        if recommended.is_identity() {
+            self.status_message = Some("人脸比例无效，无法给出推荐".to_string());
+            cx.notify();
+            return;
+        }
+        let outcome: std::result::Result<Option<ImageDocument>, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let params = session.params();
+            let merged = merge_recommendation(params.face_shape, &recommended);
+            let changed = merged != params.face_shape;
+            if changed {
+                match session.set_face_shape(merged) {
+                    Ok(()) => Ok(Some(session.render())),
+                    Err(error) => Err(format!("智能推荐失败：{error}")),
+                }
+            } else {
+                Ok(None)
+            }
+        };
+        match outcome {
+            Ok(Some(rendered)) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
+                self.status_message = Some("已应用智能推荐".to_string());
+                cx.notify();
+            }
+            Ok(None) => {
+                self.status_message = Some("已应用智能推荐".to_string());
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 套用自定义配方并刷新预览；参数确有变化才重渲染，成功始终提示配方名称。
+    pub(crate) fn apply_custom_recipe(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some((name, preset)) = self
+            .custom_recipes
+            .get(&id)
+            .map(|entry| (entry.name.clone(), entry.recipe))
+        else {
+            self.status_message = Some("配方不存在".to_string());
+            cx.notify();
+            return;
+        };
+        let outcome: std::result::Result<Option<ImageDocument>, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let current = session.params();
+            let changed = current.beauty != preset.beauty
+                || current.face_shape != preset.face_shape
+                || current.body != preset.body
+                || current.makeup != preset.makeup
+                || current.background_blur != preset.background_blur;
+            match session.apply_recipe(&preset) {
+                Ok(()) if changed => Ok(Some(session.render())),
+                Ok(()) => Ok(None),
+                Err(error) => Err(format!("配方设置失败：{error}")),
+            }
+        };
+        let message = format!("已套用配方：{name}");
+        match outcome {
+            Ok(Some(rendered)) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
+                self.status_message = Some(message);
+                cx.notify();
+            }
+            Ok(None) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 把当前五项人像参数保存为自定义配方并写入 `recipes.json`。
+    pub(crate) fn save_custom_recipe(&mut self, cx: &mut Context<Self>) {
+        let params = {
+            let guard = self.lock_session();
+            guard.as_ref().map(|session| session.params())
+        };
+        let Some(params) = params else {
+            self.status_message = Some("尚未打开图片".to_string());
+            cx.notify();
+            return;
+        };
+        let recipe = Recipe {
+            beauty: params.beauty,
+            face_shape: params.face_shape,
+            body: params.body,
+            makeup: params.makeup,
+            background_blur: params.background_blur,
+        };
+        if recipe.is_identity() {
+            self.status_message = Some("当前人像参数为空，无法保存配方".to_string());
+            cx.notify();
+            return;
+        }
+        let text = self.recipe_name_input.read(cx).value().to_string();
+        let number = self.custom_recipes.next_number();
+        let name = recipe_store::normalize_recipe_name(&text, number);
+        let id = self.custom_recipes.next_id();
+        let updated_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs())
+            .unwrap_or(0);
+        self.custom_recipes.upsert(CustomRecipe {
+            id,
+            name: name.clone(),
+            recipe,
+            updated_at,
+        });
+        if let Some(path) = recipe_store::recipes_path() {
+            if let Err(error) = recipe_store::save_to(&path, &self.custom_recipes) {
+                self.status_message = Some(format!("保存配方失败：{error}"));
+                cx.notify();
+                return;
+            }
+        }
+        self.recipe_name_input
+            .update(cx, |input, cx| input.set_value("", cx));
+        self.status_message = Some(format!("已保存自定义配方：{name}"));
+        cx.notify();
+    }
+
+    /// 删除自定义配方并持久化 `recipes.json`。
+    pub(crate) fn delete_custom_recipe(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(name) = self
+            .custom_recipes
+            .get(&id)
+            .map(|entry| entry.name.clone())
+        else {
+            return;
+        };
+        self.custom_recipes.remove(&id);
+        if let Some(path) = recipe_store::recipes_path() {
+            if let Err(error) = recipe_store::save_to(&path, &self.custom_recipes) {
+                self.status_message = Some(format!("保存配方失败：{error}"));
+                cx.notify();
+                return;
+            }
+        }
+        self.status_message = Some(format!("已删除自定义配方：{name}"));
+        cx.notify();
+    }
+
     /// 把曲线参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
     pub(crate) fn set_curve(&mut self, curve: Curve, cx: &mut Context<Self>) {
         let outcome: std::result::Result<ImageDocument, String> = {
@@ -4733,6 +4948,8 @@ impl Render for App {
                     self.adjust_tab,
                     params,
                     self.region_index,
+                    &self.custom_recipes,
+                    &self.recipe_name_input,
                     &row_context,
                     palette,
                     cx,

@@ -1,10 +1,11 @@
 //! 左侧类别面板：类别子页签与曝光控件（其余控件在各 bar 模块内）。
 
 use gpui::prelude::*;
-use gpui::{AnyElement, ClickEvent, Context, IntoElement, div, px};
+use gpui::{AnyElement, ClickEvent, Context, Entity, IntoElement, div, px};
 
 use crate::app::App;
 use crate::engine::{EditParams, MAX_REGION_LAYERS};
+use crate::recipe_store::CustomRecipeStore;
 use crate::ui::background_blur_bar;
 use crate::ui::beauty_bar;
 use crate::ui::body_bar;
@@ -20,6 +21,7 @@ use crate::ui::recipe_bar;
 use crate::ui::region_bar;
 use crate::ui::sidebar::SidebarCategory;
 use crate::ui::theme::Theme;
+use crate::ui::text_input::TextInput;
 use crate::ui::tone_bar;
 use crate::ui::tooltip::{build_tooltip, tooltip_label};
 use crate::ui::white_balance_bar;
@@ -171,6 +173,8 @@ pub fn render_panel(
     tab: AdjustTab,
     params: EditParams,
     region_index: usize,
+    custom_recipes: &CustomRecipeStore,
+    recipe_name_input: &Entity<TextInput>,
     row: &RowContext,
     palette: &'static Theme,
     cx: &mut Context<App>,
@@ -221,7 +225,9 @@ pub fn render_panel(
         AdjustTab::BackgroundBlur => {
             background_blur_bar::render(params.background_blur, palette, row, cx).into_any_element()
         }
-        AdjustTab::Recipe => recipe_bar::render(palette, cx).into_any_element(),
+        AdjustTab::Recipe => {
+            recipe_bar::render(custom_recipes, recipe_name_input, palette, cx).into_any_element()
+        }
     };
 
     div()

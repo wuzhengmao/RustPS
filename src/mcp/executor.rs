@@ -9,10 +9,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::engine::crop::rotated_dimensions;
+use crate::engine::recommend::recommend_face_shape;
 use crate::engine::{
     BackgroundBlur, BodyShape, Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion,
-    FaceShape, FilterPreset, ImageDocument, Levels, Makeup, RecipeId, RegionLayer, RegionShape,
-    SkinBeauty, ToneMapping,
+    Face, FaceShape, FilterPreset, ImageDocument, Levels, Makeup, RecipeId, RegionLayer,
+    RegionShape, SkinBeauty, ToneMapping,
 };
 use crate::llm::vision::{PREVIEW_MEDIA_TYPE, preview_base64};
 use crate::mcp::tools::{
@@ -608,6 +609,52 @@ fn execute_adjust_region(session: &SharedSession, arguments: &Value) -> Value {
     before_after(before, after)
 }
 
+fn rec(value: f32) -> f32 {
+    (value * 10000.0).round() / 10000.0
+}
+
+/// 把人脸检测结果转换为 MCP 返回 JSON：人脸框、置信度、关键点与 22 键推荐脸型对象。
+pub fn face_payload(face: &Face) -> Value {
+    let landmarks: Vec<[i64; 2]> = face
+        .landmarks
+        .iter()
+        .map(|point| [point[0].round() as i64, point[1].round() as i64])
+        .collect();
+    let recommendation = recommend_face_shape(face);
+    json!({
+        "x": face.x.round() as i64,
+        "y": face.y.round() as i64,
+        "width": face.width.round() as i64,
+        "height": face.height.round() as i64,
+        "confidence": rec(face.confidence),
+        "landmarks": landmarks,
+        "recommendation": {
+            "slim_face": rec(recommendation.slim_face),
+            "big_eyes": rec(recommendation.big_eyes),
+            "slim_nose": rec(recommendation.slim_nose),
+            "chin": rec(recommendation.chin),
+            "cheekbones": rec(recommendation.cheekbones),
+            "philtrum": rec(recommendation.philtrum),
+            "jawline": rec(recommendation.jawline),
+            "brows": rec(recommendation.brows),
+            "eye_spacing": rec(recommendation.eye_spacing),
+            "inner_corner": rec(recommendation.inner_corner),
+            "outer_corner": rec(recommendation.outer_corner),
+            "lower_lid": rec(recommendation.lower_lid),
+            "aegyo_sal": rec(recommendation.aegyo_sal),
+            "eye_bags": rec(recommendation.eye_bags),
+            "nose_width": rec(recommendation.nose_width),
+            "nose_length": rec(recommendation.nose_length),
+            "mouth_corner": rec(recommendation.mouth_corner),
+            "lips": rec(recommendation.lips),
+            "forehead_height": rec(recommendation.forehead_height),
+            "hairline": rec(recommendation.hairline),
+            "temples": rec(recommendation.temples),
+            "crown": rec(recommendation.crown),
+        },
+    })
+}
+
 fn execute_detect_faces(session: &SharedSession, _arguments: &Value) -> Value {
     let rendered = {
         let guard = lock_session(session);
@@ -620,24 +667,7 @@ fn execute_detect_faces(session: &SharedSession, _arguments: &Value) -> Value {
         Err(error) => error_result(error),
         Ok(faces) => json!({
             "ok": true,
-            "faces": faces
-                .iter()
-                .map(|face| {
-                    let landmarks: Vec<[i64; 2]> = face
-                        .landmarks
-                        .iter()
-                        .map(|point| [point[0].round() as i64, point[1].round() as i64])
-                        .collect();
-                    json!({
-                        "x": face.x.round() as i64,
-                        "y": face.y.round() as i64,
-                        "width": face.width.round() as i64,
-                        "height": face.height.round() as i64,
-                        "confidence": (face.confidence * 10000.0).round() / 10000.0,
-                        "landmarks": landmarks,
-                    })
-                })
-                .collect::<Vec<_>>(),
+            "faces": faces.iter().map(face_payload).collect::<Vec<_>>(),
         }),
     }
 }
@@ -799,7 +829,7 @@ fn execute_apply_recipe(session: &SharedSession, arguments: &Value) -> Value {
     };
     let Some(id) = RecipeId::from_id(&params.recipe) else {
         return error_result(format!(
-            "未知配方：{}（可选 natural、refined、sweet、contour、studio）",
+            "未知配方：{}（可选 natural、refined、sweet、contour、studio、fresh、retro、cool）",
             params.recipe
         ));
     };

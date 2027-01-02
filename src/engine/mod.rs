@@ -18,6 +18,7 @@ pub mod levels;
 pub mod makeup;
 pub mod portrait;
 pub mod recipe;
+pub mod recommend;
 pub mod region;
 pub mod session;
 pub mod tone;
@@ -53,6 +54,13 @@ pub use levels::{Levels, apply_levels, validate_levels};
 pub use makeup::{Makeup, apply_makeup, validate_makeup};
 pub use portrait::{person_mask, person_mask_coverage, skin_mask, upsample_mask};
 pub use recipe::{Recipe, RecipeId};
+pub use recommend::{
+    RECOMMEND_ASPECT_SPAN, RECOMMEND_ASPECT_TARGET, RECOMMEND_CHIN_SPAN, RECOMMEND_CHIN_TARGET,
+    RECOMMEND_EYE_HEIGHT_SPAN, RECOMMEND_EYE_HEIGHT_TARGET, RECOMMEND_EYE_SPACING_SPAN,
+    RECOMMEND_EYE_SPACING_TARGET, RECOMMEND_MOUTH_WIDTH_SPAN, RECOMMEND_MOUTH_WIDTH_TARGET,
+    RECOMMEND_NOSE_RATIO_SPAN, RECOMMEND_NOSE_RATIO_TARGET, RECOMMEND_PHILTRUM_SPAN,
+    RECOMMEND_PHILTRUM_TARGET, RECOMMEND_STEP, merge_recommendation, recommend_face_shape,
+};
 pub use region::{
     MAX_REGION_FEATHER, MAX_REGION_LAYERS, REGION_EXPOSURE_MAX, REGION_EXPOSURE_MIN,
     REGION_TEMPERATURE_MAX_K, REGION_TEMPERATURE_MIN_K, REGION_TEMPERATURE_NEUTRAL_K,

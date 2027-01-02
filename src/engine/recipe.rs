@@ -1,4 +1,6 @@
-//! 美颜配方：5 个内置配方组合五项人像参数的绝对取值，支持一键套用与校验。
+//! 美颜配方：8 个内置配方组合五项人像参数的绝对取值，支持一键套用与校验。
+
+use serde::{Deserialize, Serialize};
 
 use super::background_blur::{BackgroundBlur, validate_background_blur};
 use super::beauty::{SkinBeauty, validate_beauty};
@@ -14,6 +16,9 @@ pub enum RecipeId {
     Sweet,
     Contour,
     Studio,
+    Fresh,
+    Retro,
+    Cool,
 }
 
 impl RecipeId {
@@ -24,6 +29,9 @@ impl RecipeId {
         RecipeId::Sweet,
         RecipeId::Contour,
         RecipeId::Studio,
+        RecipeId::Fresh,
+        RecipeId::Retro,
+        RecipeId::Cool,
     ];
 
     /// 稳定英文标识。
@@ -34,6 +42,9 @@ impl RecipeId {
             RecipeId::Sweet => "sweet",
             RecipeId::Contour => "contour",
             RecipeId::Studio => "studio",
+            RecipeId::Fresh => "fresh",
+            RecipeId::Retro => "retro",
+            RecipeId::Cool => "cool",
         }
     }
 
@@ -45,6 +56,9 @@ impl RecipeId {
             RecipeId::Sweet => "甜美",
             RecipeId::Contour => "立体",
             RecipeId::Studio => "影棚",
+            RecipeId::Fresh => "清新",
+            RecipeId::Retro => "复古",
+            RecipeId::Cool => "冷艳",
         }
     }
 
@@ -56,6 +70,9 @@ impl RecipeId {
             "sweet" => Some(RecipeId::Sweet),
             "contour" => Some(RecipeId::Contour),
             "studio" => Some(RecipeId::Studio),
+            "fresh" => Some(RecipeId::Fresh),
+            "retro" => Some(RecipeId::Retro),
+            "cool" => Some(RecipeId::Cool),
             _ => None,
         }
     }
@@ -363,12 +380,193 @@ impl RecipeId {
                 },
                 background_blur: BackgroundBlur { strength: 0.60 },
             },
+            RecipeId::Fresh => Recipe {
+                beauty: SkinBeauty {
+                    smooth: 0.35,
+                    whiten: 0.35,
+                    tone: 0.05,
+                    blemish: 0.25,
+                    dark_circles: 0.0,
+                    nasolabial: 0.0,
+                    neck_lines: 0.0,
+                    even_tone: 0.15,
+                    oil_control: 0.10,
+                },
+                face_shape: FaceShape {
+                    slim_face: 0.20,
+                    big_eyes: 0.20,
+                    slim_nose: 0.15,
+                    chin: 0.00,
+                    cheekbones: 0.00,
+                    philtrum: 0.00,
+                    jawline: 0.00,
+                    brows: 0.00,
+                    eye_spacing: 0.00,
+                    inner_corner: 0.05,
+                    outer_corner: 0.05,
+                    lower_lid: 0.00,
+                    aegyo_sal: 0.05,
+                    eye_bags: 0.00,
+                    nose_width: -0.05,
+                    nose_length: 0.00,
+                    mouth_corner: 0.05,
+                    lips: 0.05,
+                    forehead_height: 0.00,
+                    hairline: 0.00,
+                    temples: 0.00,
+                    crown: 0.00,
+                },
+                body: BodyShape {
+                    slim_body: 0.15,
+                    slim_waist: 0.15,
+                    slim_legs: 0.10,
+                    long_legs: 0.10,
+                    neck: 0.00,
+                    shoulders: 0.00,
+                    trapezius: 0.00,
+                    arms: 0.00,
+                },
+                makeup: Makeup {
+                    lipstick: 0.35,
+                    blush: 0.30,
+                    eyeshadow: 0.15,
+                    contour: 0.10,
+                    highlight: 0.20,
+                    double_eyelid: 0.20,
+                    brows: 0.20,
+                    nose_shadow: 0.10,
+                    hairline_shadow: 0.05,
+                    contacts: 0.10,
+                },
+                background_blur: BackgroundBlur { strength: 0.30 },
+            },
+            RecipeId::Retro => Recipe {
+                beauty: SkinBeauty {
+                    smooth: 0.40,
+                    whiten: 0.10,
+                    tone: 0.15,
+                    blemish: 0.30,
+                    dark_circles: 0.0,
+                    nasolabial: 0.0,
+                    neck_lines: 0.0,
+                    even_tone: 0.10,
+                    oil_control: 0.0,
+                },
+                face_shape: FaceShape {
+                    slim_face: 0.30,
+                    big_eyes: 0.10,
+                    slim_nose: 0.10,
+                    chin: 0.05,
+                    cheekbones: 0.00,
+                    philtrum: 0.00,
+                    jawline: 0.00,
+                    brows: 0.05,
+                    eye_spacing: 0.00,
+                    inner_corner: 0.00,
+                    outer_corner: 0.00,
+                    lower_lid: 0.00,
+                    aegyo_sal: 0.00,
+                    eye_bags: 0.00,
+                    nose_width: 0.00,
+                    nose_length: 0.00,
+                    mouth_corner: 0.10,
+                    lips: 0.10,
+                    forehead_height: 0.00,
+                    hairline: 0.00,
+                    temples: 0.00,
+                    crown: 0.00,
+                },
+                body: BodyShape {
+                    slim_body: 0.20,
+                    slim_waist: 0.25,
+                    slim_legs: 0.15,
+                    long_legs: 0.10,
+                    neck: 0.00,
+                    shoulders: 0.00,
+                    trapezius: 0.00,
+                    arms: 0.00,
+                },
+                makeup: Makeup {
+                    lipstick: 0.50,
+                    blush: 0.25,
+                    eyeshadow: 0.30,
+                    contour: 0.35,
+                    highlight: 0.25,
+                    double_eyelid: 0.0,
+                    brows: 0.25,
+                    nose_shadow: 0.15,
+                    hairline_shadow: 0.10,
+                    contacts: 0.0,
+                },
+                background_blur: BackgroundBlur { strength: 0.25 },
+            },
+            RecipeId::Cool => Recipe {
+                beauty: SkinBeauty {
+                    smooth: 0.45,
+                    whiten: 0.30,
+                    tone: -0.15,
+                    blemish: 0.35,
+                    dark_circles: 0.10,
+                    nasolabial: 0.0,
+                    neck_lines: 0.0,
+                    even_tone: 0.10,
+                    oil_control: 0.15,
+                },
+                face_shape: FaceShape {
+                    slim_face: 0.45,
+                    big_eyes: 0.20,
+                    slim_nose: 0.25,
+                    chin: 0.10,
+                    cheekbones: 0.20,
+                    philtrum: 0.00,
+                    jawline: 0.15,
+                    brows: 0.10,
+                    eye_spacing: 0.00,
+                    inner_corner: 0.05,
+                    outer_corner: 0.10,
+                    lower_lid: 0.00,
+                    aegyo_sal: 0.00,
+                    eye_bags: 0.00,
+                    nose_width: -0.10,
+                    nose_length: 0.00,
+                    mouth_corner: -0.05,
+                    lips: 0.00,
+                    forehead_height: 0.00,
+                    hairline: 0.00,
+                    temples: 0.00,
+                    crown: 0.00,
+                },
+                body: BodyShape {
+                    slim_body: 0.25,
+                    slim_waist: 0.30,
+                    slim_legs: 0.20,
+                    long_legs: 0.15,
+                    neck: 0.00,
+                    shoulders: 0.00,
+                    trapezius: 0.00,
+                    arms: 0.00,
+                },
+                makeup: Makeup {
+                    lipstick: 0.60,
+                    blush: 0.15,
+                    eyeshadow: 0.45,
+                    contour: 0.50,
+                    highlight: 0.30,
+                    double_eyelid: 0.30,
+                    brows: 0.30,
+                    nose_shadow: 0.30,
+                    hairline_shadow: 0.15,
+                    contacts: 0.25,
+                },
+                background_blur: BackgroundBlur { strength: 0.40 },
+            },
         }
     }
 }
 
 /// 组合五项人像参数的配方（绝对参数）。
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Recipe {
     pub beauty: SkinBeauty,
     pub face_shape: FaceShape,

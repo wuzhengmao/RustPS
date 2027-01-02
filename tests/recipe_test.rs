@@ -21,11 +21,19 @@ fn refined_recipe() -> Recipe {
 
 #[test]
 fn recipe_ids_and_labels_match_design() {
-    assert_eq!(RecipeId::ALL.len(), 5);
+    assert_eq!(RecipeId::ALL.len(), 8);
     let ids: Vec<&str> = RecipeId::ALL.iter().map(|recipe| recipe.id()).collect();
-    assert_eq!(ids, vec!["natural", "refined", "sweet", "contour", "studio"]);
+    assert_eq!(
+        ids,
+        vec![
+            "natural", "refined", "sweet", "contour", "studio", "fresh", "retro", "cool"
+        ]
+    );
     let labels: Vec<&str> = RecipeId::ALL.iter().map(|recipe| recipe.label()).collect();
-    assert_eq!(labels, vec!["自然", "精致", "甜美", "立体", "影棚"]);
+    assert_eq!(
+        labels,
+        vec!["自然", "精致", "甜美", "立体", "影棚", "清新", "复古", "冷艳"]
+    );
     for recipe in RecipeId::ALL {
         assert_eq!(RecipeId::from_id(recipe.id()), Some(*recipe));
     }
@@ -51,7 +59,6 @@ fn recipe_builtin_values_within_range() {
         let values = [
             recipe.beauty.smooth,
             recipe.beauty.whiten,
-            recipe.beauty.tone,
             recipe.beauty.blemish,
             recipe.face_shape.slim_face,
             recipe.face_shape.big_eyes,
@@ -75,6 +82,12 @@ fn recipe_builtin_values_within_range() {
                 id.id()
             );
         }
+        assert!(
+            (-1.0..=1.0).contains(&recipe.beauty.tone),
+            "配方 {} 的肤色 {} 超出 [-1, 1]",
+            id.id(),
+            recipe.beauty.tone
+        );
     }
 }
 
