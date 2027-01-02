@@ -1,4 +1,4 @@
-//! 类别面板脸型页签：瘦脸/大眼/瘦鼻/下巴、四项轮廓与六项眼部滑块各一行，重置独占一行。
+//! 类别面板脸型页签：瘦脸/大眼/瘦鼻/下巴、四项轮廓、六项眼部与四项鼻唇滑块各一行，重置独占一行。
 
 use gpui::prelude::*;
 use gpui::{IntoElement, div, px};
@@ -67,7 +67,7 @@ pub fn format_signed(value: f32) -> String {
     }
 }
 
-/// 渲染脸型页签：十四行参数 + 一行按钮。
+/// 渲染脸型页签：十八行参数 + 一行按钮。
 pub fn render(
     shape: FaceShape,
     palette: &'static Theme,
@@ -188,6 +188,38 @@ pub fn render(
             ValueField::FaceEyeBags,
             fraction_from_signed(shape.eye_bags),
             format_signed(shape.eye_bags),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::FaceNoseWidth,
+            fraction_from_signed(shape.nose_width),
+            format_signed(shape.nose_width),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::FaceNoseLength,
+            fraction_from_signed(shape.nose_length),
+            format_signed(shape.nose_length),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::FaceMouthCorner,
+            fraction_from_signed(shape.mouth_corner),
+            format_signed(shape.mouth_corner),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::FaceLips,
+            fraction_from_signed(shape.lips),
+            format_signed(shape.lips),
             row,
             palette,
             cx,

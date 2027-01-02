@@ -118,6 +118,10 @@ pub enum ValueField {
     FaceLowerLid,
     FaceAegyoSal,
     FaceEyeBags,
+    FaceNoseWidth,
+    FaceNoseLength,
+    FaceMouthCorner,
+    FaceLips,
     BodySlim,
     BodyWaist,
     BodyLegs,
@@ -168,6 +172,10 @@ impl ValueField {
         ValueField::FaceLowerLid,
         ValueField::FaceAegyoSal,
         ValueField::FaceEyeBags,
+        ValueField::FaceNoseWidth,
+        ValueField::FaceNoseLength,
+        ValueField::FaceMouthCorner,
+        ValueField::FaceLips,
         ValueField::BodySlim,
         ValueField::BodyWaist,
         ValueField::BodyLegs,
@@ -218,6 +226,10 @@ impl ValueField {
             ValueField::FaceLowerLid => "face-lower-lid",
             ValueField::FaceAegyoSal => "face-aegyo-sal",
             ValueField::FaceEyeBags => "face-eye-bags",
+            ValueField::FaceNoseWidth => "face-nose-width",
+            ValueField::FaceNoseLength => "face-nose-length",
+            ValueField::FaceMouthCorner => "face-mouth-corner",
+            ValueField::FaceLips => "face-lips",
             ValueField::BodySlim => "body-slim",
             ValueField::BodyWaist => "body-waist",
             ValueField::BodyLegs => "body-legs",
@@ -277,6 +289,10 @@ impl ValueField {
             ValueField::FaceLowerLid => "眼睑下至",
             ValueField::FaceAegyoSal => "卧蚕",
             ValueField::FaceEyeBags => "眼袋",
+            ValueField::FaceNoseWidth => "鼻翼",
+            ValueField::FaceNoseLength => "鼻梁",
+            ValueField::FaceMouthCorner => "嘴角",
+            ValueField::FaceLips => "唇厚",
             ValueField::BodySlim => "瘦身",
             ValueField::BodyWaist => "瘦腰",
             ValueField::BodyLegs => "瘦腿",
@@ -325,7 +341,11 @@ pub fn value_range(field: ValueField) -> (f32, f32, f32) {
         | ValueField::FaceOuterCorner
         | ValueField::FaceLowerLid
         | ValueField::FaceAegyoSal
-        | ValueField::FaceEyeBags => (-1.0, 1.0, 0.05),
+        | ValueField::FaceEyeBags
+        | ValueField::FaceNoseWidth
+        | ValueField::FaceNoseLength
+        | ValueField::FaceMouthCorner
+        | ValueField::FaceLips => (-1.0, 1.0, 0.05),
         ValueField::BodySlim
         | ValueField::BodyWaist
         | ValueField::BodyLegs

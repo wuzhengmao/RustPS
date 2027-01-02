@@ -144,6 +144,10 @@ fn execute_adjust_face_shape_returns_before_after() {
             "lower_lid": 0.0,
             "aegyo_sal": 0.0,
             "eye_bags": 0.0,
+            "nose_width": 0.0,
+            "nose_length": 0.0,
+            "mouth_corner": 0.0,
+            "lips": 0.0,
         }),
     );
     assert_ok(&result);
@@ -202,6 +206,10 @@ fn execute_adjust_face_shape_rejects_out_of_range() {
             "lower_lid": 0.0,
             "aegyo_sal": 0.0,
             "eye_bags": 0.0,
+            "nose_width": 0.0,
+            "nose_length": 0.0,
+            "mouth_corner": 0.0,
+            "lips": 0.0,
         }),
     );
     let error = error_text(&result);
@@ -255,6 +263,10 @@ fn execute_adjust_face_shape_requires_open_image() {
             "lower_lid": 0.0,
             "aegyo_sal": 0.0,
             "eye_bags": 0.0,
+            "nose_width": 0.0,
+            "nose_length": 0.0,
+            "mouth_corner": 0.0,
+            "lips": 0.0,
         }),
     );
     let error = error_text(&result);

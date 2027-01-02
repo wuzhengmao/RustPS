@@ -141,6 +141,10 @@ fn execute_adjust_face_shape_applies_contour_fields() {
             "lower_lid": 0.0,
             "aegyo_sal": 0.0,
             "eye_bags": 0.0,
+            "nose_width": 0.0,
+            "nose_length": 0.0,
+            "mouth_corner": 0.0,
+            "lips": 0.0,
         }),
     );
     assert_eq!(result["ok"], true, "adjust_face_shape 应成功：{result}");
@@ -188,6 +192,10 @@ fn execute_adjust_face_shape_rejects_contour_out_of_range() {
                 "lower_lid": 0.0,
                 "aegyo_sal": 0.0,
                 "eye_bags": 0.0,
+                "nose_width": 0.0,
+                "nose_length": 0.0,
+                "mouth_corner": 0.0,
+                "lips": 0.0,
             }),
         );
         assert_eq!(result["ok"], false, "{field} 越界应被拒绝：{result}");

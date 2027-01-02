@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.17 | 状态：MVP 定义 | 最后更新：2027-01-02
+> 版本：v0.2.18 | 状态：MVP 定义 | 最后更新：2027-01-02
 
 ## 一、产品定位
 
@@ -1381,6 +1381,59 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 - `get_image_state` 与 `adjust_face_shape` 的 `before`/`after` 中 `face_shape` 对象包含全部 14 个键（新键默认 0.0）。
 
+### 2.44 鼻唇精修（v0.2.18）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-NOSE-01 | 鼻翼 | 脸型新增「鼻翼」绝对参数（-1..1，正值加宽、负值收窄），鼻翼两侧成对椭圆横向反向位移 | P0 |
+| F-NOSE-02 | 鼻梁 | 新增「鼻梁」绝对参数（-1..1，正值拉长、负值缩短），鼻尖与鼻梁椭圆纵向位移 | P0 |
+| F-NOSE-03 | 嘴角 | 新增「嘴角」绝对参数（-1..1，正值上扬、负值下垂），左右嘴角圆支撑纵向位移 | P0 |
+| F-NOSE-04 | 唇厚 | 新增「唇厚」绝对参数（-1..1，正值加厚、负值减薄），唇部椭圆纵向径向伸缩 | P0 |
+| F-NOSE-05 | 界面与 MCP | 脸型页签扩到 18 行滑块；`adjust_face_shape` 扩到 18 个必填字段；旧草稿/旧参数缺省为 0 | P0 |
+
+**引擎（`src/engine/face_shape.rs`）**
+
+- `FaceShape` 再新增 4 个公开字段：`nose_width`（鼻翼）、`nose_length`（鼻梁）、`mouth_corner`（嘴角）、`lips`（唇厚），均为 `f32`，允许范围 `[-1, 1]`，默认 `0.0`；结构继续带 `#[serde(default)]`，`is_identity()` 覆盖全部 18 个字段。
+- 新增公开常量（`d` 为两眼距离，即 `landmarks[0]` 与 `landmarks[1]` 的欧氏距离）：
+  - 鼻翼：`ALAR_OFFSET_X = 0.30`（d）、`ALAR_OFFSET_Y = 0.06`（d）、`ALAR_RADIUS_X = 0.22`（d）、`ALAR_RADIUS_Y = 0.16`（d）、`ALAR_AMOUNT = 0.06`（d）。
+  - 鼻梁：`NOSE_LENGTH_RADIUS_X = 0.34`（d）、`NOSE_LENGTH_RADIUS_Y = 0.38`（d）、`NOSE_LENGTH_AMOUNT = 0.05`（d）。
+  - 嘴角：`MOUTH_CORNER_RADIUS = 0.20`（d）、`MOUTH_CORNER_AMOUNT = 0.05`（d）。
+  - 唇厚：`LIPS_RADIUS_X = 0.45`（d）、`LIPS_RADIUS_Y = 0.14`（d）、`LIPS_AMOUNT = 0.35`（d）。
+- 位移规则（在既有 14 项位移之外按脸累加，均以原始像素坐标求值，共用 `falloff(v) = (1 - v)^2`；位于 `eye_distance > 1e-3` 块内，沿用眼距缩放）：
+  - 鼻翼：左右两个椭圆中心 `(nose.x - ALAR_OFFSET_X·d, nose.y + ALAR_OFFSET_Y·d)` 与 `(nose.x + ALAR_OFFSET_X·d, nose.y + ALAR_OFFSET_Y·d)`，半径 `rx = ALAR_RADIUS_X·d`、`ry = ALAR_RADIUS_Y·d`；`amount = ALAR_AMOUNT·d·nose_width`；左椭圆 `out.x += -amount·falloff(v_L)`，右椭圆 `out.x += amount·falloff(v_R)`（正值两鼻翼外移 → 加宽）。
+  - 鼻梁：椭圆中心 `nose`，半径 `rx = NOSE_LENGTH_RADIUS_X·d`、`ry = NOSE_LENGTH_RADIUS_Y·d`；`v = ((px - nose.x) / rx)^2 + ((py - nose.y) / ry)^2`；`out.y += NOSE_LENGTH_AMOUNT·d·nose_length·falloff(v)`（正值下移 → 鼻尖下拉、鼻梁显得更长）。
+  - 嘴角：左右嘴角 `landmarks[3]`、`landmarks[4]` 各一个圆支撑，半径 `MOUTH_CORNER_RADIUS·d`；`amount = -MOUTH_CORNER_AMOUNT·d·mouth_corner`；`v = ((px - c.x)^2 + (py - c.y)^2) / radius^2`；`out.y += amount·falloff(v)`（正值上移 → 上扬）。
+  - 唇厚：椭圆中心为嘴中点 `((landmarks[3].x + landmarks[4].x) / 2, (landmarks[3].y + landmarks[4].y) / 2)`，半径 `rx = LIPS_RADIUS_X·d`、`ry = LIPS_RADIUS_Y·d`；`v = (ox / rx)^2 + (oy / ry)^2`（`ox`/`oy` 为像素相对椭圆中心的偏移）；`k = LIPS_AMOUNT·lips·falloff(v)`；`out.y += oy·k`（正值上唇上移、下唇下移 → 加厚）。
+- 校验（`validate_face_shape`）：非有限值仍返回「脸型参数必须是有限数值」；新增字段越界时分别返回「鼻翼强度 / 鼻梁强度 / 嘴角强度 / 唇厚强度 {value} 超出允许范围 [-1, 1]」。
+- 质量不变量（基准脸 `x=16,y=8,w=32,h=40`、`eL=(24,20)`、`eR=(40,20)`、`d=16`、鼻 `(32,26)`、嘴 `(26,38)/(38,38)`）：
+  - 新 4 项同时取 `+1` 或 `-1` 的 64×64 网格最大位移 `0.9533`（鼻翼附近 `(27,27)`），小于 `0.08·max(w,h)=3.2`；逆映射 0.5 网格最小步长：`+1` 横向 `0.2918`（`(29.5,27)`）、纵向 `0.3100`（`(26,40)`）；`-1` 横向 `0.2922`（`(25.5,27)`）、纵向 `0.3100`（`(26,36.5)`），均大于 `0.05`（单调性按参数组校验：既有四项、轮廓四项、眼部六项、鼻唇四项各自成立）。
+  - 全部 18 项同时取 `±1` 时最大位移 `2.8485`（与 14 项相同），上界仍成立（跨组叠加仅保证上界，不保证严格单调）；无脸 / 零尺寸 / 恒等返回原图，alpha 保持。
+  - 特征隔离：鼻翼只影响两侧鼻翼（鼻尖 `(32,26)`、嘴中点、嘴角、眼、下巴位移为 0）；鼻梁只影响鼻部（眼、嘴角、嘴中点、下巴为 0）；嘴角只影响左右嘴角（鼻尖、嘴中点、眼、下巴为 0）；唇厚只影响唇部（鼻尖、嘴角、眼、下巴为 0，嘴中点 `(32,38)` 纵向为 0）。新字段为 0 时旧参数结果不变。
+  - 幅度参考（脸宽 465px 的自拍照，基准脸宽 32px，缩放约 14.5×）：鼻翼峰值约 13.9px、鼻梁约 11.6px、嘴角约 11.6px、唇厚约 3.3px（唇厚属细腻级参数）。
+- 两点退化（`eye_distance <= 1e-3`）：四项位移均为 0，不产生 NaN（与既有行为一致）。
+- 公开 API：`face_warp_displacement`、`apply_face_shape`、`validate_face_shape` 签名不变；`src/engine/mod.rs` 既有导出保持可用。
+
+**会话与历史**
+
+- `EditSession::set_face_shape` 校验全部 18 项；值完全相同时不记历史；历史标签仍为「脸型」。
+- 草稿、配方、批量参数经 serde 序列化：缺少新字段的旧数据按默认 0 处理；5 个内置配方的新字段保持 0。
+
+**界面（`src/ui/face_shape_bar.rs`、`src/ui/control_row.rs`、`src/app.rs`）**
+
+- `ValueField` 新增 `FaceNoseWidth`、`FaceNoseLength`、`FaceMouthCorner`、`FaceLips`，顺序排在 `FaceEyeBags` 之后、`BodySlim` 之前；id 分别为 `face-nose-width`、`face-nose-length`、`face-mouth-corner`、`face-lips`；label 为「鼻翼」「鼻梁」「嘴角」「唇厚」；`value_range` 均为 `(-1.0, 1.0, 0.05)`。
+- 脸型页签从上到下依次渲染 18 行滑块：瘦脸、大眼、瘦鼻、下巴、颧骨、人中、下颌线、眉形、眼距、开眼角、眼尾、眼睑下至、卧蚕、眼袋、鼻翼、鼻梁、嘴角、唇厚，末尾「重置」按钮（`face-reset`）不变；新 4 行使用既有的有符号格式。
+- `App::field_value`、`App::value_from_fraction`、`App::apply_field` 同步映射新字段，`apply_field` 仍走 `App::set_face_shape`。
+
+**MCP（`src/mcp/tools.rs`、`src/mcp/executor.rs`）**
+
+- `AdjustFaceShapeParams` 新增 `nose_width`、`nose_length`、`mouth_corner`、`lips: f32`，全部必填（不加 `#[serde(default)]`）；`params_json` 的 `face_shape` 对象与 `execute_adjust_face_shape` 构造同步输出/写入 18 个字段。
+- `adjust_face_shape` 工具描述补充四参数的方向说明（含范围 -1–1 与正负含义）；14 个旧字段描述不变。
+- 工具数量保持 23；错误前缀「脸型调整失败：」不变；缺字段仍报「参数解析失败」。
+
+**参数序列化**
+
+- `get_image_state` 与 `adjust_face_shape` 的 `before`/`after` 中 `face_shape` 对象包含全部 18 个键（新键默认 0.0）。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -1489,6 +1542,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.15 | 人像修复（口红定位拟合、美白软蒙版与自适应羽化、大眼/瘦鼻力度、下巴变形缓和） | 已完成 |
 | v0.2.16 | 面部轮廓精修（颧骨、人中、下颌线、眉形；脸型页签扩展与 adjust_face_shape 八字段） | 已完成 |
 | v0.2.17 | 眼部精修（眼距、开眼角、眼尾、眼睑下至、卧蚕、眼袋；眉形位移支撑上移与增幅；脸型页签与 adjust_face_shape 扩到十四字段） | 已完成 |
+| v0.2.18 | 鼻唇精修（鼻翼、鼻梁、嘴角、唇厚；脸型页签与 adjust_face_shape 扩到十八字段） | 已完成 |
 | v0.3.0 | 收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |
 

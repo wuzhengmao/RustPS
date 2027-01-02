@@ -123,6 +123,36 @@ pub const EYE_BAGS_RADIUS_Y: f32 = 0.12;
 /// 眼袋最大径向收缩系数。
 pub const EYE_BAGS_AMOUNT: f32 = 0.30;
 
+/// 鼻翼椭圆中心相对鼻尖的横向偏移（相对眼距）。
+pub const ALAR_OFFSET_X: f32 = 0.30;
+/// 鼻翼椭圆中心相对鼻尖的纵向偏移（相对眼距）。
+pub const ALAR_OFFSET_Y: f32 = 0.06;
+/// 鼻翼椭圆支撑的横向半径（相对眼距）。
+pub const ALAR_RADIUS_X: f32 = 0.22;
+/// 鼻翼椭圆支撑的纵向半径（相对眼距）。
+pub const ALAR_RADIUS_Y: f32 = 0.16;
+/// 鼻翼最大横向位移系数（相对眼距）。
+pub const ALAR_AMOUNT: f32 = 0.06;
+
+/// 鼻梁椭圆支撑的横向半径（相对眼距）。
+pub const NOSE_LENGTH_RADIUS_X: f32 = 0.34;
+/// 鼻梁椭圆支撑的纵向半径（相对眼距）。
+pub const NOSE_LENGTH_RADIUS_Y: f32 = 0.38;
+/// 鼻梁最大纵向位移系数（相对眼距）。
+pub const NOSE_LENGTH_AMOUNT: f32 = 0.05;
+
+/// 嘴角圆形支撑半径（相对眼距）。
+pub const MOUTH_CORNER_RADIUS: f32 = 0.20;
+/// 嘴角最大纵向位移系数（相对眼距）。
+pub const MOUTH_CORNER_AMOUNT: f32 = 0.05;
+
+/// 唇部椭圆支撑的横向半径（相对眼距）。
+pub const LIPS_RADIUS_X: f32 = 0.45;
+/// 唇部椭圆支撑的纵向半径（相对眼距）。
+pub const LIPS_RADIUS_Y: f32 = 0.14;
+/// 唇部最大径向伸缩系数。
+pub const LIPS_AMOUNT: f32 = 0.35;
+
 /// 脸型五官参数（绝对参数，不累加）。
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -155,10 +185,18 @@ pub struct FaceShape {
     pub aegyo_sal: f32,
     /// 眼袋，范围 -1.0..=1.0，默认 0.0（正值收紧、负值加重）。
     pub eye_bags: f32,
+    /// 鼻翼，范围 -1.0..=1.0，默认 0.0（正值加宽、负值收窄）。
+    pub nose_width: f32,
+    /// 鼻梁，范围 -1.0..=1.0，默认 0.0（正值拉长、负值缩短）。
+    pub nose_length: f32,
+    /// 嘴角，范围 -1.0..=1.0，默认 0.0（正值上扬、负值下垂）。
+    pub mouth_corner: f32,
+    /// 唇厚，范围 -1.0..=1.0，默认 0.0（正值加厚、负值减薄）。
+    pub lips: f32,
 }
 
 impl FaceShape {
-    /// 十四个参数均为 0 时为恒等操作。
+    /// 十八个参数均为 0 时为恒等操作。
     pub fn is_identity(&self) -> bool {
         self.slim_face == 0.0
             && self.big_eyes == 0.0
@@ -174,6 +212,10 @@ impl FaceShape {
             && self.lower_lid == 0.0
             && self.aegyo_sal == 0.0
             && self.eye_bags == 0.0
+            && self.nose_width == 0.0
+            && self.nose_length == 0.0
+            && self.mouth_corner == 0.0
+            && self.lips == 0.0
     }
 }
 
@@ -193,6 +235,10 @@ pub fn validate_face_shape(shape: &FaceShape) -> Result<(), String> {
         || !shape.lower_lid.is_finite()
         || !shape.aegyo_sal.is_finite()
         || !shape.eye_bags.is_finite()
+        || !shape.nose_width.is_finite()
+        || !shape.nose_length.is_finite()
+        || !shape.mouth_corner.is_finite()
+        || !shape.lips.is_finite()
     {
         return Err("脸型参数必须是有限数值".to_string());
     }
@@ -217,6 +263,10 @@ pub fn validate_face_shape(shape: &FaceShape) -> Result<(), String> {
         ("眼睑下至强度", shape.lower_lid),
         ("卧蚕强度", shape.aegyo_sal),
         ("眼袋强度", shape.eye_bags),
+        ("鼻翼强度", shape.nose_width),
+        ("鼻梁强度", shape.nose_length),
+        ("嘴角强度", shape.mouth_corner),
+        ("唇厚强度", shape.lips),
     ] {
         if !(-1.0..=1.0).contains(&value) {
             return Err(format!("{name} {value} 超出允许范围 [-1, 1]"));
@@ -241,7 +291,7 @@ fn smoothstep(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// 把单张脸的十四个特征位移累加到像素 `(px, py)` 的位移场 `out`。
+/// 把单张脸的十八个特征位移累加到像素 `(px, py)` 的位移场 `out`。
 fn face_displacement(px: f32, py: f32, shape: &FaceShape, face: &Face, out: &mut [f32; 2]) {
     let w = face.width;
     let h = face.height;
@@ -383,6 +433,56 @@ fn face_displacement(px: f32, py: f32, shape: &FaceShape, face: &Face, out: &mut
                 out[0] += ox * k;
                 out[1] += oy * k;
             }
+        }
+
+        // 鼻翼：左右鼻翼各一个椭圆支撑，横向反向外移/内移，正值加宽。
+        if shape.nose_width != 0.0 {
+            let rx = ALAR_RADIUS_X * d;
+            let ry = ALAR_RADIUS_Y * d;
+            let amount = ALAR_AMOUNT * d * shape.nose_width;
+            let center_y = nose[1] + ALAR_OFFSET_Y * d;
+            let left_x = nose[0] - ALAR_OFFSET_X * d;
+            let right_x = nose[0] + ALAR_OFFSET_X * d;
+            let v_l = ((px - left_x) / rx).powi(2) + ((py - center_y) / ry).powi(2);
+            let v_r = ((px - right_x) / rx).powi(2) + ((py - center_y) / ry).powi(2);
+            out[0] += amount * (falloff(v_r) - falloff(v_l));
+        }
+
+        // 鼻梁：鼻尖椭圆支撑纵向位移，正值下移拉长。
+        if shape.nose_length != 0.0 {
+            let rx = NOSE_LENGTH_RADIUS_X * d;
+            let ry = NOSE_LENGTH_RADIUS_Y * d;
+            let ox = px - nose[0];
+            let oy = py - nose[1];
+            let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+            out[1] += NOSE_LENGTH_AMOUNT * d * shape.nose_length * falloff(v);
+        }
+
+        // 嘴角：左右嘴角各一个圆形支撑纵向位移，正值上移上扬。
+        if shape.mouth_corner != 0.0 {
+            let radius = MOUTH_CORNER_RADIUS * d;
+            let amount = -MOUTH_CORNER_AMOUNT * d * shape.mouth_corner;
+            for corner in [face.landmarks[3], face.landmarks[4]] {
+                let ox = px - corner[0];
+                let oy = py - corner[1];
+                let v = (ox * ox + oy * oy) / (radius * radius);
+                out[1] += amount * falloff(v);
+            }
+        }
+
+        // 唇厚：以嘴中点为中心的椭圆纵向径向伸缩，正值加厚。
+        if shape.lips != 0.0 {
+            let left_mouth = face.landmarks[3];
+            let right_mouth = face.landmarks[4];
+            let center_x = (left_mouth[0] + right_mouth[0]) * 0.5;
+            let center_y = (left_mouth[1] + right_mouth[1]) * 0.5;
+            let rx = LIPS_RADIUS_X * d;
+            let ry = LIPS_RADIUS_Y * d;
+            let ox = px - center_x;
+            let oy = py - center_y;
+            let v = (ox / rx).powi(2) + (oy / ry).powi(2);
+            let k = LIPS_AMOUNT * shape.lips * falloff(v);
+            out[1] += oy * k;
         }
     }
 

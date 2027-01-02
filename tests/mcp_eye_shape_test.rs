@@ -85,6 +85,10 @@ fn eye_payload(field: &str, value: f64) -> Value {
         "lower_lid": pick("lower_lid"),
         "aegyo_sal": pick("aegyo_sal"),
         "eye_bags": pick("eye_bags"),
+        "nose_width": pick("nose_width"),
+        "nose_length": pick("nose_length"),
+        "mouth_corner": pick("mouth_corner"),
+        "lips": pick("lips"),
     })
 }
 
@@ -108,6 +112,10 @@ fn adjust_face_shape_schema_declares_eye_fields() {
         "lower_lid",
         "aegyo_sal",
         "eye_bags",
+        "nose_width",
+        "nose_length",
+        "mouth_corner",
+        "lips",
     ] {
         let schema = properties
             .get(field)
@@ -137,6 +145,10 @@ fn execute_adjust_face_shape_applies_eye_fields() {
         "lower_lid",
         "aegyo_sal",
         "eye_bags",
+        "nose_width",
+        "nose_length",
+        "mouth_corner",
+        "lips",
     ] {
         assert_close(&before["face_shape"][field], 0.0);
     }
@@ -159,6 +171,10 @@ fn execute_adjust_face_shape_applies_eye_fields() {
             "lower_lid": 0.45,
             "aegyo_sal": 0.65,
             "eye_bags": -0.15,
+            "nose_width": 0.0,
+            "nose_length": 0.0,
+            "mouth_corner": 0.0,
+            "lips": 0.0,
         }),
     );
     assert_eq!(result["ok"], true, "adjust_face_shape failed: {result}");
@@ -169,6 +185,10 @@ fn execute_adjust_face_shape_applies_eye_fields() {
         "lower_lid",
         "aegyo_sal",
         "eye_bags",
+        "nose_width",
+        "nose_length",
+        "mouth_corner",
+        "lips",
     ] {
         assert_close(&result["before"]["face_shape"][field], 0.0);
     }

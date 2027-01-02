@@ -339,7 +339,7 @@ fn eye_params_isolate_from_other_features() {
 #[test]
 fn eye_warp_is_bounded_monotone_and_safe() {
     let bound = 0.08 * FACE.width.max(FACE.height);
-    let all14 = |sign: f32| FaceShape {
+    let all18 = |sign: f32| FaceShape {
         slim_face: sign,
         big_eyes: sign,
         slim_nose: sign,
@@ -354,16 +354,20 @@ fn eye_warp_is_bounded_monotone_and_safe() {
         lower_lid: sign,
         aegyo_sal: sign,
         eye_bags: sign,
+        nose_width: sign,
+        nose_length: sign,
+        mouth_corner: sign,
+        lips: sign,
     };
-    // 全部 14 项 ±1：只校验位移上界。
+    // 全部 18 项 ±1：只校验位移上界。
     for sign in [1.0_f32, -1.0] {
-        let shape = all14(sign);
+        let shape = all18(sign);
         for iy in 0..=64 {
             for ix in 0..=64 {
                 let [dx, dy] = disp(&shape, ix as f32, iy as f32);
                 assert!(
                     dx.abs() <= bound && dy.abs() <= bound,
-                    "14 项叠加位移超出上限 {bound}：({ix}, {iy}) -> ({dx}, {dy})"
+                    "18 项叠加位移超出上限 {bound}：({ix}, {iy}) -> ({dx}, {dy})"
                 );
             }
         }
@@ -442,6 +446,6 @@ fn eye_warp_is_bounded_monotone_and_safe() {
 
     // alpha 保持。
     let image = RgbaImage::from_pixel(64, 64, Rgba([120, 90, 80, 77]));
-    let output = apply_face_shape(&image, &all14(1.0), &[FACE]);
+    let output = apply_face_shape(&image, &all18(1.0), &[FACE]);
     assert!(output.pixels().all(|p| p[3] == 77), "alpha 必须保持不变");
 }

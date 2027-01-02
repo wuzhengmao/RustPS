@@ -25,10 +25,24 @@ fn eye_value_fields_follow_brows_and_keep_all() {
         assert_eq!((min, max, step), (-1.0, 1.0, 0.05), "{field:?} 范围不符");
         assert!(ValueField::ALL.contains(field), "{field:?} 应包含在 ALL 中");
     }
+    // 眉形之后依次是 6 个眼部字段与 4 个鼻唇字段（v0.2.18），其后才是瘦身。
+    let nose_lip = [
+        ValueField::FaceNoseWidth,
+        ValueField::FaceNoseLength,
+        ValueField::FaceMouthCorner,
+        ValueField::FaceLips,
+    ];
+    for (offset, field) in nose_lip.iter().enumerate() {
+        assert_eq!(
+            field.index(),
+            brows + 1 + EYE_FIELDS.len() + offset,
+            "{field:?} 顺序不符"
+        );
+    }
     assert_eq!(
         ValueField::BodySlim.index(),
-        brows + 1 + EYE_FIELDS.len(),
-        "6 个眼部字段应插在眉形之后、瘦身之前"
+        brows + 1 + EYE_FIELDS.len() + nose_lip.len(),
+        "眼部与鼻唇字段应插在眉形之后、瘦身之前"
     );
 }
 
@@ -75,5 +89,9 @@ fn eye_panel_fits_window_and_keeps_width() {
     assert_eq!(panel_height(14), 14.0 * ROW_HEIGHT + 13.0 * ROW_GAP);
     assert!(panel_height(14) > panel_height(8), "页面应比 8 行更高");
     assert!(panel_height(14) < 644.0, "14 行面板必须能放进最小窗口");
+    // 18 行面板（v0.2.18 追加 4 个鼻唇控件）超出最小窗口高度，由 adjust-panel-scroll 滚动。
+    assert_eq!(panel_height(18), 18.0 * ROW_HEIGHT + 17.0 * ROW_GAP);
+    assert!(panel_height(18) > panel_height(14));
+    assert!(panel_height(18) < 768.0, "18 行内容高度应小于最小窗口高度");
     assert_eq!(row_total_width(), PANEL_INNER_WIDTH);
 }

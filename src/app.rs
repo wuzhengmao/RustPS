@@ -2523,6 +2523,10 @@ impl App {
             ValueField::FaceLowerLid => params.face_shape.lower_lid,
             ValueField::FaceAegyoSal => params.face_shape.aegyo_sal,
             ValueField::FaceEyeBags => params.face_shape.eye_bags,
+            ValueField::FaceNoseWidth => params.face_shape.nose_width,
+            ValueField::FaceNoseLength => params.face_shape.nose_length,
+            ValueField::FaceMouthCorner => params.face_shape.mouth_corner,
+            ValueField::FaceLips => params.face_shape.lips,
             ValueField::BodySlim => params.body.slim_body,
             ValueField::BodyWaist => params.body.slim_waist,
             ValueField::BodyLegs => params.body.slim_legs,
@@ -2574,7 +2578,11 @@ impl App {
             | ValueField::FaceOuterCorner
             | ValueField::FaceLowerLid
             | ValueField::FaceAegyoSal
-            | ValueField::FaceEyeBags => face_shape_bar::signed_from_fraction(fraction),
+            | ValueField::FaceEyeBags
+            | ValueField::FaceNoseWidth
+            | ValueField::FaceNoseLength
+            | ValueField::FaceMouthCorner
+            | ValueField::FaceLips => face_shape_bar::signed_from_fraction(fraction),
             ValueField::BodySlim
             | ValueField::BodyWaist
             | ValueField::BodyLegs
@@ -2818,6 +2826,34 @@ impl App {
             ValueField::FaceEyeBags => self.set_face_shape(
                 FaceShape {
                     eye_bags: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::FaceNoseWidth => self.set_face_shape(
+                FaceShape {
+                    nose_width: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::FaceNoseLength => self.set_face_shape(
+                FaceShape {
+                    nose_length: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::FaceMouthCorner => self.set_face_shape(
+                FaceShape {
+                    mouth_corner: value,
+                    ..params.face_shape
+                },
+                cx,
+            ),
+            ValueField::FaceLips => self.set_face_shape(
+                FaceShape {
+                    lips: value,
                     ..params.face_shape
                 },
                 cx,

@@ -35,9 +35,22 @@ fn contour_value_fields_are_signed_and_follow_face_group() {
             "{field:?} 顺序不符"
         );
     }
+    let nose_lip = [
+        ValueField::FaceNoseWidth,
+        ValueField::FaceNoseLength,
+        ValueField::FaceMouthCorner,
+        ValueField::FaceLips,
+    ];
+    for (offset, field) in nose_lip.iter().enumerate() {
+        assert_eq!(
+            field.index(),
+            chin + 1 + contour.len() + eye.len() + offset,
+            "{field:?} 顺序不符"
+        );
+    }
     assert_eq!(
         ValueField::BodySlim.index(),
-        chin + 1 + contour.len() + eye.len(),
+        chin + 1 + contour.len() + eye.len() + nose_lip.len(),
         "脸型字段全部位于瘦身之前"
     );
 
@@ -92,8 +105,11 @@ fn contour_format_shows_sign_and_panel_fits_window() {
     assert_eq!(format_signed(-1.0), "-1.00");
     assert_eq!(format_signed(1.0), "+1.00");
 
-    // 脸型页签从 8 行扩到 14 行（新增 6 个眼部控件），仍可容纳在最小窗口内。
+    // 脸型页签从 8 行扩到 14 行（新增 6 个眼部控件），仍可容纳在最小窗口内；
+    // v0.2.18 再扩到 18 行（新增 4 个鼻唇控件），超出窗口高度部分由 adjust-panel-scroll 滚动。
     assert!(panel_height(14) > panel_height(8));
     assert!(panel_height(14) < 644.0, "14 行面板必须能放进窗口");
+    assert!(panel_height(18) > panel_height(14));
+    assert_eq!(panel_height(18), 18.0 * 32.0 + 17.0 * 8.0);
     assert_eq!(row_total_width(), PANEL_INNER_WIDTH);
 }

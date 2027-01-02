@@ -87,6 +87,10 @@ fn describe_change_labels_face_shape() {
         lower_lid: 0.0,
         aegyo_sal: 0.0,
         eye_bags: 0.0,
+        nose_width: 0.0,
+        nose_length: 0.0,
+        mouth_corner: 0.0,
+        lips: 0.0,
     };
     let before = EditParams::default();
     let after = EditParams {

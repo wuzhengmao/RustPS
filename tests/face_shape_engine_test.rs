@@ -91,6 +91,10 @@ fn face_shape_default_is_identity() {
             lower_lid: 0.0,
             aegyo_sal: 0.0,
             eye_bags: 0.0,
+            nose_width: 0.0,
+            nose_length: 0.0,
+            mouth_corner: 0.0,
+            lips: 0.0,
         }
     );
 
@@ -173,6 +177,10 @@ fn face_shape_no_faces_returns_clone() {
         lower_lid: 0.0,
         aegyo_sal: 0.0,
         eye_bags: 0.0,
+        nose_width: 0.0,
+        nose_length: 0.0,
+        mouth_corner: 0.0,
+        lips: 0.0,
     };
     let output = apply_face_shape(&image, &shape, &[]);
     assert_eq!(output.dimensions(), image.dimensions());

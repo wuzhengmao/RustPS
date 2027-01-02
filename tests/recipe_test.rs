@@ -111,6 +111,10 @@ fn recipe_apply_sets_all_portrait_params() {
             lower_lid: 0.0,
             aegyo_sal: 0.0,
             eye_bags: 0.0,
+            nose_width: 0.0,
+            nose_length: 0.0,
+            mouth_corner: 0.0,
+            lips: 0.0,
         }
     );
     assert_eq!(
