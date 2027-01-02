@@ -234,6 +234,11 @@ fn draft_params_serde_roundtrip() {
             eyeshadow: 0.25,
             contour: 0.2,
             highlight: 0.15,
+            double_eyelid: 0.12,
+            brows: 0.18,
+            nose_shadow: 0.1,
+            hairline_shadow: 0.08,
+            contacts: 0.22,
         },
         background_blur: BackgroundBlur { strength: 0.5 },
     };

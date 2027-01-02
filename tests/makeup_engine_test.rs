@@ -43,6 +43,11 @@ fn makeup_default_is_identity() {
             eyeshadow: 0.0,
             contour: 0.0,
             highlight: 0.0,
+            double_eyelid: 0.0,
+            brows: 0.0,
+            nose_shadow: 0.0,
+            hairline_shadow: 0.0,
+            contacts: 0.0,
         }
     );
     let preset = Makeup::preset();
@@ -51,6 +56,11 @@ fn makeup_default_is_identity() {
     assert_eq!(preset.eyeshadow, 0.30);
     assert_eq!(preset.contour, 0.25);
     assert_eq!(preset.highlight, 0.30);
+    assert_eq!(preset.double_eyelid, 0.35);
+    assert_eq!(preset.brows, 0.30);
+    assert_eq!(preset.nose_shadow, 0.25);
+    assert_eq!(preset.hairline_shadow, 0.20);
+    assert_eq!(preset.contacts, 0.30);
     assert!(!preset.is_identity());
     assert!(validate_makeup(&preset).is_ok());
 
@@ -253,17 +263,26 @@ fn makeup_preset_applies_all_features() {
             eyeshadow: 0.30,
             contour: 0.25,
             highlight: 0.30,
+            double_eyelid: 0.35,
+            brows: 0.30,
+            nose_shadow: 0.25,
+            hairline_shadow: 0.20,
+            contacts: 0.30,
         }
     );
     let output = apply_makeup(&image, &makeup, &[FACE]);
     assert_eq!(output.dimensions(), image.dimensions());
-    // 五个特征各自的目标区域都应发生变化。
+    // 既有的五个特征与新增的皮肤类特征各自的目标区域都应发生变化。
     for (x, y, name) in [
         (40, 50, "口红"),
         (28, 48, "腮红"),
         (30, 27, "眼影"),
         (22, 44, "修容"),
         (40, 20, "高光"),
+        (30, 26, "双眼皮"),
+        (30, 23, "眉毛"),
+        (37, 34, "鼻影"),
+        (40, 14, "发际线阴影"),
     ] {
         let pixel = output.get_pixel(x, y).0;
         assert_ne!(pixel, SKIN, "{name} 区域 ({x}, {y}) 应发生变化");

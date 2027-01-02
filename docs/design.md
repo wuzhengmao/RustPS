@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.20 | 最后更新：2027-01-02
+> 版本：v0.2.21 | 最后更新：2027-01-02
 
 ## 一、总体架构
 
@@ -1674,6 +1674,32 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 直角肩写法 | 只在颈肩斜线区域做纵向位移（正值下压），不引入蒙版边缘检测 | 蒙版轮廓受手臂姿势影响大；纵向位移即可复现「斜方肌压低、肩线变平」的观感，且与横向三项互不串扰 |
 | 手臂支撑纵向半径 | `ARM_RADIUS_Y = 1.05`（fh），支撑纵向覆盖下巴下 0.95–3.05 倍脸高 | 手臂支撑中心在下巴下 2 倍脸高处，半径 0.62 时半身/自拍画面里只剩最下方一条带；加大到 1.05 后仍以肩宽支撑中心刚好落在支撑之外（`v = 1.04 > 1`）为界，保持四项互不牵动，同时画面内手臂可辨 |
 | 颈肩四项幅度 | 新四项同 ±1 最大位移 3.1889（上界 0.30·max(fw,fh)=6.0），八项同极值最大 4.9750（上界 8.0）；0.5 网格逆映射最小步长 0.2438 | 既有四项上界不变，新增项按人脸尺寸归一；保证不折叠、有界，且自拍上强档可辨而不过度 |
+
+### 3.46 妆容增强（v0.2.21）
+
+- **引擎（`src/engine/makeup.rs`）**：`Makeup` 新增 `double_eyelid`、`brows`、`nose_shadow`、`hairline_shadow`、`contacts` 五个 `f32` 字段（`[0, 1]`，默认 0，`#[serde(default)]`），共 10 项；`is_identity` 与 `validate_makeup` 覆盖 10 项（越界文案 `{name} {value} 超出允许范围 [0, 1]`，名称「双眼皮强度」「眉毛强度」「鼻影强度」「发际线阴影强度」「美瞳强度」；非有限值仍为「妆容参数必须是有限数值」）。
+- **预设**：新增 `PRESET_DOUBLE_EYELID = 0.35`、`PRESET_BROWS = 0.30`、`PRESET_NOSE_SHADOW = 0.25`、`PRESET_HAIRLINE_SHADOW = 0.20`、`PRESET_CONTACTS = 0.30`，`Makeup::preset()` 返回 10 项；内置配方的五项新字段为 0.0，既有配方不变。
+- **几何与常量**（基准 `FACE x=20,y=10,w=40,h=48`，眼 `(30,30)/(50,30)`、`d=20`、鼻 `(40,38)`、嘴中点 `(40,50)`）：双眼皮每眼 `[e.x, e.y - 0.20·d, 0.30·d, 0.07·d]`（`EYELID_OFFSET_Y/RX/RY/FACTOR 0.45`）；眉毛每眼 `[e.x, e.y - 0.34·d, 0.36·d, 0.12·d]`（`BROW_* 0.50`）；鼻影两侧 `[nose.x ± 0.16·d, (e0.y + nose.y)/2, 0.06·d, 0.38·d]`（`NOSE_SHADOW_* 0.35`）；发际线阴影 `[face.x + 0.50·w, face.y + 0.08·h, 0.42·w, 0.09·h]`（`HAIRLINE_* 0.35`）；美瞳每眼 `[e.x, e.y, 0.11·d, 0.11·d]`，`CONTACTS_COLOR = [90, 110, 140]`、`CONTACTS_FACTOR = 0.55`。
+- **门控**：暗像素权重 `dark = ((150 − luma) / (150 − 70)).clamp(0, 1)`（`DARK_LOW = 70.0`、`DARK_HIGH = 150.0`）。既有五项与双眼皮、鼻影、发际线阴影乘以 `skin`；眉毛乘以 `max(skin, dark)`；美瞳乘以 `dark`（不受 `skin` 门控）。像素循环不得在 `skin <= 0` 时提前 `continue`，仅当十项有效权重全为 0 才跳过。压暗项 `color *= 1 − w·s·FACTOR`；美瞳向 `CONTACTS_COLOR` 混色 `color += (target − color)·w·s·CONTACTS_FACTOR`；alpha 保持。
+- **数值约定**（`SKIN = [210,160,140]`）：双眼皮 `+1` 在 `(30,26)` 压暗为约 `[116,88,77]`；眉毛 `+1` 在 `(30,23)` 权重约 0.9862、压暗约 49%，暗眉毛 `[60,45,35]` 同步压暗；鼻影 `+1` 在 `(37,34)` 权重约 0.9452、压暗约 33%，中线 `(40,34)` 不变；发际线阴影 `+1` 在 `(40,14)` 权重约 0.9973、压暗约 35%，`(40,20)` 不变；美瞳 `+1` 把 `(30,30)` 的 `[40,30,25]` 混色为约 `[68,74,88]`，白色与皮肤不变。
+- **质量不变量**：新五项为 0 时既有五项输出不变；四个压暗项只在各自椭圆内生效、互不牵动、通道乘数 `<= 1`；美瞳只作用于暗像素；保护点（各自不受影响的眼中心/鼻尖/嘴中点/额头）不变；无人脸或空图原样返回。
+- **测试契约**：
+  - 新增 `tests/makeup_enhance_test.rs` 覆盖：10 字段默认与 serde 缺省、预设值、校验越界与 NaN、双眼皮/眉毛/鼻影/发际线阴影/美瞳各自的目标点与隔离点、暗像素门控、新五项为 0 时既有效果不变、alpha 与恒等。
+  - 新增 `tests/mcp_makeup_enhance_test.rs` 覆盖：schema 十字段的 `minimum`/`maximum`/`required`、十字段应用后 `get_image_state` 一致、越界拒绝且参数不变。
+  - 新增 `tests/ui_makeup_enhance_test.rs` 覆盖：五控件 id/label/range/顺序（紧跟 `MakeupHighlight`）、滑块换算复用、10 行面板高度与宽度不变式。
+  - 既有测试同步预改：`tests/makeup_engine_test.rs` 的全字段字面量与预设断言、`tests/session_makeup_test.rs` 的 `sample_makeup`、`tests/recipe_test.rs`、`tests/drafts_test.rs`、`tests/mcp_makeup_test.rs` 的五字段 JSON 与字段循环。测试基线由 811 增至 827。
+
+### 4.35 妆容页签扩展（v0.2.21）
+
+- `src/ui/makeup_bar.rs` 的 `render` 在既有五行（口红/腮红/眼影/修容/高光，无符号 0–1）之后追加五行（双眼皮/眉毛/鼻影/发际线阴影/美瞳，无符号 0–1，复用 `fraction_from_unit`/`unit_from_fraction`/`format_unit`），末尾「一键妆容」与「重置」按钮行不变。
+- `src/ui/control_row.rs`：`ValueField` 新增 `MakeupDoubleEyelid`、`MakeupBrows`、`MakeupNoseShadow`、`MakeupHairlineShadow`、`MakeupContacts`（插在 `MakeupHighlight` 之后、`BackgroundBlur` 之前），`ALL` 同步；id 为 `makeup-double-eyelid`、`makeup-brows`、`makeup-nose-shadow`、`makeup-hairline-shadow`、`makeup-contacts`；label 为「双眼皮」「眉毛」「鼻影」「发际线阴影」「美瞳」；`value_range` 返回 `(0.0, 1.0, 0.05)`。
+- 面板高度由 `panel_height(5)` 增至 `panel_height(10)`（`10·32 + 9·8 = 392`），仍小于窗口高度上限 644，走既有类别面板滚动容器。
+- `src/app.rs`：`field_value` 读 `params.makeup.*`、`value_from_fraction` 走 `unit_from_fraction`、`apply_field` 写回对应字段后调用 `App::set_makeup`（历史标签仍为「妆容」）。
+
+| 双眼皮/眉毛/鼻影/发际线阴影/美瞳 | 妆容新增五项 0–1 参数，分别用椭圆软蒙版压暗或混色；预设包含五项新值，配方保持 0 | 与既有五项口红/腮红/眼影/修容/高光同一套椭圆框架，无需新的蒙版推理 |
+| 眉毛与美瞳的门控 | 暗像素权重 `dark = clamp((150 − luma)/80, 0, 1)`；眉毛 `max(skin, dark)`、美瞳仅 `dark` | 眉毛与虹膜是暗像素，纯皮肤门控会把真实眉毛/美瞳全部跳过；用暗像素权重既保留皮肤柔边又能覆盖毛发/虹膜 |
+| 像素循环门控 | 取消 `skin <= 0` 提前跳过，仅当十项有效权重全为 0 才跳过 | 美瞳/眉毛需要在非皮肤暗像素上生效，提前跳过会让新功能失效 |
+| 妆效幅度 | 双眼皮 0.45、眉毛 0.50、鼻影 0.35、发际线阴影 0.35、美瞳 0.55 混色 | 与既有口红 0.65 / 腮红 0.45 / 眼影 0.45 同量级；强档可见、预设档自然 |
 
 ## 六、开发约定
 

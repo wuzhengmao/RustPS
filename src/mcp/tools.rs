@@ -341,6 +341,21 @@ pub struct AdjustMakeupParams {
     pub contour: f32,
     /// 高光强度，范围 0 到 1。
     pub highlight: f32,
+    /// 双眼皮强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub double_eyelid: f32,
+    /// 眉毛强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub brows: f32,
+    /// 鼻影强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub nose_shadow: f32,
+    /// 发际线阴影强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub hairline_shadow: f32,
+    /// 美瞳强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub contacts: f32,
 }
 
 /// Parameters for the `adjust_background_blur` tool.
@@ -549,7 +564,7 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
             },
             ToolDefinition {
                 name: TOOL_ADJUST_MAKEUP,
-                description: "设置妆容与立体（仅作用于皮肤像素）：口红（0–1）、腮红（0–1）、眼影（0–1）、修容（0–1）与高光（0–1），五个参数均为必填的绝对参数；基于人脸 5 个关键点定位嘴部、双颊、双眼上方、脸侧与 T 区。",
+                description: "设置妆容与立体：口红（0–1）、腮红（0–1）、眼影（0–1）、修容（0–1）、高光（0–1）、双眼皮（0–1）、眉毛（0–1）、鼻影（0–1）、发际线阴影（0–1）与美瞳（0–1），十个参数均为必填的绝对参数；既有五项与双眼皮/眉毛/鼻影/发际线阴影基于人脸 5 个关键点作用于皮肤与眉毛像素，美瞳给暗色虹膜混入蓝灰色。",
                 parameters: schema_for::<AdjustMakeupParams>(),
             },
             ToolDefinition {

@@ -17,6 +17,11 @@ fn sample_makeup() -> Makeup {
         eyeshadow: 0.30,
         contour: 0.25,
         highlight: 0.30,
+        double_eyelid: 0.35,
+        brows: 0.30,
+        nose_shadow: 0.25,
+        hairline_shadow: 0.20,
+        contacts: 0.30,
     }
 }
 

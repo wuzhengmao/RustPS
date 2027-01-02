@@ -101,8 +101,13 @@ fn mcp_tools_list_contains_adjust_makeup() {
             && definition.description.contains("腮红")
             && definition.description.contains("眼影")
             && definition.description.contains("修容")
-            && definition.description.contains("高光"),
-        "description 应说明五个参数: {}",
+            && definition.description.contains("高光")
+            && definition.description.contains("双眼皮")
+            && definition.description.contains("眉毛")
+            && definition.description.contains("鼻影")
+            && definition.description.contains("发际线阴影")
+            && definition.description.contains("美瞳"),
+        "description 应说明十个参数: {}",
         definition.description
     );
     let properties = definition.parameters["properties"]
@@ -111,7 +116,18 @@ fn mcp_tools_list_contains_adjust_makeup() {
     let required = definition.parameters["required"]
         .as_array()
         .unwrap_or_else(|| panic!("schema required missing: {}", definition.parameters));
-    for field in ["lipstick", "blush", "eyeshadow", "contour", "highlight"] {
+    for field in [
+        "lipstick",
+        "blush",
+        "eyeshadow",
+        "contour",
+        "highlight",
+        "double_eyelid",
+        "brows",
+        "nose_shadow",
+        "hairline_shadow",
+        "contacts",
+    ] {
         assert!(
             properties.contains_key(field),
             "schema 缺少字段 {field}: {}",
@@ -136,11 +152,27 @@ fn execute_adjust_makeup_returns_before_after() {
             "blush": 0.4,
             "eyeshadow": 0.3,
             "contour": 0.2,
-            "highlight": 0.1
+            "highlight": 0.1,
+            "double_eyelid": 0.15,
+            "brows": 0.25,
+            "nose_shadow": 0.35,
+            "hairline_shadow": 0.45,
+            "contacts": 0.55
         }),
     );
     assert_ok(&result);
-    for field in ["lipstick", "blush", "eyeshadow", "contour", "highlight"] {
+    for field in [
+        "lipstick",
+        "blush",
+        "eyeshadow",
+        "contour",
+        "highlight",
+        "double_eyelid",
+        "brows",
+        "nose_shadow",
+        "hairline_shadow",
+        "contacts",
+    ] {
         assert_close(&result["before"]["makeup"][field], 0.0);
     }
     assert_close(&result["after"]["makeup"]["lipstick"], 0.5);
@@ -148,6 +180,11 @@ fn execute_adjust_makeup_returns_before_after() {
     assert_close(&result["after"]["makeup"]["eyeshadow"], 0.3);
     assert_close(&result["after"]["makeup"]["contour"], 0.2);
     assert_close(&result["after"]["makeup"]["highlight"], 0.1);
+    assert_close(&result["after"]["makeup"]["double_eyelid"], 0.15);
+    assert_close(&result["after"]["makeup"]["brows"], 0.25);
+    assert_close(&result["after"]["makeup"]["nose_shadow"], 0.35);
+    assert_close(&result["after"]["makeup"]["hairline_shadow"], 0.45);
+    assert_close(&result["after"]["makeup"]["contacts"], 0.55);
 }
 
 #[test]
@@ -163,7 +200,12 @@ fn execute_adjust_makeup_rejects_invalid_params() {
             "blush": 0.0,
             "eyeshadow": 0.0,
             "contour": 0.0,
-            "highlight": 0.0
+            "highlight": 0.0,
+            "double_eyelid": 0.0,
+            "brows": 0.0,
+            "nose_shadow": 0.0,
+            "hairline_shadow": 0.0,
+            "contacts": 0.0
         }),
     );
     let error = error_text(&result);
@@ -172,7 +214,18 @@ fn execute_adjust_makeup_rejects_invalid_params() {
 
     let after = state_params(&session);
     assert_eq!(after, before);
-    for field in ["lipstick", "blush", "eyeshadow", "contour", "highlight"] {
+    for field in [
+        "lipstick",
+        "blush",
+        "eyeshadow",
+        "contour",
+        "highlight",
+        "double_eyelid",
+        "brows",
+        "nose_shadow",
+        "hairline_shadow",
+        "contacts",
+    ] {
         assert_close(&after["makeup"][field], 0.0);
     }
 
@@ -193,7 +246,12 @@ fn execute_adjust_makeup_reads_state() {
             "blush": 0.3,
             "eyeshadow": 0.4,
             "contour": 0.5,
-            "highlight": 0.6
+            "highlight": 0.6,
+            "double_eyelid": 0.7,
+            "brows": 0.8,
+            "nose_shadow": 0.9,
+            "hairline_shadow": 1.0,
+            "contacts": 0.65
         }),
     );
     assert_ok(&result);
@@ -203,6 +261,11 @@ fn execute_adjust_makeup_reads_state() {
     assert_close(&state["makeup"]["eyeshadow"], 0.4);
     assert_close(&state["makeup"]["contour"], 0.5);
     assert_close(&state["makeup"]["highlight"], 0.6);
+    assert_close(&state["makeup"]["double_eyelid"], 0.7);
+    assert_close(&state["makeup"]["brows"], 0.8);
+    assert_close(&state["makeup"]["nose_shadow"], 0.9);
+    assert_close(&state["makeup"]["hairline_shadow"], 1.0);
+    assert_close(&state["makeup"]["contacts"], 0.65);
 }
 
 #[test]
@@ -216,7 +279,12 @@ fn execute_adjust_makeup_requires_open_image() {
             "blush": 0.4,
             "eyeshadow": 0.3,
             "contour": 0.2,
-            "highlight": 0.1
+            "highlight": 0.1,
+            "double_eyelid": 0.15,
+            "brows": 0.25,
+            "nose_shadow": 0.35,
+            "hairline_shadow": 0.45,
+            "contacts": 0.55
         }),
     );
     let error = error_text(&result);

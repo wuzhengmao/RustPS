@@ -153,6 +153,11 @@ fn params_json(params: EditParams) -> Value {
             "eyeshadow": params.makeup.eyeshadow,
             "contour": params.makeup.contour,
             "highlight": params.makeup.highlight,
+            "double_eyelid": params.makeup.double_eyelid,
+            "brows": params.makeup.brows,
+            "nose_shadow": params.makeup.nose_shadow,
+            "hairline_shadow": params.makeup.hairline_shadow,
+            "contacts": params.makeup.contacts,
         },
         "background_blur": {
             "strength": params.background_blur.strength,
@@ -738,6 +743,11 @@ fn execute_adjust_makeup(session: &SharedSession, arguments: &Value) -> Value {
         eyeshadow: params.eyeshadow,
         contour: params.contour,
         highlight: params.highlight,
+        double_eyelid: params.double_eyelid,
+        brows: params.brows,
+        nose_shadow: params.nose_shadow,
+        hairline_shadow: params.hairline_shadow,
+        contacts: params.contacts,
     };
     let before = params_json(edit_session.params());
     if let Err(error) = edit_session.set_makeup(makeup) {

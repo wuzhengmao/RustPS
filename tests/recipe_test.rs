@@ -142,6 +142,11 @@ fn recipe_apply_sets_all_portrait_params() {
             eyeshadow: 0.25,
             contour: 0.25,
             highlight: 0.25,
+            double_eyelid: 0.0,
+            brows: 0.0,
+            nose_shadow: 0.0,
+            hairline_shadow: 0.0,
+            contacts: 0.0,
         }
     );
     assert_eq!(params.background_blur, BackgroundBlur { strength: 0.35 });

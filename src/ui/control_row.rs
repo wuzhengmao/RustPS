@@ -139,6 +139,11 @@ pub enum ValueField {
     MakeupEyeshadow,
     MakeupContour,
     MakeupHighlight,
+    MakeupDoubleEyelid,
+    MakeupBrows,
+    MakeupNoseShadow,
+    MakeupHairlineShadow,
+    MakeupContacts,
     BackgroundBlur,
 }
 
@@ -201,6 +206,11 @@ impl ValueField {
         ValueField::MakeupEyeshadow,
         ValueField::MakeupContour,
         ValueField::MakeupHighlight,
+        ValueField::MakeupDoubleEyelid,
+        ValueField::MakeupBrows,
+        ValueField::MakeupNoseShadow,
+        ValueField::MakeupHairlineShadow,
+        ValueField::MakeupContacts,
         ValueField::BackgroundBlur,
     ];
 
@@ -263,6 +273,11 @@ impl ValueField {
             ValueField::MakeupEyeshadow => "makeup-eyeshadow",
             ValueField::MakeupContour => "makeup-contour",
             ValueField::MakeupHighlight => "makeup-highlight",
+            ValueField::MakeupDoubleEyelid => "makeup-double-eyelid",
+            ValueField::MakeupBrows => "makeup-brows",
+            ValueField::MakeupNoseShadow => "makeup-nose-shadow",
+            ValueField::MakeupHairlineShadow => "makeup-hairline-shadow",
+            ValueField::MakeupContacts => "makeup-contacts",
             ValueField::BackgroundBlur => "background-blur",
         }
     }
@@ -334,6 +349,11 @@ impl ValueField {
             ValueField::MakeupEyeshadow => "眼影",
             ValueField::MakeupContour => "修容",
             ValueField::MakeupHighlight => "高光",
+            ValueField::MakeupDoubleEyelid => "双眼皮",
+            ValueField::MakeupBrows => "眉毛",
+            ValueField::MakeupNoseShadow => "鼻影",
+            ValueField::MakeupHairlineShadow => "发际线阴影",
+            ValueField::MakeupContacts => "美瞳",
             ValueField::BackgroundBlur => "虚化",
         }
     }
@@ -395,6 +415,11 @@ pub fn value_range(field: ValueField) -> (f32, f32, f32) {
         | ValueField::MakeupEyeshadow
         | ValueField::MakeupContour
         | ValueField::MakeupHighlight
+        | ValueField::MakeupDoubleEyelid
+        | ValueField::MakeupBrows
+        | ValueField::MakeupNoseShadow
+        | ValueField::MakeupHairlineShadow
+        | ValueField::MakeupContacts
         | ValueField::BackgroundBlur => (0.0, 1.0, 0.05),
     }
 }

@@ -1,4 +1,4 @@
-//! 类别面板妆容页签：口红/腮红/眼影/修容/高光各一行滑块，一键妆容与重置独占一行。
+//! 类别面板妆容页签：口红/腮红/眼影/修容/高光与双眼皮/眉毛/鼻影/发际线阴影/美瞳各一行滑块，一键妆容与重置独占一行。
 
 use gpui::prelude::*;
 use gpui::{IntoElement, div, px};
@@ -25,7 +25,7 @@ pub fn format_unit(value: f32) -> String {
     format!("{value:.2}")
 }
 
-/// 渲染妆容页签：五行参数 + 一行按钮。
+/// 渲染妆容页签：十行参数 + 一行按钮。
 pub fn render(
     makeup: Makeup,
     palette: &'static Theme,
@@ -74,6 +74,46 @@ pub fn render(
             ValueField::MakeupHighlight,
             fraction_from_unit(makeup.highlight),
             format_unit(makeup.highlight),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::MakeupDoubleEyelid,
+            fraction_from_unit(makeup.double_eyelid),
+            format_unit(makeup.double_eyelid),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::MakeupBrows,
+            fraction_from_unit(makeup.brows),
+            format_unit(makeup.brows),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::MakeupNoseShadow,
+            fraction_from_unit(makeup.nose_shadow),
+            format_unit(makeup.nose_shadow),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::MakeupHairlineShadow,
+            fraction_from_unit(makeup.hairline_shadow),
+            format_unit(makeup.hairline_shadow),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::MakeupContacts,
+            fraction_from_unit(makeup.contacts),
+            format_unit(makeup.contacts),
             row,
             palette,
             cx,

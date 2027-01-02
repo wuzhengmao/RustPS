@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.20 | 状态：MVP 定义 | 最后更新：2027-01-02
+> 版本：v0.2.21 | 状态：MVP 定义 | 最后更新：2027-01-02
 
 ## 一、产品定位
 
@@ -1537,6 +1537,71 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - `get_image_state` 与 `adjust_body` 的 `before`/`after` 中 `body` 对象包含全部 8 个键（新键默认 0.0）。
 - 旧草稿/旧配方 JSON 缺少新字段时按 0 恢复；新四项为 0 时，既有四项的位移结果与 v0.2.19 完全一致。
 
+### 2.47 妆容增强（v0.2.21）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-MAKEUP-01 | 双眼皮 | 妆容新增「双眼皮」绝对参数（0–1，双眼上方窄椭圆压暗形成上睑褶皱） | P0 |
+| F-MAKEUP-02 | 眉毛 | 新增「眉毛」绝对参数（0–1，双眼上方椭圆压暗，眉毛像素与周围皮肤同时加深） | P0 |
+| F-MAKEUP-03 | 鼻影 | 新增「鼻影」绝对参数（0–1，鼻梁两侧成对窄椭圆压暗） | P0 |
+| F-MAKEUP-04 | 发际线阴影 | 新增「发际线阴影」绝对参数（0–1，额头上缘发际线处椭圆压暗） | P0 |
+| F-MAKEUP-05 | 美瞳 | 新增「美瞳」绝对参数（0–1，双眼虹膜椭圆内暗像素向镜片色混色） | P0 |
+| F-MAKEUP-06 | 界面与 MCP | 妆容页签扩到 10 行滑块；`adjust_makeup` 扩到 10 个必填字段；一键妆容预设包含新五项；旧草稿/旧参数缺省为 0 | P0 |
+
+**引擎（`src/engine/makeup.rs`）**
+
+- `Makeup` 新增 5 个公开字段：`double_eyelid`（双眼皮）、`brows`（眉毛）、`nose_shadow`（鼻影）、`hairline_shadow`（发际线阴影）、`contacts`（美瞳），均为 `f32`，允许范围 `[0, 1]`，默认 `0.0`；结构继续带 `#[serde(default)]`，`is_identity()` 与 `validate_makeup` 覆盖全部 10 个字段。
+- 新增 5 个预设常量：`PRESET_DOUBLE_EYELID = 0.35`、`PRESET_BROWS = 0.30`、`PRESET_NOSE_SHADOW = 0.25`、`PRESET_HAIRLINE_SHADOW = 0.20`、`PRESET_CONTACTS = 0.30`；`Makeup::preset()` 的既有五项不变，并纳入这五项。内置配方的 `Makeup` 五项新字段保持 `0.0`，既有配方效果不变。
+- 新增公开常量（`d` 为眼距，`w`/`h` 为人脸框宽高）：
+  - 双眼皮：`EYELID_OFFSET_Y = 0.20`（d）、`EYELID_RX = 0.30`（d）、`EYELID_RY = 0.07`（d）、`EYELID_FACTOR = 0.45`。
+  - 眉毛：`BROW_OFFSET_Y = 0.34`（d）、`BROW_RX = 0.36`（d）、`BROW_RY = 0.12`（d）、`BROW_FACTOR = 0.50`。
+  - 鼻影：`NOSE_SHADOW_OFFSET_X = 0.16`（d）、`NOSE_SHADOW_RX = 0.06`（d）、`NOSE_SHADOW_RY = 0.38`（d）、`NOSE_SHADOW_FACTOR = 0.35`。
+  - 发际线阴影：`HAIRLINE_X = 0.50`（w）、`HAIRLINE_Y = 0.08`（h）、`HAIRLINE_RX = 0.42`（w）、`HAIRLINE_RY = 0.09`（h）、`HAIRLINE_FACTOR = 0.35`。
+  - 美瞳：`CONTACTS_RX = 0.11`（d）、`CONTACTS_RY = 0.11`（d）、`CONTACTS_COLOR = [90, 110, 140]`、`CONTACTS_FACTOR = 0.55`。
+  - 暗像素门控：`DARK_LOW = 70.0`、`DARK_HIGH = 150.0`。
+- 几何（沿用既有 `ellipse_weight`（`falloff(v) = (1 − v)²`，`v >= 1` 取 0）、多椭圆取最大、每脸求和后钳制到 `0..=1`）：
+  - 双眼皮：每眼一个椭圆 `[e.x, e.y - 0.20·d, 0.30·d, 0.07·d]`。
+  - 眉毛：每眼一个椭圆 `[e.x, e.y - 0.34·d, 0.36·d, 0.12·d]`。
+  - 鼻影：鼻梁两侧一对椭圆 `[nose.x - 0.16·d, (e0.y + nose.y)/2, 0.06·d, 0.38·d]` 与 `[nose.x + 0.16·d, 同一 y, 0.06·d, 0.38·d]`。
+  - 发际线阴影：`[face.x + 0.50·w, face.y + 0.08·h, 0.42·w, 0.09·h]`。
+  - 美瞳：每眼一个椭圆 `[e.x, e.y, 0.11·d, 0.11·d]`。
+- 暗像素权重：`luma = 0.299·r + 0.587·g + 0.114·b`，`dark = ((DARK_HIGH − luma) / (DARK_HIGH − DARK_LOW)).clamp(0, 1)`（`luma <= 70` 取 1，`>= 150` 取 0）。
+- 门控与混色：
+  - 既有五项与双眼皮、鼻影、发际线阴影：权重 `w = 椭圆权重 × skin`（沿用 `soft_skin_weight`）。
+  - 眉毛：`w = 椭圆权重 × max(skin, dark)`，使暗色眉毛像素与周围皮肤都被加深。
+  - 美瞳：`w = 椭圆权重 × dark`，**不受皮肤门控**，使虹膜暗像素可被染色而巩膜（亮像素）与周围皮肤不受影响。
+  - 每个像素都要计算各项权重；仅当十项的有效权重（`w × 强度`）全为 0 时才跳过。不得在 `skin <= 0` 时提前 `continue`。
+  - 双眼皮、眉毛、鼻影、发际线阴影：压暗 `color[c] *= 1 − w·s·FACTOR`。
+  - 美瞳：混色 `color[c] += (CONTACTS_COLOR[c] − color[c]) · w·s·CONTACTS_FACTOR`。
+  - alpha 通道保持不变。
+- 数值约定（基准 `FACE x=20,y=10,w=40,h=48`，眼 `(30,30)/(50,30)`，`d=20`，鼻 `(40,38)`，嘴 `(33,50)/(47,50)`；皮肤 `SKIN = [210,160,140]`，`soft_skin_weight = 1`）：
+  - 双眼皮 `+1`：`(30,26)`、`(50,26)` 权重 1，`SKIN` 压暗为约 `[116, 88, 77]`；眼中心 `(30,30)`、嘴 `(40,50)` 不变。
+  - 眉毛 `+1`：`(30,23)`、`(50,23)` 权重约 0.9862，皮肤压暗约 49%；暗眉毛像素 `[60,45,35]` 同样被压暗；`(30,26)`、`(30,30)`、`(40,50)` 不变。
+  - 鼻影 `+1`：`(37,34)`、`(43,34)` 权重约 0.9452，压暗约 33%；鼻梁中线 `(40,34)`、鼻尖 `(40,38)`、嘴 `(40,50)` 不变。
+  - 发际线阴影 `+1`：`(40,14)` 权重约 0.9973，压暗约 35%；`(40,20)`、`(40,50)` 不变。
+  - 美瞳 `+1`：`(30,30)` 的暗虹膜 `[40,30,25]` 混色为约 `[68, 74, 88]`（`dark = 1`、权重 1）；白色 `[255,255,255]` 与皮肤 `SKIN` 不变。
+- **质量不变量**：
+  - 新五项为 0 时，既有五项的输出与 v0.2.20 完全一致。
+  - 双眼皮、眉毛、鼻影、发际线阴影只做压暗（每通道乘数 `<= 1`），且椭圆支撑外像素零变化；四者互不牵动（各自的隔离测试点不变）。
+  - 美瞳只作用于椭圆内暗像素（`luma >= DARK_HIGH` 权重为 0），不改变非暗像素与全部 alpha。
+  - 新五项各 `+1` 时，保护点（嘴中点 `(40,50)`、鼻尖 `(40,38)`、眼中心 `(30,30)` 等各自不受影响的点）保持不变。
+  - 无人脸或图像空时与原图一致；跨脸权重照旧求和并钳制到 `0..=1`。
+
+**界面（`src/ui/makeup_bar.rs`、`src/ui/control_row.rs`、`src/app.rs`）**
+
+- `ValueField` 新增五个变体 `MakeupDoubleEyelid`、`MakeupBrows`、`MakeupNoseShadow`、`MakeupHairlineShadow`、`MakeupContacts`，顺序排在 `MakeupHighlight` 之后、`BackgroundBlur` 之前；id 分别为 `makeup-double-eyelid`、`makeup-brows`、`makeup-nose-shadow`、`makeup-hairline-shadow`、`makeup-contacts`；label 为「双眼皮」「眉毛」「鼻影」「发际线阴影」「美瞳」；`value_range` 均为 `(0.0, 1.0, 0.05)`。
+- 妆容页签从上到下依次渲染 10 行滑块：口红、腮红、眼影、修容、高光、双眼皮、眉毛、鼻影、发际线阴影、美瞳，末尾「一键妆容」（`makeup-preset`）与「重置」（`makeup-reset`）按钮保持独占一行；新五行复用 `fraction_from_unit` / `unit_from_fraction` / `format_unit`。
+- `App::field_value`、`App::value_from_fraction`、`App::apply_field` 同步映射新字段，`apply_field` 仍走 `App::set_makeup`。
+
+**MCP（`src/mcp/tools.rs`、`src/mcp/executor.rs`）**
+
+- `AdjustMakeupParams` 新增 `double_eyelid`、`brows`、`nose_shadow`、`hairline_shadow`、`contacts: f32`，全部必填（不加 `#[serde(default)]`），并带 `#[schemars(range(min = 0.0, max = 1.0))]` 范围标注；`params_json` 的 `makeup` 对象与 `execute_adjust_makeup` 构造同步输出/写入 10 个字段。
+- `adjust_makeup` 工具描述补充五项新参数与方向：双眼皮（0–1）、眉毛（0–1）、鼻影（0–1）、发际线阴影（0–1）、美瞳（0–1）；十个参数均为必填的绝对参数。工具数量保持 23；错误前缀「妆容调整失败：」不变；缺字段仍报「参数解析失败」。
+
+**参数序列化**
+
+- `get_image_state` 与 `adjust_makeup` 的 `before`/`after` 中 `makeup` 对象包含全部 10 个键（新键默认 0.0）；旧草稿/旧配方 JSON 缺少新字段时按 0 恢复。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -1648,6 +1713,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.18 | 鼻唇精修（鼻翼、鼻梁、嘴角、唇厚；脸型页签与 adjust_face_shape 扩到十八字段） | 已完成 |
 | v0.2.19 | 发际线与额头（额头高度、发际线、太阳穴、颅顶高度；脸型页签与 adjust_face_shape 扩到二十二字段） | 已完成 |
 | v0.2.20 | 颈肩体态（颈部粗细、肩宽收放、直角肩、手臂粗细；美体页签与 adjust_body 扩到八字段） | 已完成 |
+| v0.2.21 | 妆容增强（双眼皮、眉毛、鼻影、发际线阴影、美瞳；妆容页签与 adjust_makeup 扩到十字段） | 已完成 |
 | v0.3.0 | 收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |
 

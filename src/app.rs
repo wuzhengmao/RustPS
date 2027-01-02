@@ -2544,6 +2544,11 @@ impl App {
             ValueField::MakeupEyeshadow => params.makeup.eyeshadow,
             ValueField::MakeupContour => params.makeup.contour,
             ValueField::MakeupHighlight => params.makeup.highlight,
+            ValueField::MakeupDoubleEyelid => params.makeup.double_eyelid,
+            ValueField::MakeupBrows => params.makeup.brows,
+            ValueField::MakeupNoseShadow => params.makeup.nose_shadow,
+            ValueField::MakeupHairlineShadow => params.makeup.hairline_shadow,
+            ValueField::MakeupContacts => params.makeup.contacts,
             ValueField::BackgroundBlur => params.background_blur.strength,
         }
     }
@@ -2607,7 +2612,12 @@ impl App {
             | ValueField::MakeupBlush
             | ValueField::MakeupEyeshadow
             | ValueField::MakeupContour
-            | ValueField::MakeupHighlight => makeup_bar::unit_from_fraction(fraction),
+            | ValueField::MakeupHighlight
+            | ValueField::MakeupDoubleEyelid
+            | ValueField::MakeupBrows
+            | ValueField::MakeupNoseShadow
+            | ValueField::MakeupHairlineShadow
+            | ValueField::MakeupContacts => makeup_bar::unit_from_fraction(fraction),
             ValueField::BackgroundBlur => background_blur_bar::strength_from_fraction(fraction),
         }
     }
@@ -2989,6 +2999,41 @@ impl App {
             ValueField::MakeupHighlight => self.set_makeup(
                 Makeup {
                     highlight: value,
+                    ..params.makeup
+                },
+                cx,
+            ),
+            ValueField::MakeupDoubleEyelid => self.set_makeup(
+                Makeup {
+                    double_eyelid: value,
+                    ..params.makeup
+                },
+                cx,
+            ),
+            ValueField::MakeupBrows => self.set_makeup(
+                Makeup {
+                    brows: value,
+                    ..params.makeup
+                },
+                cx,
+            ),
+            ValueField::MakeupNoseShadow => self.set_makeup(
+                Makeup {
+                    nose_shadow: value,
+                    ..params.makeup
+                },
+                cx,
+            ),
+            ValueField::MakeupHairlineShadow => self.set_makeup(
+                Makeup {
+                    hairline_shadow: value,
+                    ..params.makeup
+                },
+                cx,
+            ),
+            ValueField::MakeupContacts => self.set_makeup(
+                Makeup {
+                    contacts: value,
                     ..params.makeup
                 },
                 cx,
