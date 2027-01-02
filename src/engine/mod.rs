@@ -29,8 +29,8 @@ pub use background_blur::{
 };
 pub use beauty::{SkinBeauty, apply_beauty, feather_radius, validate_beauty};
 pub use body::{
-    BodyBounds, BodyShape, apply_body_shape, body_mask_bounds, body_warp_displacement,
-    validate_body_shape,
+    BodyBounds, BodyShape, NeckAnchor, apply_body_shape, body_mask_bounds, body_warp_displacement,
+    neck_anchor, validate_body_shape,
 };
 pub use crop::{Crop, Rotation};
 pub use curve::{Curve, apply_curve, build_curve_lut, validate_curve};

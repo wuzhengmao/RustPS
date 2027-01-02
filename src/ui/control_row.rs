@@ -130,6 +130,10 @@ pub enum ValueField {
     BodyWaist,
     BodyLegs,
     BodyLongLegs,
+    BodyNeck,
+    BodyShoulders,
+    BodyTrapezius,
+    BodyArms,
     MakeupLipstick,
     MakeupBlush,
     MakeupEyeshadow,
@@ -188,6 +192,10 @@ impl ValueField {
         ValueField::BodyWaist,
         ValueField::BodyLegs,
         ValueField::BodyLongLegs,
+        ValueField::BodyNeck,
+        ValueField::BodyShoulders,
+        ValueField::BodyTrapezius,
+        ValueField::BodyArms,
         ValueField::MakeupLipstick,
         ValueField::MakeupBlush,
         ValueField::MakeupEyeshadow,
@@ -246,6 +254,10 @@ impl ValueField {
             ValueField::BodyWaist => "body-waist",
             ValueField::BodyLegs => "body-legs",
             ValueField::BodyLongLegs => "body-long-legs",
+            ValueField::BodyNeck => "body-neck",
+            ValueField::BodyShoulders => "body-shoulders",
+            ValueField::BodyTrapezius => "body-trapezius",
+            ValueField::BodyArms => "body-arms",
             ValueField::MakeupLipstick => "makeup-lipstick",
             ValueField::MakeupBlush => "makeup-blush",
             ValueField::MakeupEyeshadow => "makeup-eyeshadow",
@@ -313,6 +325,10 @@ impl ValueField {
             ValueField::BodyWaist => "瘦腰",
             ValueField::BodyLegs => "瘦腿",
             ValueField::BodyLongLegs => "长腿",
+            ValueField::BodyNeck => "颈部",
+            ValueField::BodyShoulders => "肩宽",
+            ValueField::BodyTrapezius => "斜方肌",
+            ValueField::BodyArms => "手臂",
             ValueField::MakeupLipstick => "口红",
             ValueField::MakeupBlush => "腮红",
             ValueField::MakeupEyeshadow => "眼影",
@@ -365,7 +381,11 @@ pub fn value_range(field: ValueField) -> (f32, f32, f32) {
         | ValueField::FaceForeheadHeight
         | ValueField::FaceHairline
         | ValueField::FaceTemples
-        | ValueField::FaceCrown => (-1.0, 1.0, 0.05),
+        | ValueField::FaceCrown
+        | ValueField::BodyNeck
+        | ValueField::BodyShoulders
+        | ValueField::BodyTrapezius
+        | ValueField::BodyArms => (-1.0, 1.0, 0.05),
         ValueField::BodySlim
         | ValueField::BodyWaist
         | ValueField::BodyLegs

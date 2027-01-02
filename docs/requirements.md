@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.19 | 状态：MVP 定义 | 最后更新：2027-01-02
+> 版本：v0.2.20 | 状态：MVP 定义 | 最后更新：2027-01-02
 
 ## 一、产品定位
 
@@ -1489,6 +1489,54 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 
 - `get_image_state` 与 `adjust_face_shape` 的 `before`/`after` 中 `face_shape` 对象包含全部 22 个键（新键默认 0.0）。
 
+### 2.46 颈肩体态（v0.2.20）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-NECK-01 | 颈部粗细 | 美体新增「颈部」绝对参数（-1..1，正值内收变细、负值变粗），以人脸框推出的颈部基准线两侧成对椭圆横向位移 | P0 |
+| F-NECK-02 | 肩宽收放 | 新增「肩宽」绝对参数（-1..1，正值外扩加宽、负值收窄），肩线两侧成对椭圆横向位移 | P0 |
+| F-NECK-03 | 直角肩 | 新增「斜方肌」绝对参数（-1..1，正值下压成直角肩、负值上提），颈肩斜线区域纵向位移 | P0 |
+| F-NECK-04 | 手臂粗细 | 新增「手臂」绝对参数（-1..1，正值内收变细、负值变粗），上臂外侧成对椭圆横向位移 | P0 |
+| F-NECK-05 | 界面与 MCP | 美体页签扩到 8 行滑块；`adjust_body` 扩到 8 个必填字段；未检测到人脸时四项不生效；旧草稿/旧参数缺省为 0 | P0 |
+
+**引擎（`src/engine/body.rs`）**
+
+- `BodyShape` 新增 4 个公开字段：`neck`（颈部）、`shoulders`（肩宽）、`trapezius`（斜方肌）、`arms`（手臂），均为 `f32`，允许范围 `[-1, 1]`，默认 `0.0`；结构继续带 `#[serde(default)]`，`is_identity()` 覆盖全部 8 个字段；新增 `pub fn needs_anchor(&self) -> bool`（四项任一非 0）。既有四项范围仍为 `[0, 1]`。
+- 新增公开类型与函数（`src/engine/body.rs`，依赖 `super::face::Face`）：
+  - `pub struct NeckAnchor { pub center_x: f32, pub chin_y: f32, pub face_width: f32, pub face_height: f32 }`（`Debug/Clone/Copy/PartialEq`）。
+  - `pub fn neck_anchor(face: &Face) -> Option<NeckAnchor>`：`center_x = face.x + 0.5·face.width`、`chin_y = face.y + face.height`；`face.width <= 0 || face.height <= 0` 时返回 `None`。
+  - `body_warp_displacement(px, py, shape, bounds, anchor: Option<NeckAnchor>) -> [f32; 2]` 与 `apply_body_shape(image, shape, mask, anchor: Option<NeckAnchor>) -> RgbaImage` 增加末位参数；`anchor` 为 `None` 时新四项位移恒为 0，既有四项不受影响。
+- 新增 20 个公开常量（`fw`/`fh` 为锚点人脸宽高，纵向坐标相对 `chin_y`）：
+  - 颈部：`NECK_OFFSET_X = 0.34`（fw）、`NECK_CENTER_Y = 0.22`（fh）、`NECK_RADIUS_X = 0.34`（fw）、`NECK_RADIUS_Y = 0.30`（fh）、`NECK_AMOUNT = 0.10`（fw）。
+  - 肩宽：`SHOULDER_OFFSET_X = 1.15`（fw）、`SHOULDER_CENTER_Y = 0.95`（fh）、`SHOULDER_RADIUS_X = 0.60`（fw）、`SHOULDER_RADIUS_Y = 0.60`（fh）、`SHOULDER_AMOUNT = 0.20`（fw）。
+  - 斜方肌：`TRAPEZIUS_OFFSET_X = 0.75`（fw）、`TRAPEZIUS_CENTER_Y = 0.62`（fh）、`TRAPEZIUS_RADIUS_X = 0.50`（fw）、`TRAPEZIUS_RADIUS_Y = 0.36`（fh）、`TRAPEZIUS_AMOUNT = 0.08`（fh）。
+  - 手臂：`ARM_OFFSET_X = 1.05`（fw）、`ARM_CENTER_Y = 2.00`（fh）、`ARM_RADIUS_X = 0.50`（fw）、`ARM_RADIUS_Y = 1.05`（fh）、`ARM_AMOUNT = 0.14`（fw）。
+- 位移规则（沿用既有 `falloff(v) = (1 − v)²`（`v >= 1` 取 0）；每项左右成对椭圆支撑，中心 `(center_x ± OFFSET_X·fw, chin_y + CENTER_Y·fh)`，半径 `rx = RADIUS_X·fw`、`ry = RADIUS_Y·fh`，`amount = AMOUNT·(fw 或 fh)·参数值`）：
+  - 颈部 / 手臂：左支撑 `out.x += amount·falloff(v_L)`、右支撑 `out.x -= amount·falloff(v_R)`（正值向身体中轴内收），不产生纵向位移。
+  - 肩宽：左支撑 `out.x -= amount·falloff(v_L)`、右支撑 `out.x += amount·falloff(v_R)`（正值向外扩），不产生纵向位移。
+  - 斜方肌：左右支撑均为纵向 `out.y += amount·falloff(v)`（正值下压、负值上提），不产生横向位移。
+- 校验：既有四项越界文案保持 `{name} {value} 超出允许范围 [0, 1]`；新四项文案 `{name} {value} 超出允许范围 [-1, 1]`（名称「颈部强度」「肩宽强度」「斜方肌强度」「手臂强度」）；非有限值仍返回「美体参数必须是有限数值」。
+
+**会话（`src/engine/session.rs`）**
+
+- 既有顺序不变（`set_body` 校验、`apply_body_shape` 仍排在脸型变形之后、背景虚化之前）；渲染美体时若 `params.body.needs_anchor()` 为真，复用本帧的人脸检测结果取最大人脸构造 `NeckAnchor`；未检测到人脸时以 `None` 调用，新四项静默不生效、不报错。
+
+**界面（`src/ui/body_bar.rs`、`src/ui/control_row.rs`、`src/app.rs`）**
+
+- `ValueField` 新增四个变体 `BodyNeck`、`BodyShoulders`、`BodyTrapezius`、`BodyArms`，顺序排在 `BodyLongLegs` 之后、`MakeupLipstick` 之前；id 分别为 `body-neck`、`body-shoulders`、`body-trapezius`、`body-arms`；label 为「颈部」「肩宽」「斜方肌」「手臂」；`value_range` 均为 `(-1.0, 1.0, 0.05)`。
+- 美体页签从上到下依次渲染 8 行滑块：瘦身、瘦腰、瘦腿、长腿（无符号 0–1）与颈部、肩宽、斜方肌、手臂（有符号 -1–1），末尾「重置」按钮（`body-reset`）不变；新四项复用脸型页签的 `fraction_from_signed` / `signed_from_fraction` / `format_signed`。
+- `App::field_value`、`App::value_from_fraction`、`App::apply_field` 同步映射新字段，`apply_field` 仍走 `App::set_body`。
+
+**MCP（`src/mcp/tools.rs`、`src/mcp/executor.rs`）**
+
+- `AdjustBodyParams` 新增 `neck`、`shoulders`、`trapezius`、`arms: f32`，全部必填（不加 `#[serde(default)]`），带 `[-1, 1]` 范围标注；`params_json` 的 `body` 对象与 `execute_adjust_body` 构造同步输出/写入 8 个字段。
+- `adjust_body` 工具描述补充四项新参数的范围与方向；工具数量保持 23；错误前缀「美体调整失败：」不变。
+
+**参数序列化与兼容性**
+
+- `get_image_state` 与 `adjust_body` 的 `before`/`after` 中 `body` 对象包含全部 8 个键（新键默认 0.0）。
+- 旧草稿/旧配方 JSON 缺少新字段时按 0 恢复；新四项为 0 时，既有四项的位移结果与 v0.2.19 完全一致。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -1599,6 +1647,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.17 | 眼部精修（眼距、开眼角、眼尾、眼睑下至、卧蚕、眼袋；眉形位移支撑上移与增幅；脸型页签与 adjust_face_shape 扩到十四字段） | 已完成 |
 | v0.2.18 | 鼻唇精修（鼻翼、鼻梁、嘴角、唇厚；脸型页签与 adjust_face_shape 扩到十八字段） | 已完成 |
 | v0.2.19 | 发际线与额头（额头高度、发际线、太阳穴、颅顶高度；脸型页签与 adjust_face_shape 扩到二十二字段） | 已完成 |
+| v0.2.20 | 颈肩体态（颈部粗细、肩宽收放、直角肩、手臂粗细；美体页签与 adjust_body 扩到八字段） | 已完成 |
 | v0.3.0 | 收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |
 

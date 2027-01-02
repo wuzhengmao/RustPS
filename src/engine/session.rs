@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::ImageOperation;
 use super::background_blur::{BackgroundBlur, apply_background_blur, validate_background_blur};
 use super::beauty::{SkinBeauty, apply_beauty, validate_beauty};
-use super::body::{BodyShape, apply_body_shape, validate_body_shape};
+use super::body::{BodyShape, apply_body_shape, neck_anchor, validate_body_shape};
 use super::crop::{Crop, Rotation, normalize_rotation, rotated_dimensions, validate_crop};
 use super::curve::{Curve, apply_curve, validate_curve};
 use super::cutout::{Cutout, apply_cutout, validate_cutout};
@@ -638,7 +638,22 @@ impl EditSession {
         if !self.params.body.is_identity() {
             // 人像分割失败时跳过塑形，不报错。
             if let Ok(mask) = crate::engine::portrait::person_mask(&rendered.pixels) {
-                rendered.pixels = apply_body_shape(&rendered.pixels, &self.params.body, &mask);
+                let anchor = if self.params.body.needs_anchor() {
+                    detect_faces(&rendered.pixels)
+                        .ok()
+                        .and_then(|faces| {
+                            faces.into_iter().max_by(|a, b| {
+                                (a.width * a.height)
+                                    .partial_cmp(&(b.width * b.height))
+                                    .unwrap_or(std::cmp::Ordering::Equal)
+                            })
+                        })
+                        .and_then(|face| neck_anchor(&face))
+                } else {
+                    None
+                };
+                rendered.pixels =
+                    apply_body_shape(&rendered.pixels, &self.params.body, &mask, anchor);
             }
         }
         if !self.params.background_blur.is_identity() {

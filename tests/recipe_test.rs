@@ -128,6 +128,10 @@ fn recipe_apply_sets_all_portrait_params() {
             slim_waist: 0.30,
             slim_legs: 0.20,
             long_legs: 0.15,
+            neck: 0.0,
+            shoulders: 0.0,
+            trapezius: 0.0,
+            arms: 0.0,
         }
     );
     assert_eq!(

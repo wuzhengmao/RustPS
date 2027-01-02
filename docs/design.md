@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.19 | 最后更新：2027-01-02
+> 版本：v0.2.20 | 最后更新：2027-01-02
 
 ## 一、总体架构
 
@@ -1425,6 +1425,37 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 - **MCP 与对话**：`adjust_face_shape` 支持 22 字段（需求 §2.45）；缺字段报「参数解析失败」；越界报对应中文错误；工具数量不变。
 
 
+### 3.45 颈肩体态（v0.2.20）
+
+- **引擎（`src/engine/body.rs`）**：`BodyShape` 新增 `neck`、`shoulders`、`trapezius`、`arms` 四个 `f32` 字段（范围 `[-1, 1]`，默认 0，`#[serde(default)]`），共 8 项，`is_identity()` 覆盖 8 项，新增 `pub fn needs_anchor(&self) -> bool`；新增 20 个 `pub const` 常量与 `NeckAnchor` / `neck_anchor(face)`（见需求 §2.46）。位移入口签名扩为 `body_warp_displacement(px, py, shape, bounds, anchor: Option<NeckAnchor>)` 与 `apply_body_shape(image, shape, mask, anchor: Option<NeckAnchor>)`：既有四项仍只用蒙版包围框 `bounds`，新四项只用 `anchor`（人脸框），`anchor = None` 时新四项恒为 0。
+- **锚点推导**：`center_x = face.x + 0.5·face.width`、`chin_y = face.y + face.height`、`face_width`、`face_height`；`face.width`/`face.height` 非正时返回 `None`。会话在渲染帧上做人脸检测（复用脸型/妆容已有的 `detect_faces` 通路），取面积最大的一张人脸。
+- **数值约定**（基准 `BOUNDS left=20,right=60,top=10,bottom=90`，`FACE x=32,y=10,w=16,h=20` → 锚点 `center_x=40`、`chin_y=30`、`fw=16`、`fh=20`）：
+  - 颈部（`neck`）：支撑中心 `(40 ± 0.34·fw, 30 + 0.22·fh)` = `(34.56,34.4)` 与 `(45.44,34.4)`，`rx = 0.34·fw = 5.44`、`ry = 0.30·fh = 6.0`；`amount = 0.10·fw·neck = 1.6·neck`；左 `out.x += amount·falloff(v_L)`、右 `out.x -= amount·falloff(v_R)`。`+1` 时 `(34.56,34.4) → (+1.6, 0)`、`(45.44,34.4) → (−1.6, 0)`（两侧向中轴内收 → 颈部变细）、中轴 `(40,34.4)`、下巴 `(40,30)`、`(28,42.4)` 位移为 0；`-1` 反向（变粗）。
+  - 肩宽（`shoulders`）：支撑中心 `(40 ± 1.15·fw, 30 + 0.95·fh)` = `(21.6,49)` 与 `(58.4,49)`，`rx = 0.60·fw = 9.6`、`ry = 0.60·fh = 12.0`；`amount = 0.20·fw·shoulders = 3.2·shoulders`；左 `out.x -= amount·falloff(v_L)`、右 `out.x += amount·falloff(v_R)`。`+1` 时 `(21.6,49) → (−3.2, 0)`、`(58.4,49) → (+3.2, 0)`（向外扩 → 肩变宽）、中轴 `(40,49)`、`(23.2,70)` 位移为 0；`-1` 反向（收窄）。
+  - 斜方肌（`trapezius`）：支撑中心 `(40 ± 0.75·fw, 30 + 0.62·fh)` = `(28,42.4)` 与 `(52,42.4)`，`rx = 0.50·fw = 8.0`、`ry = 0.36·fh = 7.2`；`amount = 0.08·fh·trapezius = 1.6·trapezius`；两侧同为 `out.y += amount·falloff(v)`。`+1` 时 `(28,42.4)`、`(52,42.4) → (0, +1.6)`（颈肩斜线下压 → 直角肩）、中轴 `(40,42.4)`、颈部支撑 `(34.56,34.4)`、下巴 `(40,30)` 位移为 0；`-1` 反向（上提、溜肩）。
+  - 手臂（`arms`）：支撑中心 `(40 ± 1.05·fw, 30 + 2.00·fh)` = `(23.2,70)` 与 `(56.8,70)`，`rx = 0.50·fw = 8.0`、`ry = 1.05·fh = 21.0`；`amount = 0.14·fw·arms = 2.24·arms`；左 `out.x += amount·falloff(v_L)`、右 `out.x -= amount·falloff(v_R)`。`+1` 时 `(23.2,70) → (+2.24, 0)`、`(56.8,70) → (−2.24, 0)`（向内收 → 手臂变细）、半程 `(23.2,80.5) → (+1.26, 0)`、中轴 `(40,70)`、肩部支撑 `(21.6,49)` 位移为 0；`-1` 反向（变粗）。
+- **质量不变量**：
+  - 新四项同 `+1` / 同 `−1` 时位移最大模 3.1889（位于 `(22,49)`，来自肩宽），上界取 `0.30·max(fw, fh) = 6.0`；既有四项全开时上界仍为 `0.10·max(bw, bh) = 8.0`。
+  - 八项同极值（既有四项取 1、新四项同取 ±1）最大模 4.9750（`+1` 档位于 `(24,68)`，分量 `(2.6492, −4.2109)`；`−1` 档最大 4.5892），仍低于两个上界。
+  - 新四项在 0.5 像素网格上的逆映射最小步长：`+1` 档横向 0.2438（位于 `(27.5,49)`）、纵向 0.3292（位于 `(28,38.5)`）；`−1` 档横向 0.2441、纵向 0.3298，均 > 0.05，不折叠。
+  - 支撑之外位移恒为 0，抽查点 `(40,10)`、`(40,26)`、`(70,49)`、`(-6,49)`、`(40,95)`、`(40,86)`、`(70,70)`、`(-6,70)`、`(40,54)`、`(30,30)`；颈部/肩宽/手臂三项不产生纵向位移，斜方肌不产生横向位移。
+  - 新四项字段为 0 时，既有四项位移与图像结果与 v0.2.19 一致；`anchor = None`（未检测到人脸、蒙版不可用）时新四项为 0 且既有四项照常生效。
+- **校验文案**：既有四项沿用 `[0, 1]` 与新四项 `[-1, 1]` 两套范围提示；非有限值统一「美体参数必须是有限数值」。
+- **MCP**：`adjust_body` 的 `AdjustBodyParams` 扩到 8 个必填字段（`slim_body`/`slim_waist`/`slim_legs`/`long_legs` 范围 `[0, 1]`，`neck`/`shoulders`/`trapezius`/`arms` 范围 `[-1, 1]`），`params_json` 的 `body` 对象输出 8 个键；工具数量保持 23。
+- **兼容性**：旧草稿/旧配方的 `body` 缺少新键时按 0 恢复（`#[serde(default)]`），旧 `adjust_body` 调用缺新字段仍按「参数解析失败」返回（必填语义与既有四项一致）。
+- **测试契约**：
+  - 新增 `tests/neck_engine_test.rs` 覆盖：八字段默认与 `is_identity`/`needs_anchor`、serde 缺字段恢复、新四项越界与非有限值文案、`neck_anchor` 推导（正常/零宽高返回 `None`）、四项各方向与幅度（上面「数值约定」的采样点，容差 5e-4）、特征互不牵动（每项在其它三项支撑点位移为 0）、`anchor = None` 时新四项为 0 而既有四项不变、八项叠加与线性相加、上界与 0.5 网格单调、支撑外零位移、`apply_body_shape` 保持尺寸/alpha/背景与恒等原样返回。
+  - 新增 `tests/mcp_neck_test.rs` 覆盖：`adjust_body` schema 八字段的 `minimum`/`maximum`/`required`、八字段应用后 `get_image_state` 一致、越界拒绝且参数不变。
+  - 新增 `tests/ui_neck_bar_test.rs` 覆盖：四控件 id/label/range/顺序（紧跟 `BodyLongLegs`）、有符号滑块换算与 `format_signed` 复用、8 行面板高度与宽度不变式。
+  - 既有测试同步预改：`tests/body_engine_test.rs` 的 `disp`/`apply_body_shape` 调用补锚点参数；`tests/session_body_test.rs`、`tests/mcp_body_test.rs`、`tests/ui_body_bar_test.rs`、`tests/recipe_test.rs`、`tests/drafts_test.rs`、`tests/history_test.rs` 等涉及 `BodyShape` 字面量与 `body` JSON 的位置补齐 4 个新字段；测试基线由 795 增至 811。
+
+### 4.34 美体页签扩展（v0.2.20）
+
+- `src/ui/body_bar.rs` 的 `render` 在既有四行（瘦身/瘦腰/瘦腿/长腿，无符号 0–1，`fraction_from_unit`/`format_unit`）之后追加四行（颈部/肩宽/斜方肌/手臂，有符号 −1–1），复用 `src/ui/face_shape_bar.rs` 已有的 `fraction_from_signed`/`signed_from_fraction`/`format_signed`（步进 0.05），末尾仍为独占一行的「重置」按钮（`body-reset`，一次把八项清零）。
+- `src/ui/control_row.rs`：`ValueField` 新增 `BodyNeck`、`BodyShoulders`、`BodyTrapezius`、`BodyArms`（插在 `BodyLongLegs` 之后、`MakeupLipstick` 之前），`ALL` 同步；id `body-neck`/`body-shoulders`/`body-trapezius`/`body-arms`；label「颈部」「肩宽」「斜方肌」「手臂」；`value_range` 返回 `(-1.0, 1.0, 0.05)`。
+- 面板高度由 `panel_height(4)` 增至 `panel_height(8)`（新增四行滑块），仍走既有类别面板的滚动容器；行宽与轨道宽度不变式不变。
+- `src/app.rs`：`field_value` 读 `params.body.*`、`value_from_fraction` 走 `signed_from_fraction`、`apply_field` 写回对应字段后调用 `App::set_body`（历史标签仍为「美体」）。
+
 ## 五、技术决策记录
 
 | 决策 | 选择 | 理由 |
@@ -1636,6 +1667,13 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 额头/发际线/颅顶门设计 | 纵向 smoothstep 门 × 横向 falloff 门（额头峰 0.04h、下界 0.20h、上界 -0.35h；发际线中心 0.06h、半高 0.10h；颅顶峰 -0.18h、下界 -0.02h、上界 -0.50h），正值上移，不依赖眼距 | 三项同为纵向位移，用门控区分前额/发际线/头顶；额头下界在眉上（0.20h）、脸部之下，保证五官不动；发际线窄带与额头不同宽，避免叠加折叠 |
 | 太阳穴椭圆支撑 | 左右椭圆中心 `(face.x - 0.06w, face.y + 0.24h)` 与 `(face.x + 1.06w, face.y + 0.24h)`，rx `0.20w`、ry `0.14h`，横向位移，正值内收 | 与颧骨/下颌线同形制但位置更高；不动眼中心、鼻尖与嘴 |
 | 发际线与额头幅度 | 额头 `0.04h`、发际线 `0.02h`、太阳穴 `0.04w`、颅顶 `0.045h`；新 4 项同 ±1 最大分量 2.4722、0.5 网格逆映射最小步长 0.1683；全部 22 项同 ±1 最大 2.8485 < 3.2 | 保证无折叠与上界；与既有脸型同量级，自拍照上约 12–26px 可辨 |
+
+| 颈肩四项锚点 | 新四项只用最大人脸框（`NeckAnchor`：脸心 x、下巴线、人脸宽高），既有四项仍用人像蒙版包围框 | 自拍/半身像里人像包围框常被手臂、包带撑宽，按身体宽高归一会把颈部算到肩膀上；以人脸框推出下巴线与脸宽更稳定，且项目已有本机人脸检测 |
+| 无人脸时降级 | 未检测到人脸（或蒙版不可用）时新四项位移恒为 0，既有四项照常生效，不报错 | 与妆容/脸型页签的既有降级策略一致，避免无脸图片出现整幅拉伸 |
+| 肩宽/颈部/手臂方向 | 成对椭圆支撑相向或相背位移（颈部与手臂正值内收、肩宽正值外扩），中轴位移恒为 0 | 与脸型页签的太阳穴/颧骨同一套做法：只动轮廓边缘，身体中轴与五官不受牵动 |
+| 直角肩写法 | 只在颈肩斜线区域做纵向位移（正值下压），不引入蒙版边缘检测 | 蒙版轮廓受手臂姿势影响大；纵向位移即可复现「斜方肌压低、肩线变平」的观感，且与横向三项互不串扰 |
+| 手臂支撑纵向半径 | `ARM_RADIUS_Y = 1.05`（fh），支撑纵向覆盖下巴下 0.95–3.05 倍脸高 | 手臂支撑中心在下巴下 2 倍脸高处，半径 0.62 时半身/自拍画面里只剩最下方一条带；加大到 1.05 后仍以肩宽支撑中心刚好落在支撑之外（`v = 1.04 > 1`）为界，保持四项互不牵动，同时画面内手臂可辨 |
+| 颈肩四项幅度 | 新四项同 ±1 最大位移 3.1889（上界 0.30·max(fw,fh)=6.0），八项同极值最大 4.9750（上界 8.0）；0.5 网格逆映射最小步长 0.2438 | 既有四项上界不变，新增项按人脸尺寸归一；保证不折叠、有界，且自拍上强档可辨而不过度 |
 
 ## 六、开发约定
 

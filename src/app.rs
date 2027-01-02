@@ -2535,6 +2535,10 @@ impl App {
             ValueField::BodyWaist => params.body.slim_waist,
             ValueField::BodyLegs => params.body.slim_legs,
             ValueField::BodyLongLegs => params.body.long_legs,
+            ValueField::BodyNeck => params.body.neck,
+            ValueField::BodyShoulders => params.body.shoulders,
+            ValueField::BodyTrapezius => params.body.trapezius,
+            ValueField::BodyArms => params.body.arms,
             ValueField::MakeupLipstick => params.makeup.lipstick,
             ValueField::MakeupBlush => params.makeup.blush,
             ValueField::MakeupEyeshadow => params.makeup.eyeshadow,
@@ -2590,7 +2594,11 @@ impl App {
             | ValueField::FaceForeheadHeight
             | ValueField::FaceHairline
             | ValueField::FaceTemples
-            | ValueField::FaceCrown => face_shape_bar::signed_from_fraction(fraction),
+            | ValueField::FaceCrown
+            | ValueField::BodyNeck
+            | ValueField::BodyShoulders
+            | ValueField::BodyTrapezius
+            | ValueField::BodyArms => face_shape_bar::signed_from_fraction(fraction),
             ValueField::BodySlim
             | ValueField::BodyWaist
             | ValueField::BodyLegs
@@ -2918,6 +2926,34 @@ impl App {
             ValueField::BodyLongLegs => self.set_body(
                 BodyShape {
                     long_legs: value,
+                    ..params.body
+                },
+                cx,
+            ),
+            ValueField::BodyNeck => self.set_body(
+                BodyShape {
+                    neck: value,
+                    ..params.body
+                },
+                cx,
+            ),
+            ValueField::BodyShoulders => self.set_body(
+                BodyShape {
+                    shoulders: value,
+                    ..params.body
+                },
+                cx,
+            ),
+            ValueField::BodyTrapezius => self.set_body(
+                BodyShape {
+                    trapezius: value,
+                    ..params.body
+                },
+                cx,
+            ),
+            ValueField::BodyArms => self.set_body(
+                BodyShape {
+                    arms: value,
                     ..params.body
                 },
                 cx,

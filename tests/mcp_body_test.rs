@@ -131,10 +131,10 @@ fn execute_adjust_body_returns_before_after() {
     let result = execute_tool(
         &session,
         "adjust_body",
-        &json!({"slim_body": 0.5, "slim_waist": 0.4, "slim_legs": 0.3, "long_legs": 0.2}),
+        &json!({"slim_body": 0.5, "slim_waist": 0.4, "slim_legs": 0.3, "long_legs": 0.2, "neck": 0.0, "shoulders": 0.0, "trapezius": 0.0, "arms": 0.0}),
     );
     assert_ok(&result);
-    for field in ["slim_body", "slim_waist", "slim_legs", "long_legs"] {
+    for field in ["slim_body", "slim_waist", "slim_legs", "long_legs", "neck", "shoulders", "trapezius", "arms"] {
         assert_close(&result["before"]["body"][field], 0.0);
     }
     assert_close(&result["after"]["body"]["slim_body"], 0.5);
@@ -151,7 +151,7 @@ fn execute_adjust_body_rejects_invalid_params() {
     let result = execute_tool(
         &session,
         "adjust_body",
-        &json!({"slim_body": 1.5, "slim_waist": 0.0, "slim_legs": 0.0, "long_legs": 0.0}),
+        &json!({"slim_body": 1.5, "slim_waist": 0.0, "slim_legs": 0.0, "long_legs": 0.0, "neck": 0.0, "shoulders": 0.0, "trapezius": 0.0, "arms": 0.0}),
     );
     let error = error_text(&result);
     assert!(error.contains("美体调整失败"), "{error}");
@@ -159,7 +159,7 @@ fn execute_adjust_body_rejects_invalid_params() {
 
     let after = state_params(&session);
     assert_eq!(after, before);
-    for field in ["slim_body", "slim_waist", "slim_legs", "long_legs"] {
+    for field in ["slim_body", "slim_waist", "slim_legs", "long_legs", "neck", "shoulders", "trapezius", "arms"] {
         assert_close(&after["body"][field], 0.0);
     }
 
@@ -175,7 +175,7 @@ fn execute_adjust_body_reads_state() {
     let result = execute_tool(
         &session,
         "adjust_body",
-        &json!({"slim_body": 0.2, "slim_waist": 0.3, "slim_legs": 0.4, "long_legs": 0.5}),
+        &json!({"slim_body": 0.2, "slim_waist": 0.3, "slim_legs": 0.4, "long_legs": 0.5, "neck": 0.0, "shoulders": 0.0, "trapezius": 0.0, "arms": 0.0}),
     );
     assert_ok(&result);
     let state = state_params(&session);
@@ -191,7 +191,7 @@ fn execute_adjust_body_requires_open_image() {
     let result = execute_tool(
         &session,
         "adjust_body",
-        &json!({"slim_body": 0.5, "slim_waist": 0.4, "slim_legs": 0.3, "long_legs": 0.2}),
+        &json!({"slim_body": 0.5, "slim_waist": 0.4, "slim_legs": 0.3, "long_legs": 0.2, "neck": 0.0, "shoulders": 0.0, "trapezius": 0.0, "arms": 0.0}),
     );
     let error = error_text(&result);
     assert!(error.contains("尚未打开图片"), "{error}");

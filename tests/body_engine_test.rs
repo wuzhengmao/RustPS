@@ -12,17 +12,22 @@ const BOUNDS: BodyBounds = BodyBounds {
     bottom: 90.0,
 };
 
+/// 既有四项全开；颈肩四项保持 0，本文件只覆盖传统躯干/腿部四项。
 fn all_on() -> BodyShape {
     BodyShape {
         slim_body: 1.0,
         slim_waist: 1.0,
         slim_legs: 1.0,
         long_legs: 1.0,
+        neck: 0.0,
+        shoulders: 0.0,
+        trapezius: 0.0,
+        arms: 0.0,
     }
 }
 
 fn disp(shape: &BodyShape, x: f32, y: f32) -> [f32; 2] {
-    body_warp_displacement(x, y, shape, &BOUNDS)
+    body_warp_displacement(x, y, shape, &BOUNDS, None)
 }
 
 fn assert_zero(shape: &BodyShape, x: f32, y: f32, label: &str) {
@@ -64,13 +69,17 @@ fn body_default_is_identity() {
             slim_waist: 0.0,
             slim_legs: 0.0,
             long_legs: 0.0,
+            neck: 0.0,
+            shoulders: 0.0,
+            trapezius: 0.0,
+            arms: 0.0,
         }
     );
     assert!(validate_body_shape(&shape).is_ok());
 
     let image = sample_image();
     let mask = sample_mask();
-    let output = apply_body_shape(&image, &shape, &mask);
+    let output = apply_body_shape(&image, &shape, &mask, None);
     assert_eq!(output.dimensions(), image.dimensions());
     assert_eq!(output.as_raw(), image.as_raw());
 }
@@ -355,7 +364,7 @@ fn apply_body_shape_preserves_size_alpha_and_background() {
         ..BodyShape::default()
     };
 
-    let output = apply_body_shape(&image, &shape, &mask);
+    let output = apply_body_shape(&image, &shape, &mask, None);
     assert_eq!(output.dimensions(), image.dimensions());
 
     // 远离人物的背景逐字节不变。
@@ -376,12 +385,12 @@ fn apply_body_shape_preserves_size_alpha_and_background() {
     }
 
     // 恒等形状、空掩码、长度不符掩码都原样返回。
-    let identity = apply_body_shape(&image, &BodyShape::default(), &mask);
+    let identity = apply_body_shape(&image, &BodyShape::default(), &mask, None);
     assert_eq!(identity.as_raw(), image.as_raw());
-    let empty = apply_body_shape(&image, &shape, &[]);
+    let empty = apply_body_shape(&image, &shape, &[], None);
     assert_eq!(empty.as_raw(), image.as_raw());
-    let short = apply_body_shape(&image, &shape, &[1.0_f32; 4]);
+    let short = apply_body_shape(&image, &shape, &[1.0_f32; 4], None);
     assert_eq!(short.as_raw(), image.as_raw());
-    let blank = apply_body_shape(&image, &shape, &vec![0.0_f32; 64 * 64]);
+    let blank = apply_body_shape(&image, &shape, &vec![0.0_f32; 64 * 64], None);
     assert_eq!(blank.as_raw(), image.as_raw());
 }

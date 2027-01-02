@@ -1,7 +1,9 @@
-//! 美体塑形：基于人像分割蒙版的位移场（瘦身/瘦腰/瘦腿/长腿）+ 整图 RGBA 双线性重采样。
+//! 美体塑形：基于人像分割蒙版的位移场（瘦身/瘦腰/瘦腿/长腿）+ 基于人脸框的颈肩位移场（颈部/肩宽/斜方肌/手臂）+ 整图 RGBA 双线性重采样。
 
 use image::RgbaImage;
 use serde::{Deserialize, Serialize};
+
+use super::face::Face;
 
 /// 美体参数的上限（范围 0..=1）。
 pub const MAX_BODY_SHAPE: f32 = 1.0;
@@ -47,6 +49,46 @@ pub const LONG_LEG_HIP: f32 = 0.55;
 pub const LONG_LEG_RAMP: f32 = 0.20;
 /// 人像蒙版阈值：像素概率不小于该值视为人物。
 pub const PERSON_THRESHOLD: f32 = 0.5;
+/// 颈部支撑横向偏移（相对人脸宽）。
+pub const NECK_OFFSET_X: f32 = 0.34;
+/// 颈部支撑中心纵向偏移（相对人脸高，自下巴起算）。
+pub const NECK_CENTER_Y: f32 = 0.22;
+/// 颈部支撑横向半径（相对人脸宽）。
+pub const NECK_RADIUS_X: f32 = 0.34;
+/// 颈部支撑纵向半径（相对人脸高）。
+pub const NECK_RADIUS_Y: f32 = 0.30;
+/// 颈部最大横向位移系数（相对人脸宽）。
+pub const NECK_AMOUNT: f32 = 0.10;
+/// 肩宽支撑横向偏移（相对人脸宽）。
+pub const SHOULDER_OFFSET_X: f32 = 1.15;
+/// 肩宽支撑中心纵向偏移（相对人脸高，自下巴起算）。
+pub const SHOULDER_CENTER_Y: f32 = 0.95;
+/// 肩宽支撑横向半径（相对人脸宽）。
+pub const SHOULDER_RADIUS_X: f32 = 0.60;
+/// 肩宽支撑纵向半径（相对人脸高）。
+pub const SHOULDER_RADIUS_Y: f32 = 0.60;
+/// 肩宽最大横向位移系数（相对人脸宽）。
+pub const SHOULDER_AMOUNT: f32 = 0.20;
+/// 斜方肌支撑横向偏移（相对人脸宽）。
+pub const TRAPEZIUS_OFFSET_X: f32 = 0.75;
+/// 斜方肌支撑中心纵向偏移（相对人脸高，自下巴起算）。
+pub const TRAPEZIUS_CENTER_Y: f32 = 0.62;
+/// 斜方肌支撑横向半径（相对人脸宽）。
+pub const TRAPEZIUS_RADIUS_X: f32 = 0.50;
+/// 斜方肌支撑纵向半径（相对人脸高）。
+pub const TRAPEZIUS_RADIUS_Y: f32 = 0.36;
+/// 斜方肌最大纵向位移系数（相对人脸高）。
+pub const TRAPEZIUS_AMOUNT: f32 = 0.08;
+/// 手臂支撑横向偏移（相对人脸宽）。
+pub const ARM_OFFSET_X: f32 = 1.05;
+/// 手臂支撑中心纵向偏移（相对人脸高，自下巴起算）。
+pub const ARM_CENTER_Y: f32 = 2.00;
+/// 手臂支撑横向半径（相对人脸宽）。
+pub const ARM_RADIUS_X: f32 = 0.50;
+/// 手臂支撑纵向半径（相对人脸高）。
+pub const ARM_RADIUS_Y: f32 = 1.05;
+/// 手臂最大横向位移系数（相对人脸宽）。
+pub const ARM_AMOUNT: f32 = 0.14;
 
 /// 美体参数（绝对参数，不累加）。
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -60,16 +102,58 @@ pub struct BodyShape {
     pub slim_legs: f32,
     /// 长腿强度，范围 0.0..=1.0，默认 0.0。
     pub long_legs: f32,
+    /// 颈部强度，范围 -1.0..=1.0，默认 0.0；正值内收变细、负值变粗。
+    pub neck: f32,
+    /// 肩宽强度，范围 -1.0..=1.0，默认 0.0；正值外扩加宽、负值收窄。
+    pub shoulders: f32,
+    /// 斜方肌强度，范围 -1.0..=1.0，默认 0.0；正值下压成直角肩、负值上提。
+    pub trapezius: f32,
+    /// 手臂强度，范围 -1.0..=1.0，默认 0.0；正值内收变细、负值变粗。
+    pub arms: f32,
 }
 
 impl BodyShape {
-    /// 四个参数均为 0 时为恒等操作。
+    /// 八个参数均为 0 时为恒等操作。
     pub fn is_identity(&self) -> bool {
         self.slim_body == 0.0
             && self.slim_waist == 0.0
             && self.slim_legs == 0.0
             && self.long_legs == 0.0
+            && self.neck == 0.0
+            && self.shoulders == 0.0
+            && self.trapezius == 0.0
+            && self.arms == 0.0
     }
+
+    /// 颈肩四项任一非 0 时需要人脸锚点。
+    pub fn needs_anchor(&self) -> bool {
+        self.neck != 0.0
+            || self.shoulders != 0.0
+            || self.trapezius != 0.0
+            || self.arms != 0.0
+    }
+}
+
+/// 由最大人脸框推导的颈肩锚点（坐标为人脸框像素坐标）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NeckAnchor {
+    pub center_x: f32,
+    pub chin_y: f32,
+    pub face_width: f32,
+    pub face_height: f32,
+}
+
+/// 由人脸框推导颈肩锚点：零或负尺寸返回 `None`。
+pub fn neck_anchor(face: &Face) -> Option<NeckAnchor> {
+    if face.width <= 0.0 || face.height <= 0.0 {
+        return None;
+    }
+    Some(NeckAnchor {
+        center_x: face.x + 0.5 * face.width,
+        chin_y: face.y + face.height,
+        face_width: face.width,
+        face_height: face.height,
+    })
 }
 
 /// 校验美体参数：非有限值或超出允许范围时返回中文错误消息。
@@ -78,6 +162,10 @@ pub fn validate_body_shape(shape: &BodyShape) -> Result<(), String> {
         || !shape.slim_waist.is_finite()
         || !shape.slim_legs.is_finite()
         || !shape.long_legs.is_finite()
+        || !shape.neck.is_finite()
+        || !shape.shoulders.is_finite()
+        || !shape.trapezius.is_finite()
+        || !shape.arms.is_finite()
     {
         return Err("美体参数必须是有限数值".to_string());
     }
@@ -89,6 +177,16 @@ pub fn validate_body_shape(shape: &BodyShape) -> Result<(), String> {
     ] {
         if !(0.0..=MAX_BODY_SHAPE).contains(&value) {
             return Err(format!("{name} {value} 超出允许范围 [0, 1]"));
+        }
+    }
+    for (name, value) in [
+        ("颈部强度", shape.neck),
+        ("肩宽强度", shape.shoulders),
+        ("斜方肌强度", shape.trapezius),
+        ("手臂强度", shape.arms),
+    ] {
+        if !(-1.0..=1.0).contains(&value) {
+            return Err(format!("{name} {value} 超出允许范围 [-1, 1]"));
         }
     }
     Ok(())
@@ -195,47 +293,177 @@ fn leg_gate(y: f32, height: f32) -> f32 {
     rise.min(fall)
 }
 
-/// 把四个美体特征位移累加到像素 `(px, py)` 的位移场 `out`。
-fn body_displacement(px: f32, py: f32, shape: &BodyShape, bounds: &BodyBounds, out: &mut [f32; 2]) {
+/// 颈肩成对椭圆支撑的衰减值：中心 `(center_x + offset_x·fw, chin_y + center_y·fh)`。
+fn neck_falloff(
+    px: f32,
+    py: f32,
+    anchor: NeckAnchor,
+    offset_x: f32,
+    center_y: f32,
+    radius_x: f32,
+    radius_y: f32,
+) -> f32 {
+    let fw = anchor.face_width;
+    let fh = anchor.face_height;
+    let cx = anchor.center_x + offset_x * fw;
+    let cy = anchor.chin_y + center_y * fh;
+    let vx = (px - cx) / (radius_x * fw);
+    let vy = (py - cy) / (radius_y * fh);
+    falloff(vx * vx + vy * vy)
+}
+
+/// 把八个美体特征位移累加到像素 `(px, py)` 的位移场 `out`。
+fn body_displacement(
+    px: f32,
+    py: f32,
+    shape: &BodyShape,
+    bounds: &BodyBounds,
+    anchor: Option<NeckAnchor>,
+    out: &mut [f32; 2],
+) {
     let w = bounds.right - bounds.left;
     let h = bounds.bottom - bounds.top;
-    if w <= 0.0 || h <= 0.0 {
-        return;
-    }
-    let cx = (bounds.left + bounds.right) * 0.5;
-    let ox = px - cx;
-    let ny = (py - bounds.top) / h;
+    if w > 0.0 && h > 0.0 {
+        let cx = (bounds.left + bounds.right) * 0.5;
+        let ox = px - cx;
+        let ny = (py - bounds.top) / h;
 
-    // 瘦身：躯干平台带内水平内收。
-    if shape.slim_body != 0.0 {
-        let rx = TORSO_RADIUS * w;
-        let gate = band_gate(ny, TORSO_TOP, TORSO_BOTTOM, TORSO_RAMP);
-        let weight = SLIM_BODY_AMOUNT * shape.slim_body * gate * falloff((ox / rx).powi(2));
-        out[0] += -ox * weight;
+        // 瘦身：躯干平台带内水平内收。
+        if shape.slim_body != 0.0 {
+            let rx = TORSO_RADIUS * w;
+            let gate = band_gate(ny, TORSO_TOP, TORSO_BOTTOM, TORSO_RAMP);
+            let weight = SLIM_BODY_AMOUNT * shape.slim_body * gate * falloff((ox / rx).powi(2));
+            out[0] += -ox * weight;
+        }
+
+        // 瘦腰：腰部峰门内水平内收。
+        if shape.slim_waist != 0.0 {
+            let rx = WAIST_RADIUS * w;
+            let gate = peak_gate(ny, WAIST_START, WAIST_PEAK_START, WAIST_PEAK_END, WAIST_END);
+            let weight = SLIM_WAIST_AMOUNT * shape.slim_waist * gate * falloff((ox / rx).powi(2));
+            out[0] += -ox * weight;
+        }
+
+        // 瘦腿：下半身水平内收。
+        if shape.slim_legs != 0.0 {
+            let rx = LEG_RADIUS * w;
+            let gate = leg_gate(ny, h);
+            let weight = SLIM_LEG_AMOUNT * shape.slim_legs * gate * falloff((ox / rx).powi(2));
+            out[0] += -ox * weight;
+        }
+
+        // 长腿：以下摆为锚点纵向拉伸，髋部及以下生效。
+        if shape.long_legs != 0.0 {
+            let hip = bounds.top + LONG_LEG_HIP * h;
+            if py > hip && py < bounds.bottom {
+                let t = (py - hip) / (LONG_LEG_RAMP * h);
+                out[1] += -LONG_LEG_AMOUNT * shape.long_legs * (bounds.bottom - py) * smoothstep(t);
+            }
+        }
     }
 
-    // 瘦腰：腰部峰门内水平内收。
-    if shape.slim_waist != 0.0 {
-        let rx = WAIST_RADIUS * w;
-        let gate = peak_gate(ny, WAIST_START, WAIST_PEAK_START, WAIST_PEAK_END, WAIST_END);
-        let weight = SLIM_WAIST_AMOUNT * shape.slim_waist * gate * falloff((ox / rx).powi(2));
-        out[0] += -ox * weight;
-    }
+    if let Some(anchor) = anchor {
+        let fw = anchor.face_width;
+        let fh = anchor.face_height;
+        if fw > 0.0 && fh > 0.0 {
+            // 颈部：两侧支撑向中轴内收（正值变细）。
+            if shape.neck != 0.0 {
+                let amount = NECK_AMOUNT * fw * shape.neck;
+                let left = neck_falloff(
+                    px,
+                    py,
+                    anchor,
+                    -NECK_OFFSET_X,
+                    NECK_CENTER_Y,
+                    NECK_RADIUS_X,
+                    NECK_RADIUS_Y,
+                );
+                let right = neck_falloff(
+                    px,
+                    py,
+                    anchor,
+                    NECK_OFFSET_X,
+                    NECK_CENTER_Y,
+                    NECK_RADIUS_X,
+                    NECK_RADIUS_Y,
+                );
+                out[0] += amount * left;
+                out[0] -= amount * right;
+            }
 
-    // 瘦腿：下半身水平内收。
-    if shape.slim_legs != 0.0 {
-        let rx = LEG_RADIUS * w;
-        let gate = leg_gate(ny, h);
-        let weight = SLIM_LEG_AMOUNT * shape.slim_legs * gate * falloff((ox / rx).powi(2));
-        out[0] += -ox * weight;
-    }
+            // 肩宽：两侧支撑横向外扩（正值变宽）。
+            if shape.shoulders != 0.0 {
+                let amount = SHOULDER_AMOUNT * fw * shape.shoulders;
+                let left = neck_falloff(
+                    px,
+                    py,
+                    anchor,
+                    -SHOULDER_OFFSET_X,
+                    SHOULDER_CENTER_Y,
+                    SHOULDER_RADIUS_X,
+                    SHOULDER_RADIUS_Y,
+                );
+                let right = neck_falloff(
+                    px,
+                    py,
+                    anchor,
+                    SHOULDER_OFFSET_X,
+                    SHOULDER_CENTER_Y,
+                    SHOULDER_RADIUS_X,
+                    SHOULDER_RADIUS_Y,
+                );
+                out[0] -= amount * left;
+                out[0] += amount * right;
+            }
 
-    // 长腿：以下摆为锚点纵向拉伸，髋部及以下生效。
-    if shape.long_legs != 0.0 {
-        let hip = bounds.top + LONG_LEG_HIP * h;
-        if py > hip && py < bounds.bottom {
-            let t = (py - hip) / (LONG_LEG_RAMP * h);
-            out[1] += -LONG_LEG_AMOUNT * shape.long_legs * (bounds.bottom - py) * smoothstep(t);
+            // 斜方肌：两侧支撑纵向位移（正值下压成直角肩）。
+            if shape.trapezius != 0.0 {
+                let amount = TRAPEZIUS_AMOUNT * fh * shape.trapezius;
+                let left = neck_falloff(
+                    px,
+                    py,
+                    anchor,
+                    -TRAPEZIUS_OFFSET_X,
+                    TRAPEZIUS_CENTER_Y,
+                    TRAPEZIUS_RADIUS_X,
+                    TRAPEZIUS_RADIUS_Y,
+                );
+                let right = neck_falloff(
+                    px,
+                    py,
+                    anchor,
+                    TRAPEZIUS_OFFSET_X,
+                    TRAPEZIUS_CENTER_Y,
+                    TRAPEZIUS_RADIUS_X,
+                    TRAPEZIUS_RADIUS_Y,
+                );
+                out[1] += amount * (left + right);
+            }
+
+            // 手臂：两侧支撑向中轴内收（正值变细）。
+            if shape.arms != 0.0 {
+                let amount = ARM_AMOUNT * fw * shape.arms;
+                let left = neck_falloff(
+                    px,
+                    py,
+                    anchor,
+                    -ARM_OFFSET_X,
+                    ARM_CENTER_Y,
+                    ARM_RADIUS_X,
+                    ARM_RADIUS_Y,
+                );
+                let right = neck_falloff(
+                    px,
+                    py,
+                    anchor,
+                    ARM_OFFSET_X,
+                    ARM_CENTER_Y,
+                    ARM_RADIUS_X,
+                    ARM_RADIUS_Y,
+                );
+                out[0] += amount * left;
+                out[0] -= amount * right;
+            }
         }
     }
 }
@@ -246,14 +474,20 @@ pub fn body_warp_displacement(
     py: f32,
     shape: &BodyShape,
     bounds: &BodyBounds,
+    anchor: Option<NeckAnchor>,
 ) -> [f32; 2] {
     let mut out = [0.0_f32; 2];
-    body_displacement(px, py, shape, bounds, &mut out);
+    body_displacement(px, py, shape, bounds, anchor, &mut out);
     out
 }
 
-/// 对图像应用美体塑形：由蒙版包围框生成位移场后做整图 RGBA 双线性重采样。
-pub fn apply_body_shape(image: &RgbaImage, shape: &BodyShape, mask: &[f32]) -> RgbaImage {
+/// 对图像应用美体塑形：由蒙版包围框与人脸锚点生成位移场后做整图 RGBA 双线性重采样。
+pub fn apply_body_shape(
+    image: &RgbaImage,
+    shape: &BodyShape,
+    mask: &[f32],
+    anchor: Option<NeckAnchor>,
+) -> RgbaImage {
     if shape.is_identity() {
         return image.clone();
     }
@@ -276,7 +510,7 @@ pub fn apply_body_shape(image: &RgbaImage, shape: &BodyShape, mask: &[f32]) -> R
         for x in 0..width {
             let px = x as f32;
             let py = y as f32;
-            let [dx, dy] = body_warp_displacement(px, py, shape, &bounds);
+            let [dx, dy] = body_warp_displacement(px, py, shape, &bounds, anchor);
             let sx = (px - dx).clamp(0.0, max_x);
             let sy = (py - dy).clamp(0.0, max_y);
             let x0 = sx.floor() as u32;

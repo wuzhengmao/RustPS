@@ -1,4 +1,4 @@
-//! 类别面板美体页签：瘦身/瘦腰/瘦腿/长腿各一行滑块，重置独占一行。
+//! 类别面板美体页签：瘦身/瘦腰/瘦腿/长腿与颈部/肩宽/斜方肌/手臂八行滑块，重置独占一行。
 
 use gpui::prelude::*;
 use gpui::{IntoElement, div, px};
@@ -8,6 +8,7 @@ use crate::engine::BodyShape;
 use crate::ui::control_row::{
     ROW_GAP, RowContext, ValueField, button_row, panel_button, slider_row,
 };
+use crate::ui::face_shape_bar::{format_signed, fraction_from_signed};
 use crate::ui::theme::Theme;
 
 /// 把 0..=1 的单位值映射到滑块位置比例。
@@ -25,7 +26,7 @@ pub fn format_unit(value: f32) -> String {
     format!("{value:.2}")
 }
 
-/// 渲染美体页签：四行参数 + 一行按钮。
+/// 渲染美体页签：八行参数 + 一行按钮。
 pub fn render(
     shape: BodyShape,
     palette: &'static Theme,
@@ -66,6 +67,38 @@ pub fn render(
             ValueField::BodyLongLegs,
             fraction_from_unit(shape.long_legs),
             format_unit(shape.long_legs),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::BodyNeck,
+            fraction_from_signed(shape.neck),
+            format_signed(shape.neck),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::BodyShoulders,
+            fraction_from_signed(shape.shoulders),
+            format_signed(shape.shoulders),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::BodyTrapezius,
+            fraction_from_signed(shape.trapezius),
+            format_signed(shape.trapezius),
+            row,
+            palette,
+            cx,
+        ))
+        .child(slider_row(
+            ValueField::BodyArms,
+            fraction_from_signed(shape.arms),
+            format_signed(shape.arms),
             row,
             palette,
             cx,

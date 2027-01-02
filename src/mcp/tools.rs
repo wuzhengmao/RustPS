@@ -303,13 +303,29 @@ pub struct AdjustFaceShapeParams {
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
 pub struct AdjustBodyParams {
     /// 瘦身强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
     pub slim_body: f32,
     /// 瘦腰强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
     pub slim_waist: f32,
     /// 瘦腿强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
     pub slim_legs: f32,
     /// 长腿强度，范围 0 到 1。
+    #[schemars(range(min = 0.0, max = 1.0))]
     pub long_legs: f32,
+    /// 颈部强度，范围 -1 到 1（正值内收变细、负值变粗）。
+    #[schemars(range(min = -1.0, max = 1.0))]
+    pub neck: f32,
+    /// 肩宽强度，范围 -1 到 1（正值外扩加宽、负值收窄）。
+    #[schemars(range(min = -1.0, max = 1.0))]
+    pub shoulders: f32,
+    /// 斜方肌强度，范围 -1 到 1（正值下压成直角肩、负值上提）。
+    #[schemars(range(min = -1.0, max = 1.0))]
+    pub trapezius: f32,
+    /// 手臂强度，范围 -1 到 1（正值内收变细、负值变粗）。
+    #[schemars(range(min = -1.0, max = 1.0))]
+    pub arms: f32,
 }
 
 /// Parameters for the `adjust_makeup` tool.
@@ -528,7 +544,7 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
             },
             ToolDefinition {
                 name: TOOL_ADJUST_BODY,
-                description: "设置美体塑形：瘦身（0–1）、瘦腰（0–1）、瘦腿（0–1）与长腿（0–1），四个参数均为必填的绝对参数；基于人像分割蒙版定位身体轮廓，实现躯干/腰/腿收窄与纵向拉长。",
+                description: "设置美体塑形：瘦身（0–1）、瘦腰（0–1）、瘦腿（0–1）与长腿（0–1）；颈肩体态：颈部（-1–1，正值内收变细、负值变粗）、肩宽（-1–1，正值外扩加宽、负值收窄）、斜方肌（-1–1，正值下压成直角肩、负值上提）、手臂（-1–1，正值内收变细、负值变粗），八个参数均为必填的绝对参数；基于人像分割蒙版定位身体轮廓，实现躯干/腰/腿收窄与纵向拉长，并基于人脸框定位颈肩（未检测到人脸时颈肩四项不生效）。",
                 parameters: schema_for::<AdjustBodyParams>(),
             },
             ToolDefinition {

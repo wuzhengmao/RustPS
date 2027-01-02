@@ -142,6 +142,10 @@ fn params_json(params: EditParams) -> Value {
             "slim_waist": params.body.slim_waist,
             "slim_legs": params.body.slim_legs,
             "long_legs": params.body.long_legs,
+            "neck": params.body.neck,
+            "shoulders": params.body.shoulders,
+            "trapezius": params.body.trapezius,
+            "arms": params.body.arms,
         },
         "makeup": {
             "lipstick": params.makeup.lipstick,
@@ -706,6 +710,10 @@ fn execute_adjust_body(session: &SharedSession, arguments: &Value) -> Value {
         slim_waist: params.slim_waist,
         slim_legs: params.slim_legs,
         long_legs: params.long_legs,
+        neck: params.neck,
+        shoulders: params.shoulders,
+        trapezius: params.trapezius,
+        arms: params.arms,
     };
     let before = params_json(edit_session.params());
     if let Err(error) = edit_session.set_body(body) {

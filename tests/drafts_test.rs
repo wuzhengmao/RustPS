@@ -223,6 +223,10 @@ fn draft_params_serde_roundtrip() {
             slim_waist: 0.15,
             slim_legs: 0.1,
             long_legs: 0.2,
+            neck: 0.0,
+            shoulders: 0.0,
+            trapezius: 0.0,
+            arms: 0.0,
         },
         makeup: Makeup {
             lipstick: 0.4,

@@ -16,6 +16,10 @@ fn sample_shape() -> BodyShape {
         slim_waist: 0.4,
         slim_legs: 0.3,
         long_legs: 0.2,
+        neck: 0.0,
+        shoulders: 0.0,
+        trapezius: 0.0,
+        arms: 0.0,
     }
 }
 
@@ -128,6 +132,10 @@ fn describe_change_labels_body() {
         slim_waist: 0.4,
         slim_legs: 0.3,
         long_legs: 0.2,
+        neck: 0.0,
+        shoulders: 0.0,
+        trapezius: 0.0,
+        arms: 0.0,
     };
     let before = EditParams::default();
     let after = EditParams {
