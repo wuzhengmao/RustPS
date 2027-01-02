@@ -31,12 +31,12 @@ const YUNET_OUTPUT_NAMES: [&str; 12] = [
     "kps_8", "kps_16", "kps_32",
 ];
 
-type ModelPlan = TypedRunnableModel<TypedModel>;
+pub(crate) type ModelPlan = TypedRunnableModel<TypedModel>;
 
 static YUNET_PLAN: OnceLock<Result<ModelPlan, String>> = OnceLock::new();
 
 /// 把模型输出按名称重排到指定顺序，后续按固定位置读取即对应名称而非原图输出顺序。
-fn reorder_outputs(model: &mut InferenceModel, names: &[&str]) -> TractResult<()> {
+pub(crate) fn reorder_outputs(model: &mut InferenceModel, names: &[&str]) -> TractResult<()> {
     let outlets = model.output_outlets()?.to_vec();
     let mut ordered = Vec::with_capacity(names.len());
     for name in names {
@@ -50,7 +50,7 @@ fn reorder_outputs(model: &mut InferenceModel, names: &[&str]) -> TractResult<()
     model.set_output_outlets(&ordered)
 }
 
-fn load_plan(
+pub(crate) fn load_plan(
     model_bytes: &'static [u8],
     input_shape: [usize; 4],
     output_names: &[&str],

@@ -95,7 +95,7 @@ const NEW_FIELDS: [(&str, &str); 5] = [
 
 #[test]
 fn adjust_makeup_schema_covers_ten_fields_with_unit_range() {
-    assert_eq!(TOOL_NAMES.len(), 23);
+    assert_eq!(TOOL_NAMES.len(), 24);
     let definition = find_tool("adjust_makeup").expect("应找到 adjust_makeup 工具定义");
     assert!(
         definition.description.contains("双眼皮")

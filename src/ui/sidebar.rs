@@ -41,6 +41,7 @@ const PORTRAIT_TABS: &[AdjustTab] = &[
     AdjustTab::Makeup,
     AdjustTab::BackgroundBlur,
     AdjustTab::Recipe,
+    AdjustTab::MeshWarp,
 ];
 
 const ICON_BASIC: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 20 20"><path d="M3 5h14M3 10h14M3 15h14" fill="none" stroke="#000" stroke-width="1.5" stroke-linecap="round"/><circle cx="7" cy="5" r="2.2" fill="none" stroke="#000" stroke-width="1.5"/><circle cx="13" cy="10" r="2.2" fill="none" stroke="#000" stroke-width="1.5"/><circle cx="8.5" cy="15" r="2.2" fill="none" stroke="#000" stroke-width="1.5"/></svg>"##;
@@ -124,7 +125,8 @@ pub fn category_for_tab(tab: AdjustTab) -> SidebarCategory {
         | AdjustTab::Body
         | AdjustTab::Makeup
         | AdjustTab::BackgroundBlur
-        | AdjustTab::Recipe => SidebarCategory::Portrait,
+        | AdjustTab::Recipe
+        | AdjustTab::MeshWarp => SidebarCategory::Portrait,
         AdjustTab::Region => SidebarCategory::Region,
     }
 }

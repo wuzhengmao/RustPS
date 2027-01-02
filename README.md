@@ -2,7 +2,7 @@
 
 AI 自然语言修图软件 —— 用户在对话框里描述修图需求，AI 通过 MCP 协议操控修图引擎，用户在预览窗口里所见即所得。
 
-当前版本 `0.2.23`：手动调整（曝光 / 白平衡 / 滤镜 / 色阶 / 曲线 / 细节 / 影调 / 抠图 / 区域蒙版图层 / 美颜与皮肤细节 / 脸型五官与面部轮廓 / 鼻唇精修 / 发际线与额头 / 美体塑形（含颈肩体态） / 妆容与立体（含妆容增强） / 背景虚化）、裁剪旋转、擦除修复、人脸检测与人像蒙版（本机 ONNX 推理）、显式保存与撤销重做、左侧分类栏与可收折面板、AI 对话（流式输出与思考过程、模型档案、视觉缩略图、摘要式上下文压缩、技能与记忆、逐轮撤回）、修图草稿自动保存与恢复、MCP 工具（23 个）、输入框剪贴板与鼠标操作（含可见选区与拖选）、应用图标与悬浮提示、批量处理（目录批量套用编辑参数或配方）、智能推荐（按人脸比例给出 7 项脸型建议）与自定义配方保存（`recipes.json`）均已实现。
+当前版本 `0.2.24`：手动调整（曝光 / 白平衡 / 滤镜 / 色阶 / 曲线 / 细节 / 影调 / 抠图 / 区域蒙版图层 / 美颜与皮肤细节 / 脸型五官与面部轮廓 / 鼻唇精修 / 参考图网格变形 / 发际线与额头 / 美体塑形（含颈肩体态） / 妆容与立体（含妆容增强） / 背景虚化）、裁剪旋转、擦除修复、人脸检测与人像蒙版（本机 ONNX 推理）、显式保存与撤销重做、左侧分类栏与可收折面板、AI 对话（流式输出与思考过程、模型档案、视觉缩略图、摘要式上下文压缩、技能与记忆、逐轮撤回）、修图草稿自动保存与恢复、MCP 工具（24 个）、输入框剪贴板与鼠标操作（含可见选区与拖选）、应用图标与悬浮提示、批量处理（目录批量套用编辑参数或配方）、智能推荐（按人脸比例给出 7 项脸型建议）、自定义配方保存（`recipes.json`）与参考图网格变形（按参考照片关键点的三角网格变形）均已实现。
 
 ## 功能概览
 
@@ -29,10 +29,11 @@ AI 自然语言修图软件 —— 用户在对话框里描述修图需求，AI 
   - 妆容增强（双眼皮 / 眉毛 / 鼻影 / 发际线阴影 / 美瞳 0–1：双眼皮在上睑带压暗、眉毛按暗色加权加深、鼻影在鼻梁两侧加阴影、发际线阴影沿额顶压暗、美瞳按暗色加权给虹膜着色；复用同一椭圆软蒙版，特征互不牵动）
   - 虚化（虚化强度 0–1；基于人像分割软蒙版，只模糊背景、人像保持清晰）
   - 配方（8 个内置配方：自然 / 精致 / 甜美 / 立体 / 影棚 / 清新 / 复古 / 冷艳，一键套用美颜、脸型、美体、妆容与背景虚化五项人像参数；可把当前人像参数保存为自定义配方（最多 50 条，存于 `recipes.json`，可套用与删除）；「重置人像」一次恢复默认）
+  - 变形（参考图网格变形：选择参考照片后按 478 点关键点模型与 468 点三角网格仿射变形把当前最大人脸的五官与轮廓形状对齐参考照片；参考关键点归一化到双眼坐标系后存入参数、可随草稿保存，强度 0–1 可调；「清除参考」恢复原状）
 - **裁剪与旋转**（预览区上方工具条）：90° 旋转按钮、角度滑块（任意角度）、裁剪模式选区拖拽、比例锁定、确认/取消。
 - **擦除修复**：工具条「修复」按钮进入擦除模式，画布拖选矩形区域后按周围像素分层扩散填充。
 - **区域选区**：工具条「区域」按钮进入选区模式，画布拖选矩形区域后写入「区域」页签当前选中的图层（形状、羽化、启停与反选在页签中调整）。
-- **人脸检测与人像蒙版**：内嵌 YuNet 人脸检测模型（返回人脸框、置信度与 5 个关键点，并按人脸比例给出脸型推荐参数）与自拍分割模型（输出人像概率蒙版），另提供 YCbCr 肤色规则蒙版；纯 Rust `tract-onnx` 本机离线推理，AI 可通过 `detect_faces` 工具获取人脸位置与推荐脸型参数。
+- **人脸检测与人像蒙版**：内嵌 YuNet 人脸检测模型（返回人脸框、置信度与 5 个关键点，并按人脸比例给出脸型推荐参数）、自拍分割模型（输出人像概率蒙版）与 478 点人脸关键点模型（MediaPipe Face Landmarker 转换，468 点网格 + 10 点虹膜，供参考图网格变形使用），另提供 YCbCr 肤色规则蒙版；纯 Rust `tract-onnx` 本机离线推理，AI 可通过 `detect_faces` 工具获取人脸位置与推荐脸型参数。
 - **智能推荐**：脸型页签「智能推荐」按钮按当前人脸框与 5 关键点比例给出 7 项脸型建议值（瘦脸 / 眼距 / 额头高度 / 下巴 / 鼻梁 / 人中 / 唇厚），只覆盖这 7 项、保留其余设置，一次撤销即可还原。
 - **撤销/重做**：Ctrl+Z / Ctrl+Shift+Z（或 Ctrl+Y），入口在标题栏左侧；滑块的连续拖动合并为一条历史。
 - **批量处理**：标题栏「批量处理」打开对话框；选择输入目录与输出目录（默认 `<输入目录>/edited`）、参数来源（当前编辑参数或 8 个内置配方之一）与文件名后缀（默认 `_edited`，保留原扩展名）后开始处理；后台逐张渲染并保存，界面显示「已处理 x / y」，可取消；结束后汇总成功/失败数量并列出失败明细。
@@ -47,7 +48,7 @@ AI 自然语言修图软件 —— 用户在对话框里描述修图需求，AI 
 - **上下文管理**：历史超出预算时用模型摘要替换较早轮次（保留最近轮次与工具调用对），失败时回退到裁剪；工具结果超长时截断为头尾摘要。
 - **技能与记忆**：`<配置目录>/skills/<id>/SKILL.md` 技能目录，按需通过 `use_skill` 工具加载正文；长期记忆（每行一条）注入系统提示。详见 [docs/skills.md](docs/skills.md)。
 - **应用图标**：`assets/icon.svg` / `icon.png` / `icon.ico`（由 `tools/gen_icon.py` 仅用标准库生成），标题栏显示 18px 图标，主窗口与 Windows 可执行文件均嵌入图标。
-- **MCP 工具**（23 个，`rustps --mcp` stdio 模式）：`open_image`、`save_image`、`get_image_state`、`adjust_exposure`、`rotate`、`crop`、`adjust_white_balance`、`apply_filter`、`adjust_levels`、`adjust_detail`、`adjust_curve`、`adjust_cutout`、`erase_region`、`get_image_preview`、`adjust_tone_mapping`、`adjust_region`、`detect_faces`、`adjust_beauty`、`adjust_face_shape`、`adjust_body`、`adjust_makeup`、`adjust_background_blur`、`apply_recipe`。也可注册到 DeepSeek Harness：见 [docs/dsh-mcp.md](docs/dsh-mcp.md) 与 [docs/dsh/rustps-mcp.patch.yml](docs/dsh/rustps-mcp.patch.yml)。
+- **MCP 工具**（24 个，`rustps --mcp` stdio 模式）：`open_image`、`save_image`、`get_image_state`、`adjust_exposure`、`rotate`、`crop`、`adjust_white_balance`、`apply_filter`、`adjust_levels`、`adjust_detail`、`adjust_curve`、`adjust_cutout`、`erase_region`、`get_image_preview`、`adjust_tone_mapping`、`adjust_region`、`detect_faces`、`adjust_beauty`、`adjust_face_shape`、`adjust_body`、`adjust_makeup`、`adjust_background_blur`、`apply_recipe`、`apply_mesh_warp`（参考照片网格变形）。也可注册到 DeepSeek Harness：见 [docs/dsh-mcp.md](docs/dsh-mcp.md) 与 [docs/dsh/rustps-mcp.patch.yml](docs/dsh/rustps-mcp.patch.yml)。
 
 ## 技术栈
 
@@ -58,7 +59,7 @@ AI 自然语言修图软件 —— 用户在对话框里描述修图需求，AI 
 | MCP | [`rmcp`](https://crates.io/crates/rmcp) 3.17 | 官方 Rust SDK，stdio transport |
 | 图像 | [`image`](https://crates.io/crates/image) 0.25 | 加载 / 保存 / RGBA8 像素缓冲 |
 | HTTP | [`ureq`](https://crates.io/crates/ureq) 2.12 | 仅 LLM 客户端使用，rustls + ring（不依赖系统 OpenSSL） |
-| 推理 | [`tract-onnx`](https://crates.io/crates/tract-onnx) 0.22 | 纯 Rust 本机 ONNX 推理（人脸检测、人像分割），模型内嵌于 `assets/models/` |
+| 推理 | [`tract-onnx`](https://crates.io/crates/tract-onnx) 0.22 | 纯 Rust 本机 ONNX 推理（人脸检测、人像分割、478 点关键点），模型内嵌于 `assets/models/` |
 
 ## 目录结构
 
@@ -94,6 +95,7 @@ src/
 │   ├── background_blur.rs # 背景虚化（可分离盒式模糊 + 人像软蒙版合成）
 │   ├── recipe.rs      # 美颜配方（8 个内置配方组合五项人像参数）
 │   ├── recommend.rs   # 智能推荐（按人脸比例给出 7 项脸型建议值）
+│   ├── mesh.rs        # 参考图网格变形（478 点关键点、468 点网格分段仿射、归一化对齐）
 │   └── history.rs     # 撤销/重做历史与条目标签
 ├── llm/               # LLM 客户端、对话控制器与上下文/技能/记忆
 │   ├── client.rs      # OpenAI 兼容客户端（chat/completions、SSE 流式、模型列表）
@@ -103,7 +105,7 @@ src/
 │   ├── skills.rs      # 技能目录与 use_skill 工具
 │   └── memory.rs      # 长期记忆
 ├── mcp/
-│   ├── server.rs      # rmcp Server：注册 23 个工具
+│   ├── server.rs      # rmcp Server：注册 24 个工具
 │   ├── executor.rs    # 工具执行（共享/独立编辑会话）
 │   └── tools.rs       # 工具参数、schema 与 LLM tools 定义（唯一来源）
 └── ui/                # GPUI 界面组件
@@ -125,7 +127,7 @@ src/
     ├── app_icon.rs    # 应用图标内嵌与渲染
     ├── white_balance_bar.rs / filter_bar.rs / levels_bar.rs / curve_bar.rs / detail_bar.rs
     ├── cutout_bar.rs / tone_bar.rs / region_bar.rs / beauty_bar.rs / face_shape_bar.rs / body_bar.rs
-    ├── makeup_bar.rs / background_blur_bar.rs / recipe_bar.rs
+    ├── makeup_bar.rs / background_blur_bar.rs / recipe_bar.rs / mesh_warp_bar.rs
     ├── crop_tool.rs   # 裁剪选区数学与遮罩
     ├── preview.rs     # 预览画布
     ├── status_bar.rs  # 状态栏
@@ -139,14 +141,14 @@ docs/
 ├── assets/            # 应用图标（icon.svg / icon.png / icon.ico / app.rc）与 models/（内嵌 ONNX 模型与许可说明）
 ├── build.rs           # Windows 图标资源嵌入（windres）
 ├── tools/gen_icon.py  # 图标生成脚本（仅标准库）
-├── tests/             # 870 个离线测试（unit 风格集成测试，不访问外网）
+├── tests/             # 890 个离线测试（unit 风格集成测试，不访问外网）
 ```
 
 ## 构建与运行
 
 ```sh
 cargo check                # 编译检查
-cargo test                 # 运行 870 个离线测试（Linux 用 LIBRARY_PATH 指向 xkbcommon-x11 shim 见下）
+cargo test                 # 运行 890 个离线测试（Linux 用 LIBRARY_PATH 指向 xkbcommon-x11 shim 见下）
 cargo run                  # 启动 GUI
 cargo run -- --mcp         # 以 stdio MCP server 模式运行（供 AI 客户端连接）
 RUSTPS_DSH_E2E=1 cargo test --test dsh_mcp_e2e   # 需要本机有 dsh 的 DSH 注册端到端测试
@@ -205,7 +207,7 @@ GPUI 的 D3D11 渲染器在 Windows release 构建时需要用微软的着色器
 
 ## 测试
 
-- `cargo test`：870 个离线测试（覆盖引擎算法、会话与撤销、MCP 工具与 stdio 往返、LLM 客户端/控制器/流式、对话状态、模型档案、会话与草稿存储、上下文预算、技能与记忆、人脸检测/人像蒙版推理、各调整栏与界面状态逻辑）。
+- `cargo test`：890 个离线测试（覆盖引擎算法、会话与撤销、MCP 工具与 stdio 往返、LLM 客户端/控制器/流式、对话状态、模型档案、会话与草稿存储、上下文预算、技能与记忆、人脸检测/人像蒙版推理、各调整栏与界面状态逻辑）。
 - `RUSTPS_DSH_E2E=1 cargo test --test dsh_mcp_e2e`：真实启动 `dsh --profile headless` 并通过 `--patch` 注册 `rustps --mcp`，由离线假 OpenAI 兼容 SSE 服务驱动完成 打开 → 曝光 → 保存 的端到端流程（默认不设置该环境变量时跳过）。
 - 全部测试不访问外网、不调用真实 LLM；HTTP 相关测试使用 `127.0.0.1` 上的假服务。
 
@@ -262,5 +264,6 @@ GPUI 的 D3D11 渲染器在 Windows release 构建时需要用微软的着色器
 | v0.2.21 | 妆容增强（双眼皮 / 眉毛 / 鼻影 / 发际线阴影 / 美瞳五项有符号参数、妆容页签 10 行、`adjust_makeup` 扩到 10 字段） | 已完成 |
 | v0.2.22 | 皮肤细节（黑眼圈 / 法令纹 / 颈纹 / 肤色均匀 / 油光控制五项参数、美颜页签 9 行、`adjust_beauty` 扩到 9 字段） | 已完成 |
 | v0.2.23 | 智能与预设（脸型五官推荐与「智能推荐」按钮、`detect_faces` 输出 `recommendation`、清新 / 复古 / 冷艳三个新内置配方、自定义配方保存与 `recipes.json`） | 已完成 |
+| v0.2.24 | 参考图网格变形（478 点关键点模型、468 点三角网格仿射变形、参考照片对齐、变形页签与 `apply_mesh_warp` 工具） | 已完成 |
 | v0.3.0 | 收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |

@@ -83,7 +83,7 @@ fn neck_payload(field: &str, value: f64) -> Value {
 
 #[test]
 fn adjust_body_schema_exposes_eight_fields() {
-    assert_eq!(tool_definitions().len(), 23);
+    assert_eq!(tool_definitions().len(), 24);
     let definition = find_tool("adjust_body").expect("应找到 adjust_body 工具定义");
     for keyword in ["颈部", "肩宽", "斜方肌", "手臂"] {
         assert!(

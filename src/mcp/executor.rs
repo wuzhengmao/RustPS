@@ -9,10 +9,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::engine::crop::rotated_dimensions;
+use crate::engine::mesh::{extract_reference_from_file, validate_mesh_warp};
 use crate::engine::recommend::recommend_face_shape;
 use crate::engine::{
     BackgroundBlur, BodyShape, Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion,
-    Face, FaceShape, FilterPreset, ImageDocument, Levels, Makeup, RecipeId, RegionLayer,
+    Face, FaceShape, FilterPreset, ImageDocument, Levels, Makeup, MeshWarp, RecipeId, RegionLayer,
     RegionShape, SkinBeauty, ToneMapping,
 };
 use crate::llm::vision::{PREVIEW_MEDIA_TYPE, preview_base64};
@@ -20,13 +21,14 @@ use crate::mcp::tools::{
     AdjustBackgroundBlurParams, AdjustBeautyParams, AdjustBodyParams, AdjustCurveParams,
     AdjustCutoutParams, AdjustDetailParams, AdjustFaceShapeParams, AdjustLevelsParams,
     AdjustMakeupParams, AdjustRegionParams, AdjustToneMappingParams, ApplyFilterParams,
-    ApplyRecipeParams, CropParams, EraseRegionParams, ExposureParams, OpenImageParams,
-    RotateParams, SaveImageParams, TOOL_ADJUST_BACKGROUND_BLUR, TOOL_ADJUST_BEAUTY,
-    TOOL_ADJUST_BODY, TOOL_ADJUST_CURVE, TOOL_ADJUST_CUTOUT, TOOL_ADJUST_DETAIL,
-    TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_FACE_SHAPE, TOOL_ADJUST_LEVELS, TOOL_ADJUST_MAKEUP,
-    TOOL_ADJUST_REGION, TOOL_ADJUST_TONE_MAPPING, TOOL_ADJUST_WHITE_BALANCE, TOOL_APPLY_FILTER,
-    TOOL_APPLY_RECIPE, TOOL_CROP, TOOL_DETECT_FACES, TOOL_ERASE_REGION, TOOL_GET_IMAGE_PREVIEW,
-    TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE, TOOL_SAVE_IMAGE, WhiteBalanceParams,
+    ApplyMeshWarpParams, ApplyRecipeParams, CropParams, EraseRegionParams, ExposureParams,
+    OpenImageParams, RotateParams, SaveImageParams, TOOL_ADJUST_BACKGROUND_BLUR,
+    TOOL_ADJUST_BEAUTY, TOOL_ADJUST_BODY, TOOL_ADJUST_CURVE, TOOL_ADJUST_CUTOUT,
+    TOOL_ADJUST_DETAIL, TOOL_ADJUST_EXPOSURE, TOOL_ADJUST_FACE_SHAPE, TOOL_ADJUST_LEVELS,
+    TOOL_ADJUST_MAKEUP, TOOL_ADJUST_REGION, TOOL_ADJUST_TONE_MAPPING, TOOL_ADJUST_WHITE_BALANCE,
+    TOOL_APPLY_FILTER, TOOL_APPLY_MESH_WARP, TOOL_APPLY_RECIPE, TOOL_CROP, TOOL_DETECT_FACES,
+    TOOL_ERASE_REGION, TOOL_GET_IMAGE_PREVIEW, TOOL_GET_IMAGE_STATE, TOOL_OPEN_IMAGE, TOOL_ROTATE,
+    TOOL_SAVE_IMAGE, WhiteBalanceParams,
 };
 
 /// MCP 服务与对话控制器共享的非破坏性编辑会话句柄。
@@ -168,6 +170,10 @@ fn params_json(params: EditParams) -> Value {
         "background_blur": {
             "strength": params.background_blur.strength,
         },
+        "mesh_warp": {
+            "strength": params.mesh_warp.strength,
+            "has_reference": params.mesh_warp.has_reference(),
+        },
     })
 }
 
@@ -227,6 +233,7 @@ pub fn execute_tool(session: &SharedSession, name: &str, arguments: &Value) -> V
         TOOL_ADJUST_MAKEUP => execute_adjust_makeup(session, arguments),
         TOOL_ADJUST_BACKGROUND_BLUR => execute_adjust_background_blur(session, arguments),
         TOOL_APPLY_RECIPE => execute_apply_recipe(session, arguments),
+        TOOL_APPLY_MESH_WARP => execute_apply_mesh_warp(session, arguments),
         TOOL_GET_IMAGE_PREVIEW => execute_get_image_preview(session),
         other => error_result(format!("未知工具：{other}")),
     }
@@ -846,6 +853,50 @@ fn execute_apply_recipe(session: &SharedSession, arguments: &Value) -> Value {
         );
     }
     result
+}
+
+fn round4(value: f32) -> f64 {
+    (f64::from(value) * 10000.0).round() / 10000.0
+}
+
+fn execute_apply_mesh_warp(session: &SharedSession, arguments: &Value) -> Value {
+    let params: ApplyMeshWarpParams = match parse_params(TOOL_APPLY_MESH_WARP, arguments) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let mut guard = lock_session(session);
+    let Some(edit_session) = guard.as_mut() else {
+        return error_result(NO_IMAGE_ERROR);
+    };
+    let current = edit_session.params().mesh_warp;
+    let mut warp = MeshWarp {
+        strength: params.strength,
+        ..MeshWarp::default()
+    };
+    if let Err(error) = validate_mesh_warp(&warp) {
+        return error_result(format!("参考变形设置失败：{error}"));
+    }
+    if let Some(path) = params.reference_path.as_deref() {
+        match extract_reference_from_file(Path::new(path)) {
+            Ok(Some(reference)) => warp.reference = reference,
+            Ok(None) => return error_result("参考照片中未检测到人脸"),
+            Err(error) => return error_result(error),
+        }
+    } else if !current.has_reference() {
+        return error_result("尚未设置参考照片，请先提供 reference_path");
+    } else {
+        warp.reference = current.reference;
+    }
+    match edit_session.set_mesh_warp(warp) {
+        Ok(()) => json!({
+            "ok": true,
+            "mesh_warp": {
+                "strength": round4(warp.strength),
+                "has_reference": warp.has_reference(),
+            }
+        }),
+        Err(error) => error_result(format!("参考变形设置失败：{error}")),
+    }
 }
 
 fn execute_get_image_preview(session: &SharedSession) -> Value {

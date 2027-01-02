@@ -19,6 +19,7 @@ pub mod filter_bar;
 pub mod layout;
 pub mod levels_bar;
 pub mod makeup_bar;
+pub mod mesh_warp_bar;
 pub mod preview;
 pub mod recipe_bar;
 pub mod region_bar;

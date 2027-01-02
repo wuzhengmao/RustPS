@@ -36,7 +36,7 @@ fn background_blur_value_field_defined() {
     assert_eq!(field.label(), "虚化");
     assert_eq!(value_range(field), (0.0, 1.0, 0.05));
     assert!(ValueField::ALL.contains(&field));
-    assert_eq!(ValueField::ALL.last(), Some(&ValueField::BackgroundBlur));
+    assert_eq!(ValueField::ALL.last(), Some(&ValueField::MeshWarpStrength));
 }
 
 #[test]

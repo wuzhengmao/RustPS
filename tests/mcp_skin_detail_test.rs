@@ -96,7 +96,7 @@ fn beauty_payload(field: &str, value: f32) -> Value {
 
 #[test]
 fn adjust_beauty_schema_covers_nine_fields_with_unit_range() {
-    assert_eq!(TOOL_NAMES.len(), 23);
+    assert_eq!(TOOL_NAMES.len(), 24);
     let definition = find_tool("adjust_beauty").expect("应找到 adjust_beauty 工具定义");
     assert!(
         definition.description.contains("黑眼圈")

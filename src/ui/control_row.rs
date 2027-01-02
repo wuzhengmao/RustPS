@@ -150,6 +150,7 @@ pub enum ValueField {
     MakeupHairlineShadow,
     MakeupContacts,
     BackgroundBlur,
+    MeshWarpStrength,
 }
 
 impl ValueField {
@@ -222,6 +223,7 @@ impl ValueField {
         ValueField::MakeupHairlineShadow,
         ValueField::MakeupContacts,
         ValueField::BackgroundBlur,
+        ValueField::MeshWarpStrength,
     ];
 
     /// 元素 id 后缀（kebab-case），用于 `value-edit-{id}` 之类的定位。
@@ -294,6 +296,7 @@ impl ValueField {
             ValueField::MakeupHairlineShadow => "makeup-hairline-shadow",
             ValueField::MakeupContacts => "makeup-contacts",
             ValueField::BackgroundBlur => "background-blur",
+            ValueField::MeshWarpStrength => "mesh-warp-strength",
         }
     }
 
@@ -375,6 +378,7 @@ impl ValueField {
             ValueField::MakeupHairlineShadow => "发际线阴影",
             ValueField::MakeupContacts => "美瞳",
             ValueField::BackgroundBlur => "虚化",
+            ValueField::MeshWarpStrength => "参考强度",
         }
     }
 }
@@ -445,7 +449,8 @@ pub fn value_range(field: ValueField) -> (f32, f32, f32) {
         | ValueField::MakeupNoseShadow
         | ValueField::MakeupHairlineShadow
         | ValueField::MakeupContacts
-        | ValueField::BackgroundBlur => (0.0, 1.0, 0.05),
+        | ValueField::BackgroundBlur
+        | ValueField::MeshWarpStrength => (0.0, 1.0, 0.05),
     }
 }
 

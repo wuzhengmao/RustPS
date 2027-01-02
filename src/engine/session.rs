@@ -20,6 +20,7 @@ use super::history::{EditHistory, HistoryEntry};
 use super::image::ImageDocument;
 use super::levels::{Levels, apply_levels, validate_levels};
 use super::makeup::{Makeup, apply_makeup, validate_makeup};
+use super::mesh::{MeshWarp, validate_mesh_warp};
 use super::recipe::Recipe;
 use super::region::{MAX_REGION_LAYERS, RegionLayer, apply_region_layers, validate_region_layer};
 use super::tone::{ToneMapping, apply_tone_mapping, validate_tone};
@@ -65,6 +66,8 @@ pub struct EditParams {
     pub makeup: Makeup,
     /// 背景虚化参数，默认 0（恒等）。
     pub background_blur: BackgroundBlur,
+    /// 参考图网格变形参数，默认强度 0、无参考（恒等）。
+    pub mesh_warp: MeshWarp,
 }
 
 impl Default for EditParams {
@@ -88,6 +91,7 @@ impl Default for EditParams {
             body: BodyShape::default(),
             makeup: Makeup::default(),
             background_blur: BackgroundBlur::default(),
+            mesh_warp: MeshWarp::default(),
         }
     }
 }
@@ -189,6 +193,7 @@ impl EditSession {
         validate_body_shape(&params.body)?;
         validate_makeup(&params.makeup)?;
         validate_background_blur(&params.background_blur)?;
+        validate_mesh_warp(&params.mesh_warp)?;
         if let Some(erase) = params.erase {
             validate_erase_region(erase, width, height)?;
         }
@@ -550,6 +555,18 @@ impl EditSession {
         Ok(())
     }
 
+    /// 设置参考图网格变形参数：先校验，非法时返回错误且不改状态不记历史；值相同不记历史。
+    pub fn set_mesh_warp(&mut self, warp: MeshWarp) -> std::result::Result<(), String> {
+        validate_mesh_warp(&warp)?;
+        if self.params.mesh_warp == warp {
+            return Ok(());
+        }
+        let before = self.params;
+        self.params.mesh_warp = warp;
+        self.record_change(before);
+        Ok(())
+    }
+
     /// 一次性套用配方的五项人像参数：先校验，非法时不改状态且不记历史；五项与当前一致时不记历史。
     pub fn apply_recipe(&mut self, recipe: &Recipe) -> std::result::Result<(), String> {
         recipe.validate()?;
@@ -659,6 +676,20 @@ impl EditSession {
                 };
                 rendered.pixels =
                     apply_body_shape(&rendered.pixels, &self.params.body, &mask, anchor);
+            }
+        }
+        if !self.params.mesh_warp.is_identity() {
+            // 检测失败、未检测到人脸或关键点退化时跳过参考变形，不报错。
+            if let Ok(faces) = detect_faces(&rendered.pixels) {
+                if let Some(face) = faces.iter().max_by(|a, b| {
+                    (a.width * a.height).total_cmp(&(b.width * b.height))
+                }) {
+                    if let Ok(warped) =
+                        super::mesh::apply_mesh_warp(&rendered.pixels, face, &self.params.mesh_warp)
+                    {
+                        rendered.pixels = warped;
+                    }
+                }
             }
         }
         if !self.params.background_blur.is_identity() {

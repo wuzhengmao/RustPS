@@ -7,8 +7,8 @@ use rustps::drafts::{
 };
 use rustps::engine::{
     BackgroundBlur, BodyShape, Crop, Curve, Cutout, Detail, EditParams, EditSession, EraseRegion,
-    FaceShape, FilterPreset, ImageDocument, Levels, Makeup, RegionLayer, RegionShape, SkinBeauty,
-    ToneMapping,
+    FaceShape, FilterPreset, ImageDocument, Levels, Makeup, MeshWarp, RegionLayer, RegionShape,
+    SkinBeauty, ToneMapping,
 };
 
 fn sample_draft(id: &str, updated_at: u64) -> Draft {
@@ -246,6 +246,7 @@ fn draft_params_serde_roundtrip() {
             contacts: 0.22,
         },
         background_blur: BackgroundBlur { strength: 0.5 },
+        mesh_warp: MeshWarp::default(),
     };
     let json = serde_json::to_string(&params).expect("EditParams 应可序列化");
     let restored: EditParams = serde_json::from_str(&json).expect("EditParams 应可反序列化");

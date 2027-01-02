@@ -1,6 +1,6 @@
 # RustPS 设计文档
 
-> 版本：v0.2.23 | 最后更新：2027-01-02
+> 版本：v0.2.24 | 最后更新：2027-01-02
 
 ## 一、总体架构
 
@@ -1755,6 +1755,46 @@ struct Theme { background, panel, surface, border, text, text_muted, accent, dan
 | 自定义配方存储 | 独立 `src/recipe_store.rs` 持久化 `recipes.json`（50 条上限），不写入 `settings.json` | 与草稿同目录同模式，避免改动设置文件结构；独立文件便于容错回落 |
 | 自定义配方命名 | 输入为空回退 `自定义 N`（N 为下一编号），去首尾空白并截断 24 字符 | 保证名称非空可辨；输入框保持简短 |
 | 配方页签扩展 | 内置 8 个全宽按钮 + 自定义行（套用/删除同排）+ 名称输入 + 保存 + 重置，共 11 基础行 | 沿用单列面板与 316 宽度；基础高度 432、含 2 条自定义 512，均 < 644 |
+
+### 3.49 参考图网格变形（v0.2.24）
+
+- 目标：在既有 22 项 5 点液化之外，引入 478 点关键点模型与 468 点三角网格仿射变形，把当前图片最大人脸的五官与轮廓几何形状按参考照片的归一化关键点对齐；仍是原图像素的几何变换，不做生成式换脸。
+- 模型资产：
+  - `assets/models/face_landmarks_478.onnx`（Hugging Face `senty-au/face_landmarks_detector-ONNX`，MediaPipe Face Landmarker 的 478 点模型转 ONNX，Apache-2.0，权重未改）：输入 `input_12` `[1, 256, 256, 3]` NHWC RGB 0..1；输出 `Identity` `[1,1,1,1434]`（478 × (x, y, z)，裁图像素 0..256）、`Identity_1` `[1,1,1,1]`（存在 logit）、`Identity_2`（辅助，忽略）。加载方式复用 `face.rs` 的 `tract_onnx` 计划缓存模式（`OnceLock<Result<ModelPlan, String>>`、`set_input_fact`、按名称 `reorder_outputs`、`into_optimized`/`into_runnable`）。
+  - `assets/models/canonical_face_model.obj`（MediaPipe `canonical_face_model.obj`，Apache-2.0）：468 个顶点、898 个三角形；从 898 三角导出 36 条边界边并按邻接追踪成有序闭环（边界顶点度数 2）。
+- 检测流程：`detect_faces` 找到人脸 → 对目标脸做方裁（按双眼关键点旋正、`side = 1.5·max(w,h)`、中心 `(x+0.5w, y+0.45h)`）→ 双线性采样成 256×256 RGB → 模型推理 → 存在概率（sigmoid）低于 0.5 视为未检测到 → 478 点映射回原图；只取 0..468 作为网格顶点（33 右眼外角、263 左眼外角为锚点，468..478 虹膜不参与变形）。
+- 参考归一化：以双眼外角 `e0 = points[33]`、`e1 = points[263]` 建正交坐标系：原点 `(e0+e1)/2`，u 轴沿 `e1−e0` 归一化，v 轴为 u 顺时针旋转 90°（`(−u.y, u.x)`），尺度为眼距 `d`；`reference[i] = ((p−origin)·u/d, (p−origin)·v/d)`。归一化后双眼外角恒为 `(−0.5, 0)`、`(0.5, 0)`，与参考图分辨率、位置、旋转、尺度无关；参考图可以是 3/4 侧脸（归一化不会校正透视，由强度控制）。
+- 对齐与混合：应用时用当前人脸 `source[33]/[263]` 建同一坐标系，把归一化参考还原到当前图像：`target[i] = origin + u·(ref[i].x·d) + v·(ref[i].y·d)`；双眼外角不动（`target[33] == source[33]`、`target[263] == source[263]`），其余点按参考的几何形状移动。按强度 `s ∈ [0, 1]` 线性混合 `K[i] = S[i] + s·(T[i] − S[i])`（强度 0 恒等、强度 1 完全贴到参考形状）。
+- 网格仿射变形（`warp_mesh`）：
+  - 目标网格 = 468 个 `K[i]` + 72 个外框顶点：对每个边界顶点 `v`，沿 `(P_v − 质心)` 单位方向外推 `MESH_FRAME_MARGIN(=0.25) · max(hull 宽, hull 高)`；外框顶点的源位置与目标位置相同（位移 0），因此位移在网格外平滑衰减到 0、网格边界与外部无接缝。新增三角形：每条边界边 `(a, b)` 加 `(a, b, F_b)` 与 `(a, F_b, F_a)`，总 970 个三角形。
+  - 逆映射：对每个目标三角形扫其包围盒，用重心坐标判断像素是否在三角形内；源点 = 源三角形三顶点按重心坐标的线性组合；输出像素在源图上做 RGBA 双线性采样（四通道，含 alpha，坐标 clamp 到图像范围）。每个输出像素只写一次（先到先得），不用目标三角覆盖的像素保持原图像素；退化（面积近 0）三角形跳过；输出尺寸与 alpha 保持。像素坐标约定：像素 `(x, y)` 取整数坐标 `(x as f32, y as f32)` 作为像素中心，双线性按 floor 四邻域插值并 clamp 到 `[0, w−1]×[0, h−1]`（恒等映射时像素值完全一致，允许浮点误差 ±1）。
+  - 为什么用分段仿射：每个三角形内是精确仿射、边界连续（相邻三角共享边两端点插值一致）；整图一次双线性重采样，避免多次插值模糊；`warp_mesh` 是纯函数，可用 canonical 投影合成点离线测试。
+- 参数 `MeshWarp`：`{ strength: f32, reference: [[f32; 2]; 468] }`，`Copy`（固定数组）+ `PartialEq`；参考点为归一化坐标，全 0 表示未载入；`has_reference()` 任一坐标非零，`is_identity()` 为 `strength == 0 || !has_reference()`。serde 手工实现（serde 只对长度 ≤32 的数组派生实现）：序列化为 `{"strength":…,"reference":[[x,y],…]}`，缺字段默认为 0 与全 0，参考长度非 0/468 报错；`validate_mesh_warp` 校验强度有限且在 `[0, 1]`、参考坐标有限，报错文案「参考变形强度必须是有限数值」「参考变形强度 {value} 超出允许范围 [0, 1]」「参考关键点必须是有限数值」。
+- 会话：`EditParams.mesh_warp`（`#[serde(default)]`，旧草稿缺省为空）；`EditSession::set_mesh_warp` 校验后写入并 `record_change`；渲染顺序在美体之后、背景虚化之前：对当前渲染结果检测最大脸 → `apply_mesh_warp`，失败/无脸/退化静默跳过；历史标签「参考变形」。
+- 已知限制：只作用于最大人脸；参考图为侧脸时透视差异会造成不对称；强度接近 1 且两人脸型差异极大时网格三角形可能折叠（输出仍逐像素有定义）；眼睛锚点固定在当前人脸上，因此比的是相对几何而非绝对位置。
+
+### 4.38 变形页签与 MCP 扩展（v0.2.24）
+
+- 类别「人像」新增第 8 个子页签「变形」（`AdjustTab::MeshWarp`，id `adjust-tab-mesh-warp`，`tab_label`「变形」）；`PORTRAIT_TABS` 末尾追加，`category_for_tab` 归 `Portrait`。
+- 控件（`src/ui/mesh_warp_bar.rs`）：
+  1. 状态行（id `mesh-warp-status`）：「参考照片：已载入」/「参考照片：未设置」。
+  2. 参考强度滑块：`ValueField::MeshWarpStrength`（id `mesh-warp-strength`，标签「参考强度」，范围 0–1、步进 0.05），渲染复用 `face_shape_bar::fraction_from_unit`/`format_unit`；App 的 `field_value`/`value_from_fraction`/`apply_field` 补分支，值写入 `MeshWarp { strength: value, ..current }`，不改变参考点。
+  3. 按钮行：「选择参考照片」（id `mesh-warp-load`，带 `Window` 回调，打开单文件对话框提示「选择参考照片」，后台 `extract_reference_from_file` 完成后更新会话；成功沿用当前强度，为 0 时取 `MESH_DEFAULT_STRENGTH` 0.8，状态「已载入参考照片」；参考图无人脸「参考照片中未检测到人脸」；其余错误原样作为状态）与「清除参考」（id `mesh-warp-clear`，`MeshWarp::default()`，状态「已清除参考照片」）。
+- App 流程与既有 `apply_face_recommendation` 相同：锁会话 → setter → 有变化才重渲染 → 写回 `self.image`、`document_revision + 1`、`autosave_draft`、`status_message`。
+- `reset_portrait` 与配方/配方套用不改：只覆盖五项人像参数，参考变形独立管理（用「清除参考」）。
+- MCP：新增 `apply_mesh_warp`（`TOOL_NAMES` 长度 24，追加在 `apply_recipe` 之后）。`ApplyMeshWarpParams { strength: f32（必填，schemars range 0–1）, reference_path: Option<String>（可选，缺省沿用已载入参考） }`。执行：无图 → 既有 NO_IMAGE 文案；先校验强度（非法 →「参考变形设置失败：{error}」，不读参考照片）；提供 `reference_path` → `extract_reference_from_file`（错误原样、无脸「参考照片中未检测到人脸」）；未提供且无参考 →「尚未设置参考照片，请先提供 reference_path」；`set_mesh_warp` 失败 →「参考变形设置失败：{error}」；成功 `{"ok": true, "mesh_warp": {"strength":…, "has_reference": true}}`（4 位小数）。`params_json` 中 `mesh_warp` 为 `{strength, has_reference}` 摘要（不输出 468 点，避免撑大 LLM 上下文）。
+- 依赖与资产生成：`assets/models/README.md` 增补两条模型/拓扑条目（来源、许可、SHA-256、输入输出）；`src/engine/mod.rs` 新增 `pub mod mesh;` 与 `pub use mesh::{MeshPoints, MeshWarp};`；`src/ui/mod.rs` 新增 `pub mod mesh_warp_bar;`。
+
+| 决策 | 选择 | 理由 |
+|---|---|---|
+| 变形方案 | 478 点模型 + 468 点/898 三角网格分段仿射变形，按参考图归一化关键点对齐 | 纯 CPU、纯 Rust（tract-onnx）、离线可测；几何上能明显贴近参考脸型，体积仅 +5MB 模型 |
+| 关键点模型 | `senty-au/face_landmarks_detector-ONNX`（MediaPipe 478 点，Apache-2.0）+ MediaPipe `canonical_face_model.obj` 拓扑 | 算子仅 Conv/PRelu/Add/MaxPool/Pad/Transpose/Reshape/Sigmoid，tract 实测可跑；许可清晰 |
+| 参考数据归属 | 存在 `EditParams.mesh_warp`（归一化 468 点 + 强度，Copy、自定义 serde），不另存文件 | 撤销/重做、草稿自动保存、历史比较天然覆盖；坐标归一化与分辨率解耦；MCP `params_json` 只出摘要 |
+| 强度混合 | 目标点 `K = S + s·(T − S)`，s ∈ [0,1]；加载参考默认 0.8 | 线性混合保证 s=0 恒等、s=1 完全参考形状，用户可微调 |
+| 网格外处理 | 边界顶点外推小外框环（位移 0）形成 72 个渐变三角 | 网格边界连续无接缝；不用逐像素外扩搜索；固定开销 |
+| 作用人脸 | 只对当前渲染结果的最大人脸生效（与美颜/脸型/智能推荐一致） | 避免多变体叠加互相牵制；实现简单可预期 |
+| MCP 工具 | 新增 1 个 `apply_mesh_warp`（strength 必填、reference_path 可选），工具数 23 → 24 | 对话可完成「载入参考 + 调强度」全流程；总工具数仍小 |
+| 测试与基线 | 新增 14 + 4 + 2 个测试，预改 18 个既有测试文件；基线 870 → 890 | 纯几何、归一化、serde、工具注册/校验、UI 常量均可离线确定性验证 |
 
 ## 六、开发约定
 

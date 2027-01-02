@@ -55,9 +55,11 @@ pub const TOOL_ADJUST_MAKEUP: &str = "adjust_makeup";
 pub const TOOL_ADJUST_BACKGROUND_BLUR: &str = "adjust_background_blur";
 /// 工具 `apply_recipe` 的名称。
 pub const TOOL_APPLY_RECIPE: &str = "apply_recipe";
+/// 工具 `apply_mesh_warp` 的名称。
+pub const TOOL_APPLY_MESH_WARP: &str = "apply_mesh_warp";
 
-/// 固定的 23 个工具名称（顺序与需求文档工具表一致）。
-pub const TOOL_NAMES: [&str; 23] = [
+/// 固定的 24 个工具名称（顺序与需求文档工具表一致）。
+pub const TOOL_NAMES: [&str; 24] = [
     TOOL_OPEN_IMAGE,
     TOOL_SAVE_IMAGE,
     TOOL_GET_IMAGE_STATE,
@@ -81,6 +83,7 @@ pub const TOOL_NAMES: [&str; 23] = [
     TOOL_ADJUST_MAKEUP,
     TOOL_ADJUST_BACKGROUND_BLUR,
     TOOL_APPLY_RECIPE,
+    TOOL_APPLY_MESH_WARP,
 ];
 
 /// Parameters for the `adjust_exposure` tool.
@@ -387,6 +390,17 @@ pub struct ApplyRecipeParams {
     pub recipe: String,
 }
 
+/// Parameters for the `apply_mesh_warp` tool.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ApplyMeshWarpParams {
+    /// 参考变形强度，范围 0 到 1，0 不变形。
+    #[schemars(range(min = 0.0, max = 1.0))]
+    pub strength: f32,
+    /// 参考照片路径；提供时读取该照片并检测最大人脸关键点更新参考，缺省时沿用已载入参考。
+    #[serde(default)]
+    pub reference_path: Option<String>,
+}
+
 fn default_region_enabled() -> bool {
     true
 }
@@ -472,7 +486,7 @@ fn empty_object_schema() -> Value {
     })
 }
 
-/// 工具注册表：23 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
+/// 工具注册表：24 个工具的唯一来源（MCP 路由与 LLM `tools` 都从这里构建）。
 pub fn tool_definitions() -> &'static [ToolDefinition] {
     static DEFINITIONS: OnceLock<Vec<ToolDefinition>> = OnceLock::new();
     DEFINITIONS.get_or_init(|| {
@@ -591,6 +605,11 @@ pub fn tool_definitions() -> &'static [ToolDefinition] {
                 name: TOOL_APPLY_RECIPE,
                 description: "一键套用内置美颜配方：一次性设置美颜、脸型、美体、妆容与背景虚化五项人像参数并记一条历史；配方标识可选 natural（自然）、refined（精致）、sweet（甜美）、contour（立体）、studio（影棚）、fresh（清新）、retro（复古）、cool（冷艳）。",
                 parameters: schema_for::<ApplyRecipeParams>(),
+            },
+            ToolDefinition {
+                name: TOOL_APPLY_MESH_WARP,
+                description: "按参考照片的人脸关键点网格变形当前图片：strength 为参考变形强度（0–1）；reference_path 可选，提供时读取该照片的最大人脸关键点作为参考（468 点归一化坐标），缺省时沿用已载入参考；需要当前图片检测到人脸，否则不变换；可重复调用调整强度。",
+                parameters: schema_for::<ApplyMeshWarpParams>(),
             },
         ]
     })

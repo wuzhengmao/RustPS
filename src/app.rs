@@ -25,7 +25,8 @@ use crate::engine::recommend::{merge_recommendation, recommend_face_shape};
 use crate::engine::{
     BackgroundBlur, BodyShape, Crop, Curve, Cutout, Detail, EditCheckpoint, EditParams,
     EditSession, EraseRegion, FaceShape, FilterPreset, ImageDocument, Levels, MAX_REGION_LAYERS,
-    Makeup, Recipe, RecipeId, RegionLayer, RegionShape, SkinBeauty, ToneMapping,
+    Makeup, MeshPoints, MeshWarp, Recipe, RecipeId, RegionLayer, RegionShape, SkinBeauty,
+    ToneMapping,
 };
 use crate::llm::{
     ChatController, ExecutedStep, OpenAiClient, SessionToolExecutor, list_models, load_memory,
@@ -2578,6 +2579,7 @@ impl App {
             ValueField::MakeupHairlineShadow => params.makeup.hairline_shadow,
             ValueField::MakeupContacts => params.makeup.contacts,
             ValueField::BackgroundBlur => params.background_blur.strength,
+            ValueField::MeshWarpStrength => params.mesh_warp.strength,
         }
     }
 
@@ -2654,6 +2656,7 @@ impl App {
             | ValueField::MakeupHairlineShadow
             | ValueField::MakeupContacts => makeup_bar::unit_from_fraction(fraction),
             ValueField::BackgroundBlur => background_blur_bar::strength_from_fraction(fraction),
+            ValueField::MeshWarpStrength => face_shape_bar::unit_from_fraction(fraction),
         }
     }
 
@@ -3112,6 +3115,13 @@ impl App {
                 BackgroundBlur {
                     strength: value,
                     ..params.background_blur
+                },
+                cx,
+            ),
+            ValueField::MeshWarpStrength => self.set_mesh_warp_params(
+                MeshWarp {
+                    strength: value,
+                    ..params.mesh_warp
                 },
                 cx,
             ),
@@ -4056,6 +4066,164 @@ impl App {
             }
             Ok(None) => {
                 self.status_message = Some("已重置背景虚化".to_string());
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 把参考图网格变形参数写入编辑会话并重渲染共享文档（绝对参数，失败不改图）。
+    pub(crate) fn set_mesh_warp_params(&mut self, warp: MeshWarp, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<ImageDocument, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            if session.params().mesh_warp == warp {
+                return;
+            }
+            match session.set_mesh_warp(warp) {
+                Ok(()) => Ok(session.render()),
+                Err(error) => Err(format!("参考变形设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(rendered) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
+                cx.notify();
+            }
+            Err(message) => {
+                self.status_message = Some(message);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 打开参考照片选择对话框，后台提取归一化关键点并写入会话。
+    pub(crate) fn open_reference_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("选择参考照片".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let path = match prompt.await {
+                Ok(Ok(Some(paths))) => paths.into_iter().next(),
+                Ok(Ok(None)) => None,
+                Ok(Err(error)) => {
+                    let message = format!("选择参考照片失败：{error:#}");
+                    this.update_in(cx, |app, _window, cx| {
+                        app.status_message = Some(message);
+                        cx.notify();
+                    })
+                    .ok();
+                    return;
+                }
+                Err(_) => None,
+            };
+            let Some(path) = path else { return };
+            let result = cx
+                .background_executor()
+                .spawn(async move { crate::engine::mesh::extract_reference_from_file(&path) })
+                .await;
+            this.update_in(cx, |app, _window, cx| app.apply_reference_result(result, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    /// 处理参考照片提取结果：成功写入会话并刷新预览，无脸或失败写入状态栏。
+    fn apply_reference_result(
+        &mut self,
+        result: std::result::Result<Option<MeshPoints>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        match result {
+            Ok(Some(reference)) => {
+                let outcome: std::result::Result<ImageDocument, String> = {
+                    let mut guard = self.lock_session();
+                    let Some(session) = guard.as_mut() else {
+                        return;
+                    };
+                    let current = session.params().mesh_warp;
+                    let strength = if current.strength == 0.0 {
+                        crate::engine::mesh::MESH_DEFAULT_STRENGTH
+                    } else {
+                        current.strength
+                    };
+                    let warp = MeshWarp {
+                        strength,
+                        reference,
+                    };
+                    match session.set_mesh_warp(warp) {
+                        Ok(()) => Ok(session.render()),
+                        Err(error) => Err(format!("参考变形设置失败：{error}")),
+                    }
+                };
+                match outcome {
+                    Ok(rendered) => {
+                        *self
+                            .image
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                        self.document_revision = self.document_revision.wrapping_add(1);
+                        self.autosave_draft();
+                        self.status_message = Some("已载入参考照片".to_string());
+                        cx.notify();
+                    }
+                    Err(message) => {
+                        self.status_message = Some(message);
+                        cx.notify();
+                    }
+                }
+            }
+            Ok(None) => {
+                self.status_message = Some("参考照片中未检测到人脸".to_string());
+                cx.notify();
+            }
+            Err(error) => {
+                self.status_message = Some(error);
+                cx.notify();
+            }
+        }
+    }
+
+    /// 清除参考照片并恢复默认参考变形；无变化时也刷新界面。
+    pub(crate) fn clear_mesh_warp(&mut self, cx: &mut Context<Self>) {
+        let outcome: std::result::Result<Option<ImageDocument>, String> = {
+            let mut guard = self.lock_session();
+            let Some(session) = guard.as_mut() else {
+                return;
+            };
+            let changed = session.params().mesh_warp != MeshWarp::default();
+            match session.set_mesh_warp(MeshWarp::default()) {
+                Ok(()) if changed => Ok(Some(session.render())),
+                Ok(()) => Ok(None),
+                Err(error) => Err(format!("参考变形设置失败：{error}")),
+            }
+        };
+        match outcome {
+            Ok(Some(rendered)) => {
+                *self
+                    .image
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(rendered);
+                self.document_revision = self.document_revision.wrapping_add(1);
+                self.autosave_draft();
+                self.status_message = Some("已清除参考照片".to_string());
+                cx.notify();
+            }
+            Ok(None) => {
+                self.status_message = Some("已清除参考照片".to_string());
                 cx.notify();
             }
             Err(message) => {

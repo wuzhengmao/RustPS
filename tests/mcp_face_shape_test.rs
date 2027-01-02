@@ -87,7 +87,7 @@ fn state_params(session: &SharedSession) -> Value {
 fn mcp_tools_list_contains_adjust_face_shape() {
     assert_eq!(TOOL_ADJUST_FACE_SHAPE, "adjust_face_shape");
     assert!(TOOL_NAMES.contains(&"adjust_face_shape"));
-    assert_eq!(TOOL_NAMES.len(), 23);
+    assert_eq!(TOOL_NAMES.len(), 24);
     assert_eq!(TOOL_NAMES[18], "adjust_face_shape");
     assert_eq!(tool_definitions().len(), TOOL_NAMES.len());
     assert_eq!(llm_tools().len(), TOOL_NAMES.len());

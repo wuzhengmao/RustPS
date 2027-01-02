@@ -1,6 +1,6 @@
 # RustPS 需求文档
 
-> 版本：v0.2.23 | 状态：MVP 定义 | 最后更新：2027-01-02
+> 版本：v0.2.24 | 状态：MVP 定义 | 最后更新：2027-01-02
 
 ## 一、产品定位
 
@@ -1745,6 +1745,70 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 - 新增 `tests/ui_recipe_extend_test.rs`（4 个测试）：`FACE_RECOMMEND_ID`、自定义配方按钮与保存按钮 id、`RECIPE_NAME_INPUT_ID`、配方面板行数与高度（含自定义配方行）。
 - 既有测试同步预改：`tests/recipe_test.rs`（8 个 id/label；`tone` 单独断言 `[-1, 1]`）；`tests/ui_recipe_bar_test.rs`（8 个配方按钮 id；`RECIPE_PANEL_ROWS == 11`、`recipe_panel_height(0) == 432`、`recipe_panel_height(2) == 512`）。测试基线由 843 增至 870。
 
+### 2.50 参考图网格变形（v0.2.24）
+
+| ID | 功能 | 描述 | 优先级 |
+|---|---|---|---|
+| F-MESH-01 | 478 点关键点检测 | 内嵌 MediaPipe Face Landmarker 转换的 478 点 ONNX 模型（256×256 方裁输入），在最大人脸框上检测 468 点面部网格与 10 点虹膜，映射回原图 | P0 |
+| F-MESH-02 | 三角网格仿射变形 | 以 MediaPipe 规范网格的 468 顶点 / 898 三角形拓扑做分段仿射逆映射：目标网格内重心定位，源网格重心采样，RGBA 双线性；网格外经外框环平滑衰减为 0，边界无接缝 | P0 |
+| F-MESH-03 | 参考照片对齐 | 读取参考照片、检测最大人脸关键点并归一化到眼外角坐标系（眼距 = 1、双眼水平、原点为眼中点）；应用时按当前人脸特征坐标系还原并与当前网格关键点按强度混合 | P0 |
+| F-MESH-04 | 参数与渲染 | `EditParams.mesh_warp: MeshWarp { strength, reference }`（Copy、自定义 serde，旧草稿缺省为空）；渲染管线在美体之后、背景虚化之前对最大人脸变形，检测失败、无脸或关键点退化时静默跳过 | P0 |
+| F-MESH-05 | 变形页签 | 人像分类新增「变形」页签（`AdjustTab::MeshWarp`，id `adjust-tab-mesh-warp`），含参考照片状态行、参考强度滑块（0–1，0.05 步进）、「选择参考照片」「清除参考」按钮 | P0 |
+| F-MESH-06 | MCP 工具 | 新增 `apply_mesh_warp` 工具（strength 必填 0–1、reference_path 可选），工具总数 23 → 24；`params_json` 中 `mesh_warp` 只输出 `{strength, has_reference}` 摘要，不输出 468 点 | P0 |
+
+**引擎：关键点检测与参考归一化（新增 `src/engine/mesh.rs`）**
+
+- 常量：`MESH_INPUT_SIZE = 256`、`MESH_POINT_COUNT = 478`、`MESH_VERTEX_COUNT = 468`、`MESH_EYE_RIGHT = 33`、`MESH_EYE_LEFT = 263`、`MESH_PRESENCE_THRESHOLD = 0.5`、`MESH_STRENGTH_MIN = 0.0`、`MESH_STRENGTH_MAX = 1.0`、`MESH_DEFAULT_STRENGTH = 0.8`、`MESH_CROP_SCALE = 1.5`、`MESH_CROP_CENTER_Y = 0.45`、`MESH_FRAME_MARGIN = 0.25`、`MESH_MIN_EYE_DISTANCE = 1e-3`；`pub type MeshPoints = [[f32; 2]; 468];`。
+- 关键点检测（模型内嵌 `assets/models/face_landmarks_478.onnx`，输入 `[1, 256, 256, 3]`，输出按名称重排为 `Identity`、`Identity_1`、`Identity_2`）：
+  - 裁剪：`angle = atan2(e1.y − e0.y, e1.x − e0.x)`，`center = (face.x + 0.5·w, face.y + 0.45·h)`，`side = 1.5·max(w, h)`；裁图坐标 `(px, py)` 到原图：`dx = (px/256 − 0.5)·side`、`dy = (py/256 − 0.5)·side`，按 `angle` 旋转后加 `center`；裁剪采样为双线性 RGB（clamp 到 `[0, w−1]`/`[0, h−1]`），NHWC、值域 0..1。
+  - `detect_mesh_landmarks(image, face) -> Result<[[f32; 2]; 478], String>`：`face.width <= 0` 或 `face.height <= 0` 返回 `Err("人脸关键点检测失败：人脸尺寸无效")`；模型加载/运行错误前缀「人脸关键点检测失败：」；`presence = 1/(1+exp(−raw))`（`Identity_1` 首元素），小于 0.5 返回 `Err("人脸关键点检测失败：未检测到人脸")`；输出 478 点 `(x, y)`（裁图像素坐标 0..256）映射回原图。
+  - `extract_reference_landmarks(image) -> Result<Option<MeshPoints>, String>`：调用 `detect_faces`（错误包装为「参考关键点检测失败：{error}」），无脸返回 `Ok(None)`，取面积最大脸做关键点检测（错误同前缀包装），`normalize_reference` 返回 `None` 时 `Err("参考关键点检测失败：人脸关键点退化")`，成功 `Ok(Some(reference))`。
+  - `extract_reference_from_file(path) -> Result<Option<MeshPoints>, String>`：`ImageDocument::open(path)` 失败返回 `Err("参考照片加载失败：{error}")`，否则调用 `extract_reference_landmarks`。
+- 参考归一化与对齐：
+  - `normalize_reference(points: &[[f32; 2]; 478]) -> Option<MeshPoints>`：`e0 = points[33]`、`e1 = points[263]`、`d = |e1 − e0|`；`d` 非有限或 `< MESH_MIN_EYE_DISTANCE` 返回 `None`；`origin = (e0 + e1)/2`、`u = (e1 − e0)/d`、`v = (−u.y, u.x)`；对 `i = 0..468`：`reference[i] = [dot(p − origin, u)/d, dot(p − origin, v)/d]`；于是 `e0 → (−0.5, 0)`、`e1 → (0.5, 0)`。
+  - `align_reference(reference: &MeshPoints, source: &[[f32; 2]; 478]) -> Option<MeshPoints>`：用 `source[33]/source[263]` 按同样公式建 `(origin, u, v, d)`（退化返回 `None`）；`target[i] = origin + u·(reference[i][0]·d) + v·(reference[i][1]·d)`。
+  - `blend_mesh_points(source: &MeshPoints, target: &MeshPoints, strength: f32) -> MeshPoints`：`s = strength.clamp(0, 1)`，`out[i] = source[i] + s·(target[i] − source[i])`。
+- 网格拓扑与变形：
+  - `mesh_topology() -> &'static MeshTopology`（`MeshTopology { vertices: Vec<[f32; 3]>, triangles: Vec<[u16; 3]>, boundary: Vec<u16> }`）：从 `include_str!("../../assets/models/canonical_face_model.obj")` 一次性解析（`v` 取 3 坐标、`f` 取 `a/b` 的 `a − 1`）；`triangles` 898 个，`boundary` 为只属于 1 个三角形的边按顶点邻接追踪出的有序闭环（36 个顶点、每点边界度 2）。
+  - `warp_mesh(image, source: &MeshPoints, target: &MeshPoints) -> RgbaImage`：目标网格由 468 个 `target` 顶点与 72 个外框顶点（每个 `boundary` 顶点沿 `(P_v − 质心)` 方向外推 `MESH_FRAME_MARGIN · max(hull 宽, hull 高)`，外框顶点源位置 = 目标位置，位移为 0）组成，三角集合 = 898 个原三角 + 每条边界边 `(a, b)` 的 `(a, b, F_b)`、`(a, F_b, F_a)`（共 970 个）；逐三角扫目标包围盒，用重心坐标判断像素是否在目标三角形内（退化三角跳过），把该像素的逆映射源点取为对应源三角形顶点的重心组合，RGBA 四通道双线性采样（含 alpha，clamp 到图像范围）；每个输出像素只写一次；不在任何目标三角内的像素保持原值。
+  - `apply_mesh_warp(image, face, warp: &MeshWarp) -> Result<RgbaImage, String>`：`warp.is_identity()` 返回 `Ok(image.clone())`；否则 `detect_mesh_landmarks` → `align_reference`（`None` 返回 `Err("参考变形失败：人脸关键点退化")`）→ `blend_mesh_points` → `warp_mesh`。
+- `MeshWarp`：`pub struct MeshWarp { pub strength: f32, pub reference: MeshPoints }`（`Debug, Clone, Copy, PartialEq`，Default = 强度 0、参考全 0；`has_reference()` 任一参考点非零，`is_identity()` = `strength == 0.0 || !has_reference()`）；手工实现 `Serialize`/`Deserialize`：JSON 对象 `{"strength": f32, "reference": [[x, y], … 468 项]}`，缺 `strength` 取 0.0、缺 `reference` 或空数组取全 0、长度非 0 且非 468 报错「参考关键点数量必须为 468」。
+- `validate_mesh_warp(&MeshWarp) -> Result<(), String>`：强度非有限 →「参考变形强度必须是有限数值」；强度越界 →「参考变形强度 {value} 超出允许范围 [0, 1]」；参考坐标任一非有限 →「参考关键点必须是有限数值」。
+
+**会话与渲染（`src/engine/session.rs`、`src/engine/history.rs`）**
+
+- `EditParams` 新增 `pub mesh_warp: MeshWarp`（`Copy`、`#[serde(default)]`，Default 取 `MeshWarp::default()`）。
+- 新增 `EditSession::set_mesh_warp(&mut self, warp: MeshWarp) -> Result<(), String>`：`validate_mesh_warp` 失败返回错误且不改状态不记历史；与当前相同返回 `Ok(())`；否则写入并 `record_change(before)`。
+- 渲染顺序：… → 美体 → **参考变形** → 背景虚化 → 抠图；当 `!params.mesh_warp.is_identity()` 时对当前渲染结果 `detect_faces`，取面积最大人脸调用 `apply_mesh_warp`，检测失败、无人脸或 `apply_mesh_warp` 出错时静默跳过、不报错。
+- `describe_change`：`before.mesh_warp != after.mesh_warp` 时在「背景虚化」之后追加标签「参考变形」。
+- `reset_portrait` 与配方套用不变：只重置/覆盖五项人像参数，不清除参考变形；参考变形由变形页签的「清除参考」管理。
+
+**界面（`src/ui/mesh_warp_bar.rs` 新建，`adjust_bar.rs`、`sidebar.rs`、`control_row.rs`、`src/ui/mod.rs`、`src/app.rs`）**
+
+- `ValueField` 末尾新增 `MeshWarpStrength`：id `mesh-warp-strength`，标签「参考强度」，范围 `(0.0, 1.0, 0.05)`。
+- `AdjustTab` 新增 `MeshWarp`：id `adjust-tab-mesh-warp`，标签「变形」；`PORTRAIT_TABS` 末尾加入 `MeshWarp`（人像分类 8 个页签），`category_for_tab` 归入 `Portrait`。
+- `mesh_warp_bar` 常量：`MESH_WARP_LOAD_ID = "mesh-warp-load"`、`MESH_WARP_CLEAR_ID = "mesh-warp-clear"`、`MESH_WARP_STATUS_ID = "mesh-warp-status"`；`render(warp: MeshWarp, palette: &'static Theme, row: &RowContext, cx: &mut Context<App>) -> impl IntoElement + use<>` 依次为：状态行（`warp.has_reference()` 为真显示「参考照片：已载入」，否则「参考照片：未设置」）、参考强度滑块（复用 `face_shape_bar::fraction_from_unit`/`format_unit` 与 `ValueField::MeshWarpStrength`）、按钮行（「选择参考照片」需带 `Window` 的回调，样式仿 `batch_ui::action_button`，调用 `App::open_reference_dialog`；「清除参考」调用 `App::clear_mesh_warp`）。
+- App：`field_value` → `params.mesh_warp.strength`；`value_from_fraction` → `face_shape_bar::unit_from_fraction`；`apply_field` → 以 `MeshWarp { strength: value, ..params.mesh_warp }` 调用 setter 并刷新预览/草稿（同其他滑块）。`open_reference_dialog(window, cx)`：`prompt_for_paths` 选单文件（提示「选择参考照片」），后台调用 `extract_reference_from_file`，完成后更新会话：成功时强度沿用当前值（当前为 0 则用 `MESH_DEFAULT_STRENGTH` 0.8）、状态「已载入参考照片」；无脸状态「参考照片中未检测到人脸」；失败状态为返回的错误文本（已含「参考照片加载失败：」/「参考关键点检测失败：」前缀）。`clear_mesh_warp(cx)`：`set_mesh_warp(MeshWarp::default())`，成功状态「已清除参考照片」，失败「参考变形设置失败：{error}」。
+
+**MCP（`src/mcp/tools.rs`、`src/mcp/executor.rs`）**
+
+- 工具总数 24：`TOOL_APPLY_MESH_WARP = "apply_mesh_warp"` 追加在 `TOOL_NAMES` 末尾（`apply_recipe` 之后）；参数结构 `ApplyMeshWarpParams { strength: f32（必填，`#[schemars(range(min = 0.0, max = 1.0))]`）, reference_path: Option<String>（`#[serde(default)]`，可选）}`；工具描述：「按参考照片的人脸关键点网格变形当前图片：strength 为参考变形强度（0–1）；reference_path 可选，提供时读取该照片的最大人脸关键点作为参考（468 点归一化坐标），缺省时沿用已载入参考；需要当前图片检测到人脸，否则不变换；可重复调用调整强度。」
+- `execute_apply_mesh_warp`：未打开图片 → `尚未打开图片，请先调用 open_image`；随后先校验强度（非法返回「参考变形设置失败：{error}」，不接触参考照片）；`reference_path` 存在时调用 `extract_reference_from_file`（错误原样返回；`Ok(None)` →「参考照片中未检测到人脸」；`Ok(Some(reference))` → 使用新参考）；未提供 `reference_path` 且当前参数 `!has_reference()` →「尚未设置参考照片，请先提供 reference_path」；`set_mesh_warp` 失败 →「参考变形设置失败：{error}」；成功返回 `{"ok": true, "mesh_warp": {"strength": f32, "has_reference": true}}`（数值四舍五入到 4 位小数）。
+- `params_json` 新增 `"mesh_warp": {"strength": params.mesh_warp.strength, "has_reference": params.mesh_warp.has_reference()}`（不输出 `reference` 数组）。
+- 既有 `apply_recipe` 及其余工具语义不变。
+
+**参数序列化与兼容性**
+
+- `EditParams`（草稿 `drafts.json`）与 `MeshWarp` 的 JSON 形式见上；旧草稿缺少 `mesh_warp` 字段按默认（强度 0、无参考）恢复；`MeshWarp` 序列化往返不丢精度。
+- 新模型与拓扑文件列入 `assets/models/README.md`（来源、Apache-2.0 许可、SHA-256、输入输出）；`src/engine/mod.rs` 导出 `mesh` 模块与 `MeshWarp`、`MeshPoints` 等。
+
+**测试契约**
+
+- 新增 `tests/mesh_warp_test.rs`（14 个测试）：常量与默认值；校验越界/非有限/非有限参考；serde 往返与缺省（`{}`、`{"strength":0.5}`、旧 `EditParams` JSON）；归一化基准（`e0=(100,100)`、`e1=(200,100)`：`(150,120)→(0,0.2)`、`(150,80)→(0,−0.2)`、`e0→(−0.5,0)`、`e1→(0.5,0)`）；归一化旋转（`e0=(100,100)`、`e1=(100,200)`：`(150,150)→(0,−0.5)`）；归一化拒绝退化（双眼重合/NaN/距离 `1e-6`）；对齐往返（`e0=(50,60)`、`e1=(110,72)`，任意 478 点 → 归一化 → 对齐误差 `< 1e-3`，`aligned[33]==points[33]`）；对齐拒绝退化；混合插值（`0→0`、`0.5→中点`、`1→target`、越界强度钳制）；拓扑（898 三角、36 边界、索引 `< 468`）；`warp_mesh` 恒等（canonical 投影合成 468 点，96×96 图，source==target 像素完全一致）；`warp_mesh` 平移（target = source + (4, 0)：输出 `(48,48)` 等于输入 `(44,48)` ±1、角落 `(2,2)` 不变）；`set_mesh_warp` 校验/同值不记历史/变化记历史且标签「参考变形」；`EditParams` 带参考往返。
+- 新增 `tests/mcp_mesh_warp_test.rs`（4 个测试）：工具注册（`TOOL_NAMES.len()==24`、末位 `apply_mesh_warp`、倒数第二位 `apply_recipe`、schema 字段与 `strength` 的 required/min/max、描述含「参考照片」）；未打开图片报「尚未打开图片」；非法输入（strength 1.5 含「超出允许范围 [0, 1]」、无参考调用含「尚未设置参考照片」、不存在的 `reference_path` 含「参考照片加载失败」）；`get_image_state` 的 `params.mesh_warp` 摘要为 `{strength, has_reference}` 且不含 `reference`。
+- 新增 `tests/ui_mesh_warp_test.rs`（2 个测试）：`ValueField::MeshWarpStrength` 位于 `ALL` 末尾、id/label/范围；`AdjustTab::MeshWarp` 归入 Portrait、`Portrait.tabs()` 末位为 `MeshWarp`、`MESH_WARP_*` 常量。
+- 既有测试同步预改：14 个 MCP 测试文件的 `TOOL_NAMES.len() == 23` → 24；`TOOL_NAMES[TOOL_NAMES.len() - N]` 顺序断言全部改为 `N + 1`（`tests/mcp_recipe_test.rs`、`tests/mcp_beauty_test.rs`、`tests/mcp_body_test.rs`、`tests/mcp_face_test.rs`、`tests/mcp_makeup_test.rs`、`tests/mcp_background_blur_test.rs`）；`tests/mcp_tools_test.rs` 的 `EXPECTED_TOOLS` 改为 `[&str; 24]` 并在末尾加 `apply_mesh_warp`；`tests/ui_sidebar_test.rs` 的 `Portrait.tabs()` 加 `AdjustTab::MeshWarp`、`cases.len() == 16` 并补映射；`tests/ui_background_blur_bar_test.rs` 的 `ValueField::ALL.last()` 期望改为 `MeshWarpStrength`。测试基线由 870 增至 890。
+
 ## 三、非功能需求
 
 | ID | 需求 | 描述 |
@@ -1859,6 +1923,7 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.21 | 妆容增强（双眼皮、眉毛、鼻影、发际线阴影、美瞳；妆容页签与 adjust_makeup 扩到十字段） | 已完成 |
 | v0.2.22 | 皮肤细节（黑眼圈、法令纹、颈纹、肤色均匀、油光控制；美颜页签与 adjust_beauty 扩到九字段） | 已完成 |
 | v0.2.23 | 智能与预设（脸型五官推荐、清新/复古/冷艳三个内置配方、自定义配方保存；脸型页签与配方页签扩展） | 已完成 |
+| v0.2.24 | 参考图网格变形（478 点关键点模型、468 点三角网格仿射变形、参考照片对齐；新增变形页签与 apply_mesh_warp 工具，工具数 24） | 已完成 |
 | v0.3.0 | 收尾打磨 | |
 | v1.0.0 | 稳定版，性能优化，完整测试覆盖 | |
 
@@ -1874,3 +1939,4 @@ RustPS 是一款面向**非专业用户**的 AI 自然语言修图桌面软件�
 | v0.2.21 | 妆容增强 | 双眼皮、眉毛加深/野生眉、鼻影、发际线阴影、美瞳 |
 | v0.2.22 | 皮肤细节 | 黑眼圈、法令纹、颈纹淡化、肤色均匀、油光控制 |
 | v0.2.23 | 智能与预设 | 脸型/五官推荐（按人脸比例自动给建议值）、更多一键风格与自定义配方保存 |
+| v0.2.24 | 参考图网格变形 | 478 点关键点 + 468 点三角网格仿射变形，按参考照片五官轮廓对齐（变形页签、apply_mesh_warp 工具） |

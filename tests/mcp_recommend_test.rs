@@ -46,7 +46,7 @@ fn assert_close(value: &serde_json::Value, expected: f64) {
 
 #[test]
 fn detect_faces_tool_describes_recommendation() {
-    assert_eq!(TOOL_NAMES.len(), 23);
+    assert_eq!(TOOL_NAMES.len(), 24);
     let definition = find_tool("detect_faces").expect("find_tool 应找到 detect_faces");
     assert!(
         definition.description.contains("recommendation"),

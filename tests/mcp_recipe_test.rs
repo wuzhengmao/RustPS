@@ -87,8 +87,8 @@ fn state_params(session: &SharedSession) -> Value {
 fn mcp_tools_list_contains_apply_recipe() {
     assert_eq!(TOOL_APPLY_RECIPE, "apply_recipe");
     assert!(TOOL_NAMES.contains(&"apply_recipe"));
-    assert_eq!(TOOL_NAMES.len(), 23);
-    assert_eq!(TOOL_NAMES[TOOL_NAMES.len() - 1], "apply_recipe");
+    assert_eq!(TOOL_NAMES.len(), 24);
+    assert_eq!(TOOL_NAMES[TOOL_NAMES.len() - 2], "apply_recipe");
     assert_eq!(tool_definitions().len(), TOOL_NAMES.len());
     assert_eq!(llm_tools().len(), TOOL_NAMES.len());
 

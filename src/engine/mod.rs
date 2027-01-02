@@ -16,6 +16,7 @@ pub mod history;
 pub mod image;
 pub mod levels;
 pub mod makeup;
+pub mod mesh;
 pub mod portrait;
 pub mod recipe;
 pub mod recommend;
@@ -52,6 +53,7 @@ pub use history::{DEFAULT_HISTORY_LIMIT, EditHistory, HistoryEntry, describe_cha
 pub use image::{ImageDocument, save_rgba};
 pub use levels::{Levels, apply_levels, validate_levels};
 pub use makeup::{Makeup, apply_makeup, validate_makeup};
+pub use mesh::{MeshPoints, MeshWarp};
 pub use portrait::{person_mask, person_mask_coverage, skin_mask, upsample_mask};
 pub use recipe::{Recipe, RecipeId};
 pub use recommend::{
